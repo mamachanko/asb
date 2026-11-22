@@ -22,7 +22,7 @@ Use `asb doctor --json` in scripts. It writes one JSON object to standard output
 | `os` | Operating system name |
 | `arch` | Machine architecture |
 
-Use `uv run asb --install-completion` to enable shell completion. Set `NO_COLOR=1` to disable terminal colors.
+Use `uv run asb --install-completion` to enable shell completion. On macOS, use zsh or Bash 4.4 or newer. Set `NO_COLOR=1` to disable terminal colors.
 
 ## Install as a command
 

@@ -26,6 +26,8 @@ def run_cli(
         "NO_COLOR",
         "CLICOLOR",
         "CLICOLOR_FORCE",
+        "GITHUB_ACTIONS",
+        "PY_COLORS",
         "TTY_COMPATIBLE",
         "TTY_INTERACTIVE",
     ):
@@ -147,10 +149,11 @@ def test_doctor_help() -> None:
 
 
 def test_completion_script() -> None:
-    result = run_cli((), extra_env={"_ASB_COMPLETE": "source_bash"})
+    result = run_cli((), extra_env={"_ASB_COMPLETE": "source_zsh"})
 
     assert result.returncode == 0, result.stderr
-    assert "_ASB_COMPLETE" in result.stdout
+    assert "#compdef asb" in result.stdout
+    assert "_ASB_COMPLETE=complete_zsh asb" in result.stdout
     assert result.stderr == ""
 
 
