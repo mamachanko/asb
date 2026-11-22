@@ -1,0 +1,52 @@
+[project]
+name = "asb"
+version = "0.1.0"
+description = "Agent sandboxes."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Max Brauer" }]
+keywords = ["agents", "cli", "sandboxes"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "rich>=15.0.0,<16",
+    "typer>=0.24.0,<1",
+]
+
+[project.scripts]
+asb = "asb.cli:app"
+
+[project.urls]
+Repository = "https://github.com/mamachanko/asb"
+Issues = "https://github.com/mamachanko/asb/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.0,<10",
+    "ruff>=0.14.0,<1",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

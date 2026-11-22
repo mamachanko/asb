@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+
+uv sync --locked
+uv run --locked ruff check
+uv run --locked ruff format --check
+uv run --locked pytest
+
+build_dir=$(mktemp -d)
+trap 'rm -rf "$build_dir"' EXIT
+uv build --no-sources --out-dir "$build_dir"
+project_python=$(uv run --locked python -c 'import sys; print(sys.executable)')
+uv venv --python "$project_python" "$build_dir/venv"
+bin_dir="$build_dir/venv/bin"
+uv pip install --python "$bin_dir/python" "$build_dir"/asb-*.whl
+"$bin_dir/asb" --version
+NO_COLOR=1 "$bin_dir/asb" --help
+diagnostics=$("$bin_dir/asb" doctor --json)
+printf '%s\n' "$diagnostics" | "$bin_dir/python" -m json.tool
