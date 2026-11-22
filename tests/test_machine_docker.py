@@ -6,8 +6,9 @@ import subprocess
 from uuid import uuid4
 
 import pytest
-from asb.machine import DOCKER_IMAGE
 from test_cli import ENTRY_POINTS, run_cli
+
+from asb.machine import DOCKER_IMAGE
 
 OWNERSHIP_LABEL = "io.github.mamachanko.asb.machine"
 
