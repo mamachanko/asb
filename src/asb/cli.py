@@ -1,6 +1,8 @@
 import json
 import os
+import re
 from dataclasses import asdict
+from enum import StrEnum
 from importlib.metadata import version
 from typing import Annotated
 
@@ -9,11 +11,18 @@ from rich.console import Console
 from rich.table import Table
 
 from asb.diagnostics import RuntimeInfo, probe_runtime
+from asb.machine import MachineError, create_docker_machine
 
 app = typer.Typer(
     help="Agent sandboxes. Start with 'asb doctor' to inspect the current runtime.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
+machine_app = typer.Typer(help="Create disposable machines.")
+app.add_typer(machine_app, name="machine")
+
+
+class Backend(StrEnum):
+    docker = "docker"
 
 
 @app.callback(invoke_without_command=True)
@@ -47,6 +56,32 @@ def doctor(
         typer.echo(json.dumps(asdict(info)))
     else:
         _print_diagnostics(info)
+
+
+def _machine_name(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", value):
+        raise typer.BadParameter(
+            "Use a Docker name with at least two characters that starts with a "
+            "letter or digit and contains "
+            "only letters, digits, underscores, periods, and hyphens."
+        )
+    return value
+
+
+@machine_app.command("create")
+def machine_create(
+    name: Annotated[
+        str, typer.Argument(help="Name of the machine.", callback=_machine_name)
+    ],
+    backend: Annotated[Backend, typer.Option("--backend", help="Machine backend.")],
+) -> None:
+    """Create or resume a machine and print its full ID."""
+    try:
+        container_id = create_docker_machine(name)
+    except MachineError as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(container_id)
 
 
 def _print_diagnostics(info: RuntimeInfo) -> None:
