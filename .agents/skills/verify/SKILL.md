@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the installed asb CLI and verify help, runtime diagnostics, and JSON output after CLI or packaging changes.
+description: Drive the installed asb CLI and verify help, runtime diagnostics, JSON output, and Docker machine creation after CLI or packaging changes.
 ---
 
 # Verify asb
