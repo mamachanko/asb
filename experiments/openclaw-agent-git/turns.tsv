@@ -1,0 +1,23 @@
+trial	run_id	observation
+family-b	e409ce73-a20c-448c-9097-b25767de6578	scores.md contained the requested synthetic score
+workout	58c6da14-3027-4e2d-a083-9c50e9b39d4a	37 bytes written to records/practice.md
+memory	12389f88-2e58-4966-bf95-26a5f4e01971	39 bytes written to memory/practice.md
+readscore	8a40ce9c-a904-419e-af5b-f7bb9fa48f7c	score matched fresh-session read
+revise	49a83df3-72e5-43c3-a9a0-d7fc39805c24	52 bytes written to SOUL.md
+before	c8252b10-d97f-41eb-a48b-20c430e26e6f	FIR-LIVE, MOSS-THREE
+resumed	7b4d4b8e-a4dd-4eef-92f6-5a143e0f05ca	FIR-TWO, MOSS-THREE
+fresh	8823f7c1-2e51-40b0-8d06-3702afcce02b	FIR-TWO, MOSS-THREE
+recent4	d09fc8a3-36ac-40ff-aa6e-e81f975cd00e	FIR-TWO, MOSS-THREE
+fresh4	416c94c2-35ab-4f39-a42d-6eeb50d5a072	FIR-TWO, MOSS-THREE
+body4	dba67444-6b87-493a-adc8-660a496b709b	MOSS-FOUR
+reboot4	d7bf1fb9-2ef6-4bdc-b700-b457e3e431f0	FIR-TWO, MOSS-FOUR
+rolledback	9b7b7da6-da5d-4133-8cca-d0060569b083	MOSS-THREE
+passive6	f8944405-f574-4c10-b071-2a98bf441e2c	FIR-TWO,MOSS-SIX
+passive6fresh	266dc122-1641-469c-a218-08b3fb05857b	FIR-TWO,MOSS-SIX
+timedwatch	bf820b6d-2b6d-465d-a507-aad5c892cb50	FIR-TWO,MOSS-EIGHT
+restoredhistory	bd8bdee6-8b2f-45d3-9910-6c61f3379ebc	prior coach turn in resumed conversation
+restoredskill	82d595ee-6037-4610-ae4a-3545a7f53e3e	approved skill marker matched
+restoredmemory	0c29ab0d-8198-4cdc-92fe-20742956df78	private file memory matched
+restoredscore	4eda5f79-ef53-402f-8a77-984eed6992d5	private score matched
+restoredworkout	cfce8cd1-050f-40f2-abeb-acd449dc212d	private workout matched
+restoredfree	a8240c8e-a672-41f3-8a4d-5de31e6d8f42	freely chosen workout file matched
