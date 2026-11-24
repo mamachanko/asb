@@ -80,3 +80,22 @@ The native archive recovered files beyond the Git selection and the runtime data
 The lab ran on 23 November 2026. The provider listed the CX23 at €0.010472 per hour gross in Falkenstein, tied for its lowest listed compute rate. Each server used one billed IPv4 address at €0.000952 per hour. Each BX11 was €0.0061 per hour gross with no setup charge. An initial Falkenstein Box served the local rehearsal and a Helsinki Box served the final recovery. All four resources existed for less than an hour each. At one billable hour apiece, the estimated total is €0.035048 before invoice rounding, about €0.04 of the €10 budget. The invoice was unavailable at teardown.
 
 After deleting the lab resources, a fresh API inventory returned zero servers, primary IPs, volumes, floating IPs and Storage Boxes in the project.
+
+## Reverse restore and drift, 24 November
+
+OpenClaw 2026.11.1 restored an edited database from a Git backup after the edit was re-exported through the native backup command. A plain hand edit to the JSONL failed verification. A valid but stale snapshot passed verification. The checks answer different questions.
+
+This follow-up ran the installed CLI with an empty environment apart from explicit executable, temporary home, config, state and port settings. OpenClaw created a synthetic agent database. The experiment touched two test keys in its existing `cache_entries` table, kept all backup histories local, and ran without a Gateway or a cloud server.
+
+| Trial | Observed result |
+| --- | --- |
+| Start from a native backup containing a rule with value `base`. Change its JSONL value to `proposed` and commit the edit. | Both native verify and restore failed with `Git backup table hash mismatch: cache_entries`. Restore published no target. |
+| Restore the original ref in isolation, edit the same synthetic database row there, and create a new native backup commit. | The new ref passed verify and restored successfully. |
+| Before activation, add a second key to the source database and capture its current state on a separate branch. | Comparing that capture to the proposal's **base** showed the changed table and manifest. Restoring the valid proposal still succeeded, but its output lacked the newer key. The source database retained both original entries until cutover. |
+| Restore the newer capture, reapply the one intended change, create a new native backup and restore it to a fresh path. | The last pre-cutover capture showed no additional drift. After offline replacement, the active database held the proposed rule and the newer key. Exporting it again produced no new commit. |
+
+For an operator, keep the proposal checkout separate from the scheduled backup writer. Record the exact base and candidate SHAs and compare the whole selected scope using `git diff BASE LIVE -- agents/AGENT/` (or `-- global/`). A capture made while the Gateway runs can provide early warning for SQLite. Stop the Gateway and other writers for the final comparison and keep them stopped through activation. Use equivalent backup options for both captures. If live state moved, start from the newest live capture and reapply the intended change in isolation. If the same logical record changed on both sides, resolve its meaning before proceeding.
+
+Prefer an ordinary OpenClaw write operation for the intended change when available. The fixture used SQL only to control two synthetic values. Keep the original database and its associated sidecars together as a rollback set. Install the restored database at the configured path with the service account's ownership and permissions, with no sidecars from the displaced database. Restart and run health, Doctor, and a read of the changed value. This follow-up verified offline activation and re-export. It did not run the service restart. The previous recovery drill exercised startup and agent admission.
+
+OpenClaw documents ref verification, restoration to a fresh file and stopped-Gateway activation. The separate live capture, base comparison and reapplication are the operator's drift policy. This procedure replaces one database. Workspace persona and skill files are outside that Git snapshot. [Database restore](https://github.com/openclaw/openclaw/blob/v2026.11.1/docs/install/backups.md#restore-a-database) · [Git backup CLI](https://github.com/openclaw/openclaw/blob/v2026.11.1/docs/cli/backup.md#versioned-git-backups)
