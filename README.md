@@ -1,28 +1,41 @@
 # asb
 
-`asb` is short for **agent sandboxes**. The first version reports the runtime behind the CLI on Linux and macOS.
+`asb` is short for **agent sandboxes**. Use it to create and return to a furnished Ubuntu sandbox on Docker.
 
-## Run from a checkout
+## Create and enter a sandbox
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run these commands in the repository.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and start a Linux Docker engine. From the checkout, run:
 
 ```sh
 uv sync --locked
-uv run asb --help
-uv run asb doctor
-uv run asb doctor --json
+uv run asb machine create
+uv run asb machine ls
+uv run asb machine shell sandbox
+uv run asb machine doctor sandbox
 ```
 
-Use `asb doctor --json` in scripts. It writes one JSON object to standard output with four string fields.
+The create guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim, and verify the non-root operator shell. The first setup needs access to the Ubuntu and npm package registries.
 
-| Field | Value |
-| --- | --- |
-| `asb` | Installed asb version |
-| `python` | Python version running asb |
-| `os` | Operating system name |
-| `arch` | Machine architecture |
+Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
 
-Use `uv run asb --install-completion` to enable shell completion. On macOS, use zsh or Bash 4.4 or newer. Set `NO_COLOR=1` to disable terminal colors.
+`ls` shows live Docker state and the last recorded readiness result. Run `doctor` to check a sandbox again.
+
+## Create from a script
+
+Specify the backend and name to create without prompts.
+
+```sh
+uv run asb machine create --backend docker --name sandbox
+printf 'whoami\nexit\n' | uv run asb machine shell sandbox
+```
+
+If setup fails after the operation is recorded, ASB prints a resume command. Run that command to continue setup on the same engine and resource.
+
+```sh
+uv run asb machine create --resume sandbox
+```
+
+ASB keeps the inventory in `.asb/` in the project directory. Later commands find the nearest ancestor that contains an inventory. To select the project explicitly, put `--project PATH` before the machine subcommand. Keep the inventory with the project so ASB can find the original Docker engine and container.
 
 ## Install as a command
 
@@ -30,7 +43,10 @@ From the repository root, install asb into an isolated uv tool environment.
 
 ```sh
 uv tool install .
-asb --version
+asb --help
+asb --install-completion
 ```
+
+On macOS, use zsh or Bash 4.4 or newer for shell completion. Set `NO_COLOR=1` to disable terminal colors. Existing scripts can use `asb doctor --json` for CLI runtime metadata.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for checks, commit conventions, and repository setup.

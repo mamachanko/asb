@@ -1,20 +1,20 @@
-# CLI and runtime diagnostics
+# CLI and machine workflow
 
-## Sub-features
+## Drive command discovery
 
-Discover commands and flags, read the installed version, and inspect the current runtime.
+- Run `uv run --locked asb` and `uv run --locked asb machine`. Expect exit 2, command help, and a create example on stderr.
+- Run both commands with `--help`. Expect exit 0 and help on stdout.
+- Run `uv run --locked asb machine create </dev/null`. Expect exit 2 and an explicit create example.
+- Run `uv run --locked asb doctor --json`. Expect one object with `asb`, `python`, `os`, and `arch` string fields.
 
-## How to get to it (user POV)
+## Drive the Docker workflow
 
-Run `asb --help` from a shell. The `doctor` command lists the asb version, Python version, operating system, and architecture.
+Run the installed-wheel probe against a Linux Docker engine.
 
-## Driving it with uv
+```sh
+ASB_TEST_DOCKER=1 UV_PYTHON=3.12 uv run --locked pytest -q -s tests/test_machine_docker.py
+```
 
-- Run `uv run --locked asb` and `uv run --locked asb --help`. Both should exit successfully and display `doctor`.
-- Run `NO_COLOR=1 uv run --locked asb doctor`. Expect the four runtime values with no terminal color escapes.
-- Run `uv run --locked asb doctor --json | python3 -m json.tool`. Expect one object with `asb`, `python`, `os`, and `arch` string fields.
-- Run `uv run --locked asb doctor --bad-option`. Expect a nonzero status and an error on stderr.
+Use a disposable project directory for terminal checks. Run `uv run --locked asb machine --project "$project" create` and decline the confirmation. Check that there is no inventory record. Run it again and confirm. Check the reported inventory and enter the operator shell with the printed command.
 
-## Gotchas
-
-Run the JSON pipeline with pipefail enabled, or capture the command output before parsing it, to observe both exit statuses.
+After stopping the container through Docker, run `machine shell` in the terminal. Decline once and check that Docker still reports a stopped container. Confirm on the next run and verify that the shell opens as `operator`. Remove the disposable container by its recorded Docker ID after verification.
