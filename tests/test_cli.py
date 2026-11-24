@@ -148,6 +148,17 @@ def test_doctor_help() -> None:
     assert result.stderr == ""
 
 
+def test_machine_create_help_shows_options_and_default_backend() -> None:
+    result = run_cli(("machine", "create", "--help"))
+
+    assert result.returncode == 0, result.stderr
+    assert "--name" in result.stdout
+    assert "--backend" in result.stdout
+    assert "[default: docker]" in result.stdout
+    assert "--json" in result.stdout
+    assert result.stderr == ""
+
+
 def test_completion_script() -> None:
     result = run_cli((), extra_env={"_ASB_COMPLETE": "source_zsh"})
 

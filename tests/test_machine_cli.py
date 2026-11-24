@@ -126,18 +126,6 @@ def test_machine_group_help_shows_first_step(docker: Docker) -> None:
     assert docker.calls == []
 
 
-def test_create_help_shows_options_and_default_backend(docker: Docker) -> None:
-    result = CliRunner().invoke(app, ["machine", "create", "--help"])
-
-    assert result.exit_code == 0, result.stderr
-    assert "--name" in result.stdout
-    assert "--backend" in result.stdout
-    assert "docker" in result.stdout
-    assert "--json" in result.stdout
-    assert result.stderr == ""
-    assert docker.calls == []
-
-
 @pytest.mark.parametrize("json_output", [False, True])
 @pytest.mark.parametrize(
     "stdin_tty,stdout_tty", [(False, False), (False, True), (True, False)]
