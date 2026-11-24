@@ -35,19 +35,24 @@ asb --version
 
 ## Create a Docker machine
 
-Start Docker with Linux containers enabled. Choose a unique name for your machine.
+Start Docker with Linux containers enabled. From an interactive terminal, run `asb machine create` to choose a name and preview the machine before creating it. Run `asb machine` to see the available commands.
+
+If you already have a unique name in mind, pass it on the command line. Docker is the default backend.
 
 ```sh
-id=$(asb machine create demo --backend docker)
-docker container inspect --format '{{.State.Status}}' "$id"
+asb machine create --name demo
+docker exec -it demo bash
 ```
 
-The command starts a container from a pinned Ubuntu 24.04 image and prints its full Docker ID. Run the same command again to get the same ID. If the machine has stopped, the command starts it again. If another container already uses the name, choose a new name.
+The machine uses a pinned Ubuntu 24.04 image. Repeating create with the same name reuses the same container and starts it if it has stopped. If another container uses the name, choose a new one.
 
-When you finish with the example machine, remove it by its ID.
+Use `--json` in scripts to get the machine's `name`, `backend`, `state`, and full Docker `id`. When you finish with the example machine, inspect and remove it by that ID.
 
 ```sh
-docker container rm --force "$id"
+machine=$(asb machine create --name demo --backend docker --json) &&
+  id=$(printf '%s\n' "$machine" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])') &&
+  docker container inspect --format '{{.State.Status}}' "$id" &&
+  docker container rm --force "$id"
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for checks, commit conventions, and repository setup.

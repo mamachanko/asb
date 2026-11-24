@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sys
 from dataclasses import asdict
 from enum import StrEnum
 from importlib.metadata import version
@@ -11,13 +12,19 @@ from rich.console import Console
 from rich.table import Table
 
 from asb.diagnostics import RuntimeInfo, probe_runtime
-from asb.machine import MachineError, create_docker_machine
+from asb.machine import (
+    MachineError,
+    create_docker_machine,
+    suggest_docker_machine_name,
+)
 
 app = typer.Typer(
     help="Agent sandboxes. Start with 'asb doctor' to inspect the current runtime.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
-machine_app = typer.Typer(help="Create disposable machines.")
+machine_app = typer.Typer(
+    help="Create disposable machines. Start with 'asb machine create'."
+)
 app.add_typer(machine_app, name="machine")
 
 
@@ -58,8 +65,15 @@ def doctor(
         _print_diagnostics(info)
 
 
-def _machine_name(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", value):
+@machine_app.callback(invoke_without_command=True)
+def machine_main(ctx: typer.Context) -> None:
+    """Show the first step when no machine command is given."""
+    if ctx.invoked_subcommand is None:
+        typer.echo(ctx.get_help())
+
+
+def _machine_name(value: str | None) -> str | None:
+    if value is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", value):
         raise typer.BadParameter(
             "Use a Docker name with at least two characters that starts with a "
             "letter or digit and contains "
@@ -71,17 +85,71 @@ def _machine_name(value: str) -> str:
 @machine_app.command("create")
 def machine_create(
     name: Annotated[
-        str, typer.Argument(help="Name of the machine.", callback=_machine_name)
-    ],
-    backend: Annotated[Backend, typer.Option("--backend", help="Machine backend.")],
+        str | None,
+        typer.Option("--name", help="Name of the machine.", callback=_machine_name),
+    ] = None,
+    backend: Annotated[
+        Backend, typer.Option("--backend", help="Machine backend.")
+    ] = Backend.docker,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine details as a JSON object.")
+    ] = False,
 ) -> None:
-    """Create or resume a machine and print its full ID."""
+    """Create or resume a machine. Omit --name in a terminal for a guide."""
+    if name is None and (
+        json_output or not sys.stdin.isatty() or not sys.stdout.isatty()
+    ):
+        typer.echo(
+            "Error: Provide --name when running without a terminal or with --json.",
+            err=True,
+        )
+        typer.echo(
+            "Example: asb machine create --name sandbox --backend docker", err=True
+        )
+        raise typer.Exit(code=2)
     try:
-        container_id = create_docker_machine(name)
+        if name is None:
+            name = _guide_machine_create()
+            if name is None:
+                return
+        machine = create_docker_machine(name)
     except MachineError as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1) from error
-    typer.echo(container_id)
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "name": machine.name,
+                    "backend": backend.value,
+                    "state": machine.state,
+                    "id": machine.id,
+                }
+            )
+        )
+    else:
+        typer.echo(f"{machine.name} is {machine.state} · Docker · Ubuntu 24.04")
+        typer.echo(f"Open a shell: docker exec -it {machine.name} bash")
+
+
+def _guide_machine_create() -> str | None:
+    typer.echo("Create a machine")
+    typer.echo(
+        "A machine is a Linux environment for running tools and experimenting "
+        "with agents."
+    )
+    typer.echo("\nBackend   Docker · Run an Ubuntu container on your Docker engine")
+    name = typer.prompt(
+        "Name", default=suggest_docker_machine_name(), value_proc=_machine_name
+    )
+    typer.echo(f"\nCreate {name}?")
+    typer.echo("  Image       Ubuntu 24.04")
+    typer.echo("  Files       Kept when stopped. Removed when the machine is deleted.")
+    if not typer.confirm("Create this machine?", default=False):
+        typer.echo("Cancelled.")
+        return None
+    typer.echo(f"Starting {name}…")
+    return name
 
 
 def _print_diagnostics(info: RuntimeInfo) -> None:

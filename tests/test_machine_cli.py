@@ -1,6 +1,11 @@
 import json
 import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from io import BytesIO
+from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner, Result
@@ -66,7 +71,28 @@ def docker(monkeypatch: pytest.MonkeyPatch) -> Docker:
 
 
 def create() -> Result:
-    return CliRunner().invoke(app, ["machine", "create", "demo", "--backend", "docker"])
+    return CliRunner().invoke(
+        app, ["machine", "create", "--name", "demo", "--backend", "docker", "--json"]
+    )
+
+
+class TerminalRunner(CliRunner):
+    stdin_tty = True
+    stdout_tty = True
+
+    @contextmanager
+    def isolation(
+        self,
+        input: str | bytes | None = None,
+        env: dict[str, str | None] | None = None,
+        color: bool = False,
+    ) -> Iterator[tuple[BytesIO, BytesIO, BytesIO]]:
+        with (
+            super().isolation(input=input, env=env, color=color) as streams,
+            patch.object(sys.stdin, "isatty", return_value=self.stdin_tty),
+            patch.object(sys.stdout, "isatty", return_value=self.stdout_tty),
+        ):
+            yield streams
 
 
 @pytest.mark.parametrize(
@@ -74,10 +100,10 @@ def create() -> Result:
     [
         ["machine", "create"],
         ["machine", "create", "demo"],
-        ["machine", "create", "demo", "--backend", "podman"],
-        ["machine", "create", "demo", "extra", "--backend", "docker"],
+        ["machine", "create", "--name", "demo", "--backend", "podman"],
+        ["machine", "create", "--name", "demo", "extra"],
         *[
-            ["machine", "create", "--backend", "docker", "--", name]
+            ["machine", "create", f"--name={name}"]
             for name in ["", "a", "-demo", ".demo", "_demo", "a b", "a/b", "a\nb"]
         ],
     ],
@@ -88,6 +114,194 @@ def test_invalid_machine_usage(docker: Docker, args: list[str]) -> None:
     assert result.exit_code == 2
     assert result.stdout == ""
     assert "Error" in result.stderr
+    assert docker.calls == []
+
+
+def test_machine_group_help_shows_first_step(docker: Docker) -> None:
+    result = CliRunner().invoke(app, ["machine"])
+
+    assert result.exit_code == 0, result.stderr
+    assert "asb machine create" in result.stdout
+    assert result.stderr == ""
+    assert docker.calls == []
+
+
+def test_create_help_shows_options_and_default_backend(docker: Docker) -> None:
+    result = CliRunner().invoke(app, ["machine", "create", "--help"])
+
+    assert result.exit_code == 0, result.stderr
+    assert "--name" in result.stdout
+    assert "--backend" in result.stdout
+    assert "docker" in result.stdout
+    assert "--json" in result.stdout
+    assert result.stderr == ""
+    assert docker.calls == []
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize(
+    "stdin_tty,stdout_tty", [(False, False), (False, True), (True, False)]
+)
+def test_missing_name_without_terminal_shows_example(
+    docker: Docker, json_output: bool, stdin_tty: bool, stdout_tty: bool
+) -> None:
+    runner = TerminalRunner()
+    runner.stdin_tty = stdin_tty
+    runner.stdout_tty = stdout_tty
+    args = ["machine", "create"] + (["--json"] if json_output else [])
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Example: asb machine create --name sandbox --backend docker" in (
+        result.stderr.splitlines()
+    )
+    assert docker.calls == []
+
+
+def test_json_missing_name_never_opens_guide(docker: Docker) -> None:
+    result = TerminalRunner().invoke(app, ["machine", "create", "--json"])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Example: asb machine create --name sandbox --backend docker" in (
+        result.stderr.splitlines()
+    )
+    assert docker.calls == []
+
+
+def test_create_human_output_defaults_to_docker(docker: Docker) -> None:
+    docker.responses = [CONTAINER_ID, inspect_container()]
+
+    result = CliRunner().invoke(app, ["machine", "create", "--name", "demo"])
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout == (
+        "demo is running · Docker · Ubuntu 24.04\n"
+        "Open a shell: docker exec -it demo bash\n"
+    )
+    assert result.stderr == ""
+    assert docker.mutations == []
+
+
+@pytest.mark.parametrize("backend_args", [[], ["--backend", "docker"]])
+def test_json_reports_observed_machine_with_full_id(
+    docker: Docker, backend_args: list[str]
+) -> None:
+    docker.responses = [CONTAINER_ID, inspect_container()]
+
+    result = CliRunner().invoke(
+        app,
+        ["machine", "create", "--name", "demo", "--json", *backend_args],
+        env={"FORCE_COLOR": "1"},
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "name": "demo",
+        "backend": "docker",
+        "state": "running",
+        "id": CONTAINER_ID,
+    }
+    assert "\x1b" not in result.stdout
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("answer", ["n", ""])
+@pytest.mark.parametrize(
+    ("names", "suggestion"),
+    [("", "sandbox"), ("sandbox", "sandbox-2"), ("sandbox\nsandbox-2", "sandbox-3")],
+)
+def test_guide_suggests_available_name_and_cancels_without_mutation(
+    docker: Docker, names: str, suggestion: str, answer: str
+) -> None:
+    docker.responses = [names]
+
+    result = TerminalRunner().invoke(app, ["machine", "create"], input=f"\n{answer}\n")
+
+    assert result.exit_code == 0, result.stderr
+    assert "A machine is a Linux environment" in result.stdout
+    assert "Docker · Run an Ubuntu container on your Docker engine" in result.stdout
+    assert f"Name [{suggestion}]" in result.stdout
+    assert "Ubuntu 24.04" in result.stdout
+    assert "Kept when stopped. Removed when the machine is deleted." in result.stdout
+    assert "Create this machine? [y/N]" in result.stdout
+    assert "Cancelled." in result.stdout
+    assert result.stderr == ""
+    assert docker.calls == [
+        ["docker", "container", "ls", "--all", "--format", "{{.Names}}"]
+    ]
+
+
+@pytest.mark.parametrize("backend_args", [[], ["--backend", "docker"]])
+@pytest.mark.parametrize("chosen_name", ["", "my-sandbox"])
+def test_guide_accepts_default_or_edited_name_after_confirmation(
+    docker: Docker, backend_args: list[str], chosen_name: str
+) -> None:
+    name = chosen_name or "sandbox"
+    docker.responses = [
+        "",
+        "",
+        CONTAINER_ID,
+        inspect_container(name=name, status="created"),
+        CONTAINER_ID,
+        inspect_container(name=name),
+    ]
+
+    result = TerminalRunner().invoke(
+        app, ["machine", "create", *backend_args], input=f"{chosen_name}\ny\n"
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert f"Create {name}?" in result.stdout
+    assert f"Starting {name}…" in result.stdout
+    assert f"{name} is running · Docker · Ubuntu 24.04" in result.stdout
+    assert f"docker exec -it {name} bash" in result.stdout
+    assert result.stderr == ""
+    assert [call[2] for call in docker.mutations] == ["create", "start"]
+    assert docker.mutations[0][3:5] == ["--name", name]
+    assert docker.mutations[1] == ["docker", "container", "start", CONTAINER_ID]
+
+
+def test_guide_reprompts_for_invalid_name(docker: Docker) -> None:
+    docker.responses = [""]
+
+    result = TerminalRunner().invoke(
+        app, ["machine", "create"], input="invalid/name\nvalid-name\nn\n"
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert "Use a Docker name" in result.stdout
+    assert "Create valid-name?" in result.stdout
+    assert docker.mutations == []
+
+
+def test_guide_eof_before_confirmation_never_mutates(docker: Docker) -> None:
+    docker.responses = [""]
+
+    result = TerminalRunner().invoke(app, ["machine", "create"], input="\n")
+
+    assert result.exit_code == 1
+    assert "Aborted" in result.stderr
+    assert docker.mutations == []
+
+
+def test_backend_completion_suggests_docker(docker: Docker) -> None:
+    result = CliRunner().invoke(
+        app,
+        [],
+        prog_name="asb",
+        env={
+            "_ASB_COMPLETE": "complete_bash",
+            "COMP_WORDS": "asb machine create --backend doc",
+            "COMP_CWORD": "4",
+        },
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "docker"
+    assert result.stderr == ""
     assert docker.calls == []
 
 
@@ -193,7 +407,12 @@ def test_concurrent_create_reuses_and_starts_exact_container_id(docker: Docker) 
     result = create()
 
     assert result.exit_code == 0, result.stderr
-    assert result.stdout == f"{CONTAINER_ID}\n"
+    assert json.loads(result.stdout) == {
+        "name": "demo",
+        "backend": "docker",
+        "state": "running",
+        "id": CONTAINER_ID,
+    }
     assert result.stderr == ""
     starts = [call for call in docker.mutations if call[2] == "start"]
     assert starts == [["docker", "container", "start", CONTAINER_ID]]

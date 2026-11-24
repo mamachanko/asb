@@ -18,6 +18,13 @@ class MachineError(Exception):
 
 
 @dataclass(frozen=True)
+class DockerMachine:
+    name: str
+    id: str
+    state: str
+
+
+@dataclass(frozen=True)
 class _Container:
     id: str
     name: str
@@ -149,8 +156,21 @@ def _check_compatible(container: _Container, name: str) -> None:
     )
 
 
-def create_docker_machine(name: str) -> str:
-    """Create or resume an owned Docker machine and return its full container ID."""
+def suggest_docker_machine_name() -> str:
+    """Suggest an unused name without changing any Docker containers."""
+    names = set(
+        _docker("container", "ls", "--all", "--format", "{{.Names}}").splitlines()
+    )
+    candidate = "sandbox"
+    suffix = 2
+    while candidate in names:
+        candidate = f"sandbox-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def create_docker_machine(name: str) -> DockerMachine:
+    """Create or resume an owned Docker machine and return its observed state."""
     container = _find_container(name)
     if container is None:
         try:
@@ -182,7 +202,11 @@ def create_docker_machine(name: str) -> str:
 
     _check_compatible(container, name)
     if container.status == "running":
-        return container.id
+        return DockerMachine(
+            name=container.name.removeprefix("/"),
+            id=container.id,
+            state=container.status,
+        )
     if container.status not in {"created", "exited"}:
         raise MachineError(
             f"Docker machine {name!r} ({container.id}) is {container.status}. "
@@ -197,4 +221,6 @@ def create_docker_machine(name: str) -> str:
             f"after start; its state is {container.status}. "
             f"Check 'docker container logs {container.id}'."
         )
-    return container.id
+    return DockerMachine(
+        name=container.name.removeprefix("/"), id=container.id, state=container.status
+    )
