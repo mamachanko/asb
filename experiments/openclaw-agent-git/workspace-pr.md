@@ -2,6 +2,14 @@
 
 On 24 November 2026, one synthetic coach ran on OpenClaw 2026.11.1 and Node 24.22.1. Its configured workspace was a Git checkout of a private Gitea repository on the lab VPS. The checkout started at a detached commit. The tracked files were `AGENTS.md`, `SOUL.md`, and `skills/scoring/SKILL.md`. A private, untracked workout file lived alongside them. The forge, model, and Gateway listened on loopback. Production files and databases played no part.
 
+## What upstream recommends
+
+The v2026.11.1 workspace guide recommends private Git for workspace backup. Its ongoing workflow commits and pushes local changes. Its migration workflow clones a workspace, configures the agent path and verifies it before starting the Gateway. It warns against committing raw chat dumps and secrets. We found no procedure there for pulling a merged PR into a running workspace, publishing simultaneous live edits, or deciding which writer wins. [Workspace Git and migration guide](https://github.com/openclaw/openclaw/blob/v2026.11.1/docs/concepts/agent-workspace.md#git-backup-recommended-private)
+
+The persona guide encourages keeping `SOUL.md` versioned and explicitly invites the running agent to rewrite it. The prompt documentation describes different delivery mechanisms depending on the agent harness. Our next-turn result applies to the configuration tested here. [Persona guide](https://github.com/openclaw/openclaw/blob/v2026.11.1/docs/concepts/soul.md) · [System prompt](https://github.com/openclaw/openclaw/blob/v2026.11.1/docs/concepts/system-prompt.md)
+
+For ordinary file-backed workspace skills, passive discovery is documented. With watching enabled, a background worker scans about once a minute and existing sessions can receive the updated catalog on a subsequent turn. The Git transport and conflict policy below were our experiment design. [Skill snapshots and refresh](https://github.com/openclaw/openclaw/blob/v2026.11.1/docs/tools/skills.md#snapshots-and-refresh)
+
 ## Clean deployment
 
 PR 1 changed the response marker in `SOUL.md` and the description and body of the scoring skill. It merged into the forge's `main`. The deploy step ran these commands in the **configured workspace**, with the Gateway running throughout.
@@ -35,7 +43,7 @@ A later resumed turn saw MOSS-TWO in its prompt with the same Gateway process. A
 
 The Gateway PID stayed the same across the trials. The untracked workout survived. A scan of the objects in the author checkout after fetching the forge refs found no private workout marker. The capture was explicitly scoped to one reviewed path. Git alone cannot tell whether an eligible file contains private prose.
 
-## What to apply in production
+## Operator choices illustrated by the experiment
 
 Record the deployed SHA. Fetch the proposed revision and inspect the local changes to managed paths against that SHA. If a managed file is dirty, preserve and locally review its patch before pushing it. Capture against the deployed SHA so Git retains the common ancestor. To surface a conflict **on the operator's PR**, land the reviewed capture on its base branch first, or have the VPS supply a required drift check. A final check at deployment is still needed if agents can write between PR review and activation.
 
