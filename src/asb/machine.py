@@ -1,0 +1,668 @@
+import json
+import os
+import re
+import subprocess
+import tempfile
+import uuid
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
+CODEX_VERSION = "0.172.0"
+BASELINE = "ubuntu24-operator-v1"
+INVENTORY_LABEL = "dev.asb.inventory"
+MACHINE_LABEL = "dev.asb.machine"
+NAME_PATTERN = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
+ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
+STEPS = ("intent", "allocated", "packages", "baseline", "ready")
+
+
+class MachineError(Exception):
+    """A machine operation could not be completed safely."""
+
+
+class ProvisionError(MachineError):
+    def __init__(self, record: "MachineRecord", message: str):
+        self.record = record
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class DockerTarget:
+    context: str
+    daemon_id: str
+    endpoint: str
+
+
+@dataclass(frozen=True)
+class ReadinessCheck:
+    name: str
+    passed: bool
+    detail: str
+
+
+@dataclass
+class MachineRecord:
+    id: str
+    name: str
+    context: str
+    daemon_id: str
+    endpoint: str
+    inventory_id: str
+    root: Path = field(repr=False)
+    provider_id: str | None = None
+    version: int = 1
+    backend: str = "docker"
+    baseline: str = BASELINE
+    image: str = IMAGE
+    codex_version: str = CODEX_VERSION
+    step: str = "intent"
+    readiness: str = "unknown"
+    checks: list[dict] = field(default_factory=list)
+    checked_at: str | None = None
+    error: str | None = None
+
+    @property
+    def target(self) -> DockerTarget:
+        return DockerTarget(self.context, self.daemon_id, self.endpoint)
+
+    @property
+    def native_name(self) -> str:
+        return f"asb-{self.id}"
+
+    @property
+    def path(self) -> Path:
+        return self.root / ".asb" / "machines" / f"{self.id}.json"
+
+    @property
+    def provisioned(self) -> bool:
+        return self.step in ("baseline", "ready")
+
+
+def _atomic_json(path: Path, value: dict) -> None:
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        raise MachineError(f"Cannot save machine state at {path}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                Path(temporary).unlink(missing_ok=True)
+
+
+def _save(record: MachineRecord) -> None:
+    value = asdict(record)
+    value.pop("root")
+    _atomic_json(record.path, value)
+
+
+@contextmanager
+def _lock(path: Path, operation: str):
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise MachineError("Machine operations require POSIX process locks.") from exc
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                stream.seek(0)
+                owner = stream.read().strip() or "another operation"
+                raise MachineError(f"Machine inventory is busy: {owner}.") from exc
+            try:
+                stream.seek(0)
+                stream.truncate()
+                stream.write(f"{operation} (process {os.getpid()})")
+                stream.flush()
+                yield
+            finally:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+    except OSError as exc:
+        raise MachineError(f"Machine state operation failed at {path}: {exc}") from exc
+
+
+class Inventory:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+
+    @classmethod
+    def discover(cls, project: Path | None = None) -> "Inventory":
+        if project is not None:
+            root = project.expanduser().resolve()
+            if not root.is_dir():
+                raise MachineError(f"Project directory does not exist: {root}")
+            return cls(root)
+        root = Path.cwd().resolve()
+        for candidate in (root, *root.parents):
+            if (candidate / ".asb" / "machines").is_dir():
+                return cls(candidate)
+        return cls(root)
+
+    def record_path(self, machine_id: str) -> Path:
+        if not ID_PATTERN.fullmatch(machine_id):
+            raise MachineError("Invalid machine ID.")
+        return self.root / ".asb" / "machines" / f"{machine_id}.json"
+
+    def records(self) -> list[MachineRecord]:
+        records = []
+        for path in sorted((self.root / ".asb" / "machines").glob("*.json")):
+            try:
+                value = json.loads(path.read_text())
+                if not isinstance(value, dict) or value.get("version") != 1:
+                    raise ValueError("unsupported record version")
+                record = MachineRecord(root=self.root, **value)
+                if (
+                    not ID_PATTERN.fullmatch(record.id)
+                    or path.stem != record.id
+                    or not NAME_PATTERN.fullmatch(record.name)
+                    or record.backend != "docker"
+                    or record.step not in STEPS
+                    or record.readiness not in ("unknown", "ready", "failed")
+                    or not ID_PATTERN.fullmatch(record.inventory_id)
+                    or (
+                        record.provider_id is not None
+                        and not re.fullmatch(r"[0-9a-f]{64}", record.provider_id)
+                    )
+                    or record.baseline != BASELINE
+                    or record.image != IMAGE
+                    or record.codex_version != CODEX_VERSION
+                    or not all(
+                        isinstance(item, str) and item
+                        for item in (
+                            record.context,
+                            record.daemon_id,
+                            record.endpoint,
+                            record.inventory_id,
+                        )
+                    )
+                ):
+                    raise ValueError("invalid machine identity or state")
+                records.append(record)
+            except (OSError, ValueError, TypeError) as exc:
+                raise MachineError(f"Cannot read machine record {path}: {exc}") from exc
+        if len({record.name for record in records}) != len(records):
+            raise MachineError("Inventory contains duplicate machine names.")
+        return records
+
+    def resolve(self, selector: str) -> MachineRecord:
+        matches = [r for r in self.records() if selector in (r.name, r.id)]
+        if len(matches) != 1:
+            raise MachineError(f"No unique recorded machine matches {selector!r}.")
+        return matches[0]
+
+    def suggest_name(self) -> str:
+        names = {record.name for record in self.records()}
+        for number in range(1, len(names) + 2):
+            name = "sandbox" if number == 1 else f"sandbox-{number}"
+            if name not in names:
+                return name
+        raise AssertionError("unreachable")
+
+
+def _run(args: list[str], *, timeout: int = 60) -> str:
+    env = os.environ.copy()
+    for name in (
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
+    ):
+        env.pop(name, None)
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, check=False, env=env, timeout=timeout
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MachineError(f"Command could not complete: {args[0]}: {exc}") from exc
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise MachineError(f"{args[0]} failed: {detail[-3000:]}")
+    return result.stdout.strip()
+
+
+def _endpoint(context: str) -> str:
+    try:
+        info = json.loads(_run(["docker", "context", "inspect", context]))
+        return info[0]["Endpoints"]["docker"]["Host"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise MachineError("Docker context has no usable engine endpoint.") from exc
+
+
+def docker_target() -> DockerTarget:
+    if os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"):
+        raise MachineError(
+            "Select a Docker context instead of an unrecorded DOCKER_HOST."
+        )
+    context = os.environ.get("DOCKER_CONTEXT") or _run(["docker", "context", "show"])
+    endpoint = _endpoint(context)
+    daemon_id = _run(["docker", "--context", context, "info", "--format", "{{.ID}}"])
+    if not context or not daemon_id:
+        raise MachineError("Docker did not report a context and daemon identity.")
+    return DockerTarget(context, daemon_id, endpoint)
+
+
+def _verify_target(target: DockerTarget) -> None:
+    endpoint = _endpoint(target.context)
+    daemon_id = _run(
+        ["docker", "--context", target.context, "info", "--format", "{{.ID}}"]
+    )
+    if endpoint != target.endpoint or daemon_id != target.daemon_id:
+        raise MachineError(
+            f"Docker context {target.context!r} no longer identifies the recorded "
+            "engine. Restore its original endpoint and daemon before retrying."
+        )
+
+
+def _docker(record: MachineRecord, *args: str, timeout: int = 60) -> str:
+    _verify_target(record.target)
+    return _run(["docker", "--context", record.context, *args], timeout=timeout)
+
+
+def _inspect(record: MachineRecord, *, recover: bool = False) -> dict | None:
+    reference = record.provider_id or record.native_name
+    ids = _docker(record, "container", "ls", "--all", "--no-trunc", "--quiet").split()
+    if record.provider_id and record.provider_id not in ids:
+        return None
+    if not record.provider_id:
+        named = _docker(
+            record,
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--quiet",
+            "--filter",
+            f"name=^/{record.native_name}$",
+        ).split()
+        matches = _docker(
+            record,
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--quiet",
+            "--filter",
+            f"label={INVENTORY_LABEL}={record.inventory_id}",
+            "--filter",
+            f"label={MACHINE_LABEL}={record.id}",
+        ).split()
+        if len(matches) > 1:
+            raise MachineError("Allocation identity is ambiguous; inspect the record.")
+        if named and named != matches:
+            raise MachineError("The reserved native container name is occupied.")
+        if not matches:
+            return None
+        reference = matches[0]
+    try:
+        info = json.loads(_docker(record, "container", "inspect", reference))[0]
+        labels = info["Config"].get("Labels") or {}
+        owned = (
+            labels.get(INVENTORY_LABEL) == record.inventory_id
+            and labels.get(MACHINE_LABEL) == record.id
+        )
+        if not owned or (record.provider_id and info["Id"] != record.provider_id):
+            raise MachineError("Container ownership does not match the machine record.")
+        if recover and not record.provider_id:
+            record.provider_id = info["Id"]
+            record.step = "allocated"
+            _save(record)
+        return info
+    except (ValueError, IndexError, KeyError, TypeError) as exc:
+        raise MachineError("Docker returned an invalid container identity.") from exc
+
+
+def observe_machine(record: MachineRecord) -> str:
+    info = _inspect(record)
+    if info is None:
+        return "missing"
+    return info["State"]["Status"]
+
+
+def _state(info: dict) -> str:
+    status = info["State"]["Status"]
+    if status not in ("running", "created", "exited"):
+        raise MachineError(
+            f"Container state is {status}; resolve it with Docker first."
+        )
+    return status
+
+
+def _machine_lock(record: MachineRecord, operation: str):
+    return _lock(record.path.with_suffix(".lock"), f"{operation} {record.name}")
+
+
+def validate_name(name: str) -> None:
+    if not NAME_PATTERN.fullmatch(name):
+        raise MachineError(
+            "Name must start with a lowercase letter and contain only lowercase "
+            "letters, digits, and hyphens (48 characters maximum)."
+        )
+
+
+def create_machine(
+    inventory: Inventory, name: str, target: DockerTarget
+) -> MachineRecord:
+    validate_name(name)
+    _verify_target(target)
+    with ExitStack() as machine_locks:
+        with _lock(inventory.root / ".asb" / "inventory.lock", "reserve machine name"):
+            record = _reserve_record(inventory, name, target, machine_locks)
+        return _complete_provision(record)
+
+
+def _reserve_record(inventory, name, target, machine_locks):
+    if any(record.name == name for record in inventory.records()):
+        raise MachineError(f"Machine name {name!r} is already recorded.")
+    identity_path = inventory.root / ".asb" / "inventory.json"
+    if identity_path.exists():
+        try:
+            identity = json.loads(identity_path.read_text())["id"]
+            if not ID_PATTERN.fullmatch(identity):
+                raise ValueError("invalid inventory ID")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise MachineError(f"Cannot read inventory identity: {exc}") from exc
+    else:
+        identity = uuid.uuid4().hex
+        _atomic_json(identity_path, {"version": 1, "id": identity})
+    record = MachineRecord(
+        id=uuid.uuid4().hex,
+        name=name,
+        context=target.context,
+        daemon_id=target.daemon_id,
+        endpoint=target.endpoint,
+        inventory_id=identity,
+        root=inventory.root,
+    )
+    machine_locks.enter_context(_machine_lock(record, "create"))
+    _save(record)
+    return record
+
+
+PACKAGE_SCRIPT = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get upgrade -y
+apt-get install -y --no-install-recommends ca-certificates nodejs npm vim
+mkdir -p /var/lib/asb
+touch /var/lib/asb/packages-updated
+"""
+
+
+def _baseline_script(record: MachineRecord) -> str:
+    return f"""set -eu
+getent group asb-operator >/dev/null 2>&1 || groupadd --gid 1001 asb-operator
+if ! id operator >/dev/null 2>&1; then
+    useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash operator
+fi
+test "$(id -u operator)" = 1001
+test "$(id -g operator)" = 1001
+chown operator:asb-operator /home/operator
+npm install --global @openai/codex@{record.codex_version}
+test "$(codex --version)" = 'codex-cli {record.codex_version}'
+touch /var/lib/asb/{record.baseline}
+"""
+
+
+def resume_machine(inventory: Inventory, selector: str) -> MachineRecord:
+    initial = inventory.resolve(selector)
+    with _machine_lock(initial, "resume"):
+        record = inventory.resolve(initial.id)
+        return _complete_provision(record)
+
+
+def _complete_provision(record: MachineRecord) -> MachineRecord:
+    try:
+        _provision(record)
+    except MachineError as exc:
+        record.error = str(exc)
+        record.readiness = "failed"
+        message = str(exc)
+        try:
+            _save(record)
+        except MachineError as save_error:
+            message += f"; could not record failure: {save_error}"
+        raise ProvisionError(record, message) from exc
+    return record
+
+
+def _provision(record: MachineRecord) -> None:
+    if (
+        record.baseline != BASELINE
+        or record.image != IMAGE
+        or record.codex_version != CODEX_VERSION
+    ):
+        raise MachineError(
+            "Recorded baseline is unsupported; preserve it for inspection."
+        )
+    info = _inspect(record, recover=True)
+    if info is None:
+        if record.step != "intent" or record.provider_id:
+            raise MachineError("Recorded container is missing; refusing to replace it.")
+        output = _docker(
+            record,
+            "container",
+            "create",
+            "--name",
+            record.native_name,
+            "--label",
+            f"{INVENTORY_LABEL}={record.inventory_id}",
+            "--label",
+            f"{MACHINE_LABEL}={record.id}",
+            "--user",
+            "1001:1001",
+            "--workdir",
+            "/",
+            record.image,
+            "sleep",
+            "infinity",
+            timeout=600,
+        )
+        if not re.fullmatch(r"[0-9a-f]{64}", output):
+            raise MachineError(
+                "Allocation response was uncertain. Resume to reconcile it."
+            )
+        record.provider_id = output
+        record.step = "allocated"
+        _save(record)
+        info = _inspect(record)
+        if info is None:
+            raise MachineError("Allocated container disappeared; preserve the record.")
+    if _state(info) != "running":
+        _docker(record, "container", "start", record.provider_id)
+    if STEPS.index(record.step) < STEPS.index("packages"):
+        _docker(
+            record,
+            "exec",
+            "--user",
+            "0",
+            record.provider_id,
+            "/bin/sh",
+            "-c",
+            PACKAGE_SCRIPT,
+            timeout=1800,
+        )
+        record.step = "packages"
+        _save(record)
+    if STEPS.index(record.step) < STEPS.index("baseline"):
+        _docker(
+            record,
+            "exec",
+            "--user",
+            "0",
+            record.provider_id,
+            "/bin/sh",
+            "-c",
+            _baseline_script(record),
+            timeout=900,
+        )
+        record.step = "baseline"
+        _save(record)
+    checks = _readiness(record)
+    _record_checks(record, checks)
+    failures = [check for check in checks if not check.passed]
+    if failures:
+        raise MachineError("; ".join(f"{c.name}: {c.detail}" for c in failures))
+    record.step = "ready"
+    record.error = None
+    _save(record)
+
+
+def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
+    checks = []
+    try:
+        info = _inspect(record)
+    except MachineError as exc:
+        return [ReadinessCheck("identity", False, str(exc))]
+    if info is None:
+        return [ReadinessCheck("container", False, "Recorded container is missing.")]
+    running = info["State"]["Status"] == "running"
+    checks.append(ReadinessCheck("running", running, info["State"]["Status"]))
+    host = info["HostConfig"]
+    mounts = info.get("Mounts", [])
+    isolated = (
+        not host.get("Privileged")
+        and not host.get("PortBindings")
+        and host.get("NetworkMode") != "host"
+        and host.get("PidMode") != "host"
+        and not host.get("CapAdd")
+        and not host.get("Devices")
+        and not mounts
+        and info["Config"].get("User") == "1001:1001"
+    )
+    checks.append(
+        ReadinessCheck(
+            "isolation",
+            isolated,
+            "No ports, host namespaces, added capabilities, devices, or mounts."
+            if isolated
+            else "Container isolation differs from the baseline.",
+        )
+    )
+    image_matches = info["Config"].get("Image") == record.image
+    checks.append(
+        ReadinessCheck(
+            "image",
+            image_matches,
+            "Pinned Ubuntu image matches."
+            if image_matches
+            else "Container image differs from the pinned baseline.",
+        )
+    )
+    if not running:
+        return checks
+    commands = [
+        ("packages", "0", "test -f /var/lib/asb/packages-updated"),
+        ("baseline", "0", f"test -f /var/lib/asb/{record.baseline}"),
+        (
+            "Operator shell",
+            "operator",
+            'test "$(id -u)" -ne 0 && '
+            'test "$(id -un)" = operator && test "$HOME" = /home/operator && '
+            'test -w "$HOME" && test "$PWD" = /home/operator',
+        ),
+        (
+            "Codex",
+            "operator",
+            f"test \"$(codex --version)\" = 'codex-cli {record.codex_version}'",
+        ),
+        ("Vim", "operator", "vim --version >/dev/null"),
+    ]
+    for name, user, command in commands:
+        try:
+            _docker(
+                record,
+                "exec",
+                "--user",
+                user,
+                "--env",
+                "HOME=/home/operator",
+                "--workdir",
+                "/home/operator",
+                info["Id"],
+                "/bin/bash",
+                "-lc",
+                command,
+            )
+            checks.append(ReadinessCheck(name, True, "Verified in the container."))
+        except MachineError as exc:
+            checks.append(ReadinessCheck(name, False, str(exc)))
+    return checks
+
+
+def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
+    record.checks = [asdict(check) for check in checks]
+    record.checked_at = datetime.now(UTC).isoformat()
+    record.readiness = "ready" if all(check.passed for check in checks) else "failed"
+    _save(record)
+
+
+def doctor_machine(inventory: Inventory, selector: str) -> list[ReadinessCheck]:
+    initial = inventory.resolve(selector)
+    with _machine_lock(initial, "doctor"):
+        record = inventory.resolve(initial.id)
+        checks = _readiness(record)
+        _record_checks(record, checks)
+        return checks
+
+
+def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
+    with _machine_lock(record, "shell"):
+        record = Inventory(record.root).resolve(record.id)
+        info = _inspect(record)
+        if info is None:
+            raise MachineError("Recorded container is missing.")
+        if not record.provisioned:
+            raise MachineError(
+                f"Setup is incomplete; run asb machine create --resume {record.name}."
+            )
+        if _state(info) != "running":
+            if not start:
+                raise MachineError("Container is stopped; use --start to start it.")
+            _docker(record, "container", "start", record.provider_id)
+    _verify_target(record.target)
+    args = ["docker", "--context", record.context, "exec", "--interactive"]
+    if terminal:
+        args.append("--tty")
+    args.extend(
+        [
+            "--user",
+            "operator",
+            "--env",
+            "HOME=/home/operator",
+            "--workdir",
+            "/home/operator",
+            record.provider_id,
+            "/bin/bash",
+        ]
+    )
+    if terminal:
+        args.append("-l")
+    env = os.environ.copy()
+    for name in (
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
+    ):
+        env.pop(name, None)
+    try:
+        return subprocess.call(args, env=env)
+    except OSError as exc:
+        raise MachineError(f"Could not open operator shell: {exc}") from exc
