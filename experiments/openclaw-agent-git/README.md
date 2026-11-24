@@ -1,5 +1,7 @@
 # Managing OpenClaw agents with Git
 
+For the live checkout experiment, including both conflict merge orders, see [Deploying a PR into a running agent’s workspace](workspace-pr.md).
+
 The question is how much coordination it takes to let both a person and a running agent edit a definition, while keeping private history recoverable. This experiment used synthetic records, a private loopback Gitea instance, and OpenClaw 2026.11.1 on Ubuntu 24.04. The two agents had one configured workspace each. Each started with three managed files, `AGENTS.md`, `SOUL.md`, and `skills/summary/SKILL.md`.
 
 **Recommendation.** Leave each private workspace writable. Keep reusable definitions in a separate repository, let the agent learn locally, and promote selected changes through review. A second agent reused all three path rules. The harder decision was whether the text inside an eligible file belonged in Git. Review that text before pushing.
