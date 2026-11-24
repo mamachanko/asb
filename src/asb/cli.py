@@ -9,11 +9,14 @@ from rich.console import Console
 from rich.table import Table
 
 from asb.diagnostics import RuntimeInfo, probe_runtime
+from asb.machine_cli import machine_app, require_command
 
 app = typer.Typer(
-    help="Agent sandboxes. Start with 'asb doctor' to inspect the current runtime.",
+    help="Agent sandboxes.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
+
+app.add_typer(machine_app, name="machine")
 
 
 @app.callback(invoke_without_command=True)
@@ -26,15 +29,15 @@ def main(
         ),
     ] = False,
 ) -> None:
-    """Show help when no command is given."""
+    """Show the installed version or run a command."""
     if show_version:
         typer.echo(f"asb {version('asb')}")
         raise typer.Exit()
     if ctx.invoked_subcommand is None:
-        typer.echo(ctx.get_help())
+        require_command(ctx, "machine", "create")
 
 
-@app.command()
+@app.command(hidden=True)
 def doctor(
     json_output: Annotated[
         bool,

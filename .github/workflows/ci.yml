@@ -35,6 +35,24 @@ jobs:
           enable-cache: true
       - run: ./scripts/verify
 
+  docker:
+    name: Docker machine (installed wheel)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: '3.12'
+      ASB_TEST_DOCKER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.9'
+          enable-cache: true
+      - name: Exercise the installed wheel against Docker
+        run: uv run --locked pytest -q -s tests/test_machine_docker.py
+
   commits:
     name: Conventional Commits
     if: github.event_name == 'pull_request'
@@ -60,14 +78,16 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [verify, commits]
+    needs: [verify, docker, commits]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check results
         env:
           VERIFICATION: ${{ needs.verify.result }}
+          DOCKER: ${{ needs.docker.result }}
           COMMITS: ${{ needs.commits.result }}
         run: |
           test "$VERIFICATION" = success &&
+            test "$DOCKER" = success &&
             { test "$GITHUB_EVENT_NAME" = push || test "$COMMITS" = success; }

@@ -1,0 +1,321 @@
+import os
+import shlex
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stdout
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from asb.machine import (
+    DockerTarget,
+    Inventory,
+    MachineError,
+    MachineRecord,
+    ProvisionError,
+    create_machine,
+    docker_target,
+    doctor_machine,
+    machine_shell,
+    observe_machine,
+    resume_machine,
+    validate_name,
+)
+
+machine_app = typer.Typer(
+    help="Create, find, and enter sandboxes.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+
+
+def asb_command(*args: str) -> str:
+    prefix = ("uv", "run", "asb") if os.getenv("UV_RUN_RECURSION_DEPTH") else ("asb",)
+    return shlex.join((*prefix, *args))
+
+
+def require_command(ctx: typer.Context, *next_command: str) -> None:
+    typer.echo("A command is required.\n", err=True)
+    with redirect_stdout(sys.stderr):
+        help_text = ctx.get_help()
+    if help_text:
+        typer.echo(help_text, err=True)
+    typer.echo(f"\nTo create a sandbox, run: {asb_command(*next_command)}", err=True)
+    raise typer.Exit(2)
+
+
+@machine_app.callback(invoke_without_command=True)
+def machines(
+    ctx: typer.Context,
+    project: Annotated[
+        Path | None,
+        typer.Option(
+            "--project", help="Use the ASB inventory at this project directory."
+        ),
+    ] = None,
+) -> None:
+    if ctx.invoked_subcommand is None:
+        require_command(ctx, "machine", "create")
+    ctx.obj = project
+
+
+def _command(ctx: typer.Context, *args: str) -> str:
+    project = ctx.obj
+    options = ("--project", str(Path(project).resolve())) if project is not None else ()
+    return asb_command("machine", *options, *args)
+
+
+def _name_choices(ctx: typer.Context, incomplete: str) -> list[str]:
+    try:
+        project = ctx.parent.params.get("project") if ctx.parent is not None else None
+        records = Inventory.discover(project).records()
+    except (MachineError, OSError):
+        return []
+    return sorted(
+        value
+        for record in records
+        for value in (record.name, record.id)
+        if value.startswith(incomplete)
+    )
+
+
+class Backend(StrEnum):
+    docker = "docker"
+
+
+def _terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+@contextmanager
+def _report_error() -> Iterator[None]:
+    try:
+        yield
+    except MachineError as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1) from error
+
+
+def _ready(ctx: typer.Context, record: MachineRecord) -> None:
+    typer.echo(f"{record.name} is ready.")
+    typer.echo(f"  Machine     {record.name} · Docker · {record.context}")
+    typer.echo("  Baseline    Ubuntu 24.04 · packages updated · Codex and Vim verified")
+    typer.echo("  Access      Non-root operator shell verified")
+    typer.echo(f"  Record      {record.path}")
+    typer.echo(f"Enter it with: {_command(ctx, 'shell', record.name)}")
+
+
+def _new_name(name: str) -> str:
+    try:
+        validate_name(name)
+    except MachineError as error:
+        raise typer.BadParameter(str(error)) from error
+    return name
+
+
+def _guide(inventory: Inventory, target: DockerTarget) -> str | None:
+    typer.echo("Docker runs a sandbox on your Docker engine.")
+    name = typer.prompt("Name", default=inventory.suggest_name(), value_proc=_new_name)
+    typer.echo(f"\n  Machine     {name}")
+    typer.echo(f"  Runs on     Docker · {target.context} · {target.endpoint}")
+    typer.echo("  Baseline    Ubuntu 24.04 · Codex · Vim")
+    typer.echo("  Access      Non-root operator shell · no published ports")
+    typer.echo(
+        "  Files       Sandbox files survive a stop and are removed on deletion."
+    )
+    typer.echo(f"  Inventory   {inventory.root / '.asb'}\n")
+    if typer.confirm("Create this sandbox?", default=False):
+        return name
+    typer.echo("Cancelled.")
+    return None
+
+
+@machine_app.command("create")
+def create(
+    ctx: typer.Context,
+    name: Annotated[str | None, typer.Option(help="Name for the new sandbox.")] = None,
+    backend: Annotated[Backend | None, typer.Option(help="Machine backend.")] = None,
+    resume: Annotated[
+        str | None,
+        typer.Option(help="Resume setup by name or ID.", autocompletion=_name_choices),
+    ] = None,
+) -> None:
+    """Create and verify a sandbox, or resume its setup."""
+    guided = name is None and backend is None and resume is None and _terminal()
+    if resume is not None:
+        if name is not None or backend is not None:
+            raise typer.BadParameter("Use --resume by itself to resume setup.")
+    elif not guided and (name is None or backend is None):
+        typer.echo(
+            "Provide --name and --backend to create a sandbox in a script.", err=True
+        )
+        example = _command(ctx, "create", "--backend", "docker", "--name", "sandbox")
+        typer.echo(f"Example: {example}", err=True)
+        raise typer.Exit(2)
+
+    if name is not None:
+        _new_name(name)
+
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        try:
+            if resume is not None:
+                record = resume_machine(inventory, resume)
+            else:
+                target = docker_target()
+                if guided:
+                    name = _guide(inventory, target)
+                    if name is None:
+                        return
+                typer.echo(f"Setting up {name} on Docker context {target.context}.")
+                typer.echo("Package setup can take several minutes.")
+                record = create_machine(inventory, name, target)
+        except ProvisionError as error:
+            typer.echo(f"Setup failed for {error.record.name}: {error}", err=True)
+            typer.echo(f"Record: {error.record.path}", err=True)
+            if error.record.provider_id is not None:
+                typer.echo(f"Docker container: {error.record.provider_id}", err=True)
+            typer.echo(
+                f"Resume with: {_command(ctx, 'create', '--resume', error.record.id)}",
+                err=True,
+            )
+            raise typer.Exit(1) from error
+    _ready(ctx, record)
+
+
+_DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
+_READINESS = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
+
+
+@machine_app.command("ls")
+def list_machines(ctx: typer.Context) -> None:
+    """Find sandboxes and see their live state and last readiness result."""
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        records = inventory.records()
+    if not records:
+        typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
+        typer.echo(f"Create one with: {_command(ctx, 'create')}")
+        return
+
+    table = Table(box=None, pad_edge=False)
+    for header in ("NAME", "ID", "BACKEND", "STATE", "LAST READINESS CHECK"):
+        table.add_column(header)
+    for record in records:
+        try:
+            observed = observe_machine(record)
+        except MachineError as error:
+            observed = "unavailable"
+            typer.echo(f"{record.name}: {error}", err=True)
+        if observed == "missing" and record.step == "intent":
+            observed = "pending"
+        state = _DOCKER_STATES.get(observed, observed.capitalize())
+        table.add_row(
+            record.name, record.id, "Docker", state, _READINESS[record.readiness]
+        )
+    Console(highlight=False, markup=False).print(table)
+
+
+def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
+    records = inventory.records()
+    candidates = []
+    unavailable = []
+    for record in records:
+        if record.provisioned:
+            try:
+                if observe_machine(record) in {"running", "exited"}:
+                    candidates.append(record)
+            except MachineError:
+                unavailable.append(record)
+    if unavailable and candidates:
+        names = ", ".join(record.name for record in unavailable)
+        raise MachineError(f"Could not check {names}. Specify the sandbox to open.")
+    if not candidates:
+        if unavailable:
+            names = ", ".join(record.name for record in unavailable)
+            raise MachineError(f"Could not check {names}. Run '{_command(ctx, 'ls')}'.")
+        raise MachineError(
+            f"No sandbox is ready to enter. Run '{_command(ctx, 'ls')}'."
+        )
+    if len(candidates) == 1:
+        return candidates[0]
+    if not _terminal():
+        example = _command(ctx, "shell", candidates[0].name)
+        typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
+        raise typer.Exit(2)
+
+    for index, record in enumerate(candidates, 1):
+        typer.echo(f"  {index}. {record.name} · Docker · {record.context}")
+    while True:
+        choice = typer.prompt("Sandbox", type=int)
+        if 1 <= choice <= len(candidates):
+            return candidates[choice - 1]
+        typer.echo(f"Choose a number from 1 to {len(candidates)}.")
+
+
+Selector = Annotated[
+    str | None,
+    typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices),
+]
+
+
+@machine_app.command()
+def shell(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("--start", help="Start a stopped sandbox.")
+    ] = False,
+) -> None:
+    """Open a non-root operator shell in a sandbox."""
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        record = (
+            inventory.resolve(selector)
+            if selector is not None
+            else _choose_shell(ctx, inventory)
+        )
+        if not record.provisioned:
+            command = _command(ctx, "create", "--resume", record.id)
+            raise MachineError(f"{record.name} needs setup. Resume with: {command}")
+        terminal = _terminal()
+        if observe_machine(record) == "exited" and not start:
+            if not terminal:
+                command = _command(ctx, "shell", record.name, "--start")
+                raise MachineError(
+                    f"{record.name} is stopped. To start it, run: {command}"
+                )
+            start = typer.confirm(
+                f"Start {record.name} and open a shell?", default=False
+            )
+            if not start:
+                typer.echo("Cancelled.")
+                return
+        code = machine_shell(record, start=start, terminal=terminal)
+    raise typer.Exit(code)
+
+
+@machine_app.command()
+def doctor(
+    ctx: typer.Context,
+    selector: Annotated[
+        str, typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices)
+    ],
+) -> None:
+    """Check a sandbox's readiness."""
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        record = inventory.resolve(selector)
+        checks = doctor_machine(inventory, selector)
+    typer.echo(f"Readiness checks for {record.name}")
+    for check in checks:
+        result = "PASS" if check.passed else "FAIL"
+        detail = f" · {check.detail}" if check.detail else ""
+        typer.echo(f"  {result}  {check.name}{detail}")
+    if not all(check.passed for check in checks):
+        typer.echo(f"{record.name} has failed readiness checks.", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{record.name} is ready.")

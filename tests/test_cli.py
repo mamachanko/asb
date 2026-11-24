@@ -45,13 +45,13 @@ def run_cli(
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
-@pytest.mark.parametrize("args", [(), ("--help",), ("-h",)])
+@pytest.mark.parametrize("args", [("--help",), ("-h",)])
 def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     result = run_cli(args, entry_point=entry_point)
 
     assert result.returncode == 0, result.stderr
     assert "Agent sandboxes" in result.stdout
-    assert "doctor" in result.stdout
+    assert "machine" in result.stdout
     assert "--version" in result.stdout
     assert "--install-completion" in result.stdout
     assert "--show-completion" in result.stdout
@@ -157,13 +157,13 @@ def test_completion_script() -> None:
     assert result.stderr == ""
 
 
-def test_shell_completion_suggests_doctor() -> None:
+def test_shell_completion_suggests_machine_doctor() -> None:
     result = run_cli(
         (),
         extra_env={
             "_ASB_COMPLETE": "complete_bash",
-            "COMP_WORDS": "asb doc",
-            "COMP_CWORD": "1",
+            "COMP_WORDS": "asb machine doc",
+            "COMP_CWORD": "2",
         },
     )
 
