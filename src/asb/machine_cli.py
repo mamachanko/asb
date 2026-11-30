@@ -14,22 +14,25 @@ from rich.table import Table
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
+    ID_PATTERN,
     DockerTarget,
     Inventory,
     MachineError,
     MachineRecord,
     ProvisionError,
     create_machine,
+    delete_machine,
     docker_target,
     doctor_machine,
     machine_shell,
     observe_machine,
+    plan_deletion,
     resume_machine,
     validate_name,
 )
 
 machine_app = typer.Typer(
-    help="Create, find, and enter sandboxes.",
+    help="Create, find, enter, and delete sandboxes.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 
@@ -276,6 +279,92 @@ Selector = Annotated[
     str | None,
     typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices),
 ]
+
+
+@machine_app.command()
+def delete(
+    ctx: typer.Context,
+    selector: Annotated[
+        str,
+        typer.Argument(
+            help="ASB sandbox name or stable ID.", autocompletion=_name_choices
+        ),
+    ],
+    plan: Annotated[
+        bool, typer.Option("--plan", help="Preview deletion without changing anything.")
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", help="Confirm deletion using a stable ASB ID.")
+    ] = False,
+) -> None:
+    """Permanently delete a sandbox and its container files."""
+    if plan and yes:
+        raise typer.BadParameter("Use --plan by itself to preview deletion.")
+    if yes and not ID_PATTERN.fullmatch(selector):
+        raise typer.BadParameter(
+            "--yes requires the stable ASB ID shown by 'machine ls' or --plan. "
+            "Names can be reused."
+        )
+    if not plan and not yes and not _terminal():
+        typer.echo(
+            "Deletion needs confirmation in a terminal. "
+            "Use --plan to preview, then delete the stable ASB ID with --yes.",
+            err=True,
+        )
+        raise typer.Exit(2)
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        deletion = plan_deletion(inventory, selector, stable_id_only=yes)
+        if deletion is None:
+            inventory_path = inventory.root / ".asb"
+            typer.echo(
+                f"ASB machine {selector} is already absent from {inventory_path}."
+            )
+            return
+        missing = deletion.state == "missing"
+        action = "Remove the inventory record for" if missing else "Permanently delete"
+        typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
+        typer.echo(f"  Project     {deletion.root}")
+        typer.echo(f"  Inventory   {deletion.root / '.asb'} · {deletion.inventory_id}")
+        typer.echo(
+            f"  Docker      {deletion.target.context} · {deletion.target.endpoint}"
+        )
+        typer.echo(f"  Engine      {deletion.target.daemon_id}")
+        typer.echo(f"  Container   {deletion.native_id}")
+        typer.echo(f"  State       {deletion.state}")
+        if missing:
+            typer.echo(
+                "  Impact      Removes the inventory record for the missing container."
+            )
+        else:
+            typer.echo(
+                "  Impact      Permanently removes the container writable layer and "
+                "all files inside it, including the sandbox home."
+            )
+            typer.echo(
+                "              Attached volumes and host bind-mounted files remain."
+            )
+            typer.echo(
+                "              A running container gets 10 seconds to stop, "
+                "then Docker terminates it."
+            )
+        if plan:
+            typer.echo(
+                "Preview only. A later delete resolves and checks its target again."
+            )
+            command = _command(ctx, "delete", deletion.machine_id, "--yes")
+            typer.echo(f"To delete, run {command}")
+            return
+        if not yes and not typer.confirm(
+            f"{action} {deletion.name} ({deletion.machine_id}), "
+            f"Docker container {deletion.native_id} on {deletion.target.context}?",
+            default=False,
+        ):
+            typer.echo("Cancelled.")
+            return
+        delete_machine(inventory, deletion)
+    result = "Removed the inventory record for" if missing else "Deleted"
+    typer.echo(f"{result} {deletion.name} ({deletion.machine_id}).")
 
 
 @machine_app.command()
