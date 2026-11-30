@@ -70,6 +70,20 @@ class ReadinessCheck:
     detail: str
 
 
+@dataclass(frozen=True)
+class MachineStatus:
+    name: str
+    id: str
+    backend: str
+    context: str
+    provider_id: str
+    state: str
+    setup_step: str
+    setup_detail: str | None
+    readiness: str
+    checked_at: str | None
+
+
 @dataclass
 class MachineRecord:
     id: str
@@ -378,6 +392,34 @@ def observe_machine(record: MachineRecord) -> str:
     if info is None:
         return "missing"
     return info["State"]["Status"]
+
+
+def status_machine(inventory: Inventory, selector: str) -> MachineStatus:
+    record = inventory.resolve(selector)
+    info = _inspect(record)
+    if info is None:
+        raise MachineError(f"Recorded Docker container for {record.name!r} is missing.")
+    readiness = "unknown"
+    if record.checked_at is not None:
+        readiness = record.readiness
+        if record.checks:
+            readiness = (
+                "ready"
+                if all(check.get("passed") is True for check in record.checks)
+                else "failed"
+            )
+    return MachineStatus(
+        name=record.name,
+        id=record.id,
+        backend=record.backend,
+        context=record.context,
+        provider_id=info["Id"],
+        state=info["State"]["Status"],
+        setup_step=record.step,
+        setup_detail=None if record.provisioned else record.setup_detail,
+        readiness=readiness,
+        checked_at=record.checked_at,
+    )
 
 
 def _state(info: dict) -> str:

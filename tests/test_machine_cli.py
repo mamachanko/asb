@@ -10,8 +10,30 @@ from typer.testing import CliRunner
 
 from asb import machine, machine_cli
 from asb.cli import app
+from asb.machine import MachineError
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize("json_args", [[], ["--json"]])
+def test_status_domain_errors_are_stderr_only(monkeypatch, json_args):
+    def unavailable(*_):
+        raise MachineError("Container ownership does not match the machine record.")
+
+    monkeypatch.setattr(machine_cli, "status_machine", unavailable)
+    result = runner.invoke(app, ["machine", "status", "sandbox", *json_args])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "ownership" in result.stderr
+
+
+def test_status_requires_selector():
+    result = runner.invoke(app, ["machine", "status"])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Missing argument" in result.stderr
 
 
 @pytest.mark.parametrize("args", [[], ["machine"]])

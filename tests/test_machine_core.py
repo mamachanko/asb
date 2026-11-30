@@ -337,6 +337,65 @@ def test_missing_recorded_container_never_allocates_replacement(inventory, docke
     assert machine.observe_machine(record) == "missing"
 
 
+@pytest.mark.parametrize("passed", [True, False])
+def test_status_retains_last_checks_after_later_provision_error(
+    inventory, docker, passed
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    machine._record_checks(record, [machine.ReadinessCheck("running", passed, "")])
+    timestamp = record.checked_at
+    docker.engine = "another-engine"
+    with pytest.raises(machine.ProvisionError):
+        machine.resume_machine(inventory, record.id)
+    docker.engine = TARGET.daemon_id
+    assert inventory.resolve(record.id).readiness == "failed"
+    before = record.path.read_bytes()
+
+    status = machine.status_machine(inventory, record.id)
+
+    assert status.readiness == ("ready" if passed else "failed")
+    assert status.checked_at == timestamp
+    assert record.path.read_bytes() == before
+
+
+def test_status_marks_baseline_complete_even_when_verification_failed(
+    inventory, docker
+):
+    docker.fail_exec = f"test -f /var/lib/asb/{machine.BASELINE}"
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+
+    status = machine.status_machine(inventory, record.id)
+
+    assert status.setup_step == "baseline"
+    assert status.setup_detail is None
+    assert status.readiness == "failed"
+    assert status.checked_at is not None
+
+
+@pytest.mark.parametrize("problem", ["missing", "ownership", "engine"])
+def test_status_fails_closed_on_missing_or_changed_resource(inventory, docker, problem):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    before = record.path.read_bytes()
+    if problem == "missing":
+        docker.containers.clear()
+    elif problem == "ownership":
+        docker.containers[record.provider_id]["Config"]["Labels"] = {}
+    else:
+        docker.engine = "another-engine"
+    docker.calls.clear()
+
+    with pytest.raises(
+        machine.MachineError, match=r"missing|ownership|recorded engine"
+    ):
+        machine.status_machine(inventory, record.id)
+
+    assert record.path.read_bytes() == before
+    assert not any(c[3] == "exec" for c in docker.calls)
+    assert not any(c[3:5] == ["container", "start"] for c in docker.calls)
+
+
 @pytest.mark.parametrize("corruption", ["duplicate", "occupied", "ownership"])
 def test_recovery_fails_closed_on_uncertain_ownership(inventory, docker, corruption):
     docker.lose_allocation_response = True

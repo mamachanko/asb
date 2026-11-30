@@ -10,6 +10,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and start 
 uv sync --locked
 uv run asb machine create
 uv run asb machine ls
+uv run asb machine status sandbox
 uv run asb machine shell sandbox
 uv run asb machine doctor sandbox
 ```
@@ -19,6 +20,34 @@ The create guide previews the engine, inventory, and Ubuntu baseline before it c
 Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
 
 `ls` shows live Docker state and the last recorded readiness result. Run `doctor` to check a sandbox again.
+
+## Inspect a sandbox
+
+`asb machine status NAME_OR_ID` shows the recorded identity, live Docker state, setup progress, and last readiness result. The command reads the inventory and verifies the recorded Docker engine and container ownership. A stopped container can still show a passed last readiness check.
+
+Incomplete setup shows its stage or the saved failure and a command to resume setup. The `baseline` checkpoint means setup completed, even if readiness verification failed afterward.
+
+Use `--json` for a single JSON object on stdout.
+
+```sh
+asb machine status sandbox --json
+asb machine --project /path/to/project status sandbox --json
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Recorded ASB machine name. |
+| `id` | Stable ASB machine ID. |
+| `backend` | `docker`. |
+| `context` | Recorded Docker context. |
+| `provider_id` | Full container ID reported by Docker. |
+| `state` | Raw Docker status, such as `running`, `exited`, or `paused`. Text output calls `exited` "Stopped". |
+| `setup_step` | Saved checkpoint: `intent`, `allocated`, `packages`, `baseline`, or `ready`. |
+| `setup_detail` | Saved failure detail or pending setup stage. `null` when setup completed. |
+| `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live Docker state and later setup errors. |
+| `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
+
+Status exits with `0` on success, including stopped containers, incomplete setup, and failed last checks. Unknown or unmanaged selectors, missing containers, ownership mismatches, and other machine errors exit with `1`. Errors go to stderr and leave stdout empty, including with `--json`. Command usage errors exit with `2`.
 
 ## Create from a script
 
