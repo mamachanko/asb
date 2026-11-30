@@ -107,6 +107,21 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         helped = asb(*command, "--help")
         assert "Usage:" in helped.stdout
 
+    def status(selector: str) -> dict:
+        before_files = {
+            path.relative_to(project): path.read_bytes()
+            for path in (project / ".asb").rglob("*")
+            if path.is_file()
+        }
+        result = asb("machine", "status", selector, "--json")
+        assert result.stderr == ""
+        assert {
+            path.relative_to(project): path.read_bytes()
+            for path in (project / ".asb").rglob("*")
+            if path.is_file()
+        } == before_files
+        return json.loads(result.stdout)
+
     unmanaged_id = None
     unmanaged_record = None
     try:
@@ -140,6 +155,30 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert before["Config"]["Labels"]["dev.asb.machine"] == machine_id
         assert before["HostConfig"]["PortBindings"] in ({}, None)
         assert not before["NetworkSettings"]["Ports"]
+
+        running_status = status("sandbox")
+        assert running_status == {
+            "name": "sandbox",
+            "id": machine_id,
+            "backend": "docker",
+            "context": context,
+            "provider_id": before["Id"],
+            "state": before["State"]["Status"],
+            "setup_step": "ready",
+            "setup_detail": None,
+            "readiness": "ready",
+            "checked_at": record["checked_at"],
+        }
+        assert status(machine_id) == running_status
+        status_text = asb("machine", "status", "sandbox")
+        assert status_text.stderr == ""
+        assert all(
+            text in status_text.stdout
+            for text in (machine_id, container_id, "Running", "Passed")
+        )
+        missing = asb("machine", "status", "unknown-machine", "--json", expected=1)
+        assert missing.stdout == ""
+        assert "recorded machine" in missing.stderr
 
         listing = asb("machine", "ls").stdout
         assert all(text in listing for text in ("sandbox", "Running", "Passed"))
@@ -183,6 +222,16 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         )
         stopped = asb("machine", "ls").stdout
         assert all(text in stopped for text in ("sandbox", "Stopped", "Passed"))
+        stopped_info = inspect(container_id, cwd=project, context=context)
+        saved_check = json.loads(records[0].read_text())
+        stopped_status = status(machine_id)
+        assert stopped_status["provider_id"] == stopped_info["Id"]
+        assert stopped_status["state"] == stopped_info["State"]["Status"] == "exited"
+        assert stopped_status["readiness"] == "ready"
+        assert stopped_status["checked_at"] == saved_check["checked_at"]
+        stopped_text = asb("machine", "status", "sandbox")
+        assert stopped_text.stderr == ""
+        assert all(text in stopped_text.stdout for text in ("Stopped", "Passed"))
         refused = asb("machine", "shell", "sandbox", input="exit\n", expected=1)
         assert "--start" in refused.stdout + refused.stderr
         assert (
@@ -217,11 +266,40 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             **record,
             "provider_id": None,
             "step": "intent",
-            "readiness": "unknown",
+            "readiness": "failed",
             "checked_at": None,
             "checks": [],
+            "error": "Mirror timed out",
         }
         records[0].write_text(json.dumps(interrupted))
+        incomplete = status("sandbox")
+        assert incomplete["provider_id"] == container_id
+        assert incomplete["state"] == "exited"
+        assert incomplete["setup_step"] == "intent"
+        assert incomplete["setup_detail"] == "Mirror timed out"
+        assert incomplete["readiness"] == "unknown"
+        assert incomplete["checked_at"] is None
+        needs_setup = asb(
+            "machine", "--project", str(project), "status", "sandbox", cwd=fresh
+        )
+        assert needs_setup.stderr == ""
+        assert "Incomplete (intent)" in needs_setup.stdout
+        assert "Mirror timed out" in needs_setup.stdout
+        assert "Not checked" in needs_setup.stdout
+        resume_command = needs_setup.stdout.split("Resume with: ", 1)[1].strip()
+        assert shlex.split(resume_command) == [
+            "asb",
+            "machine",
+            "--project",
+            str(project),
+            "create",
+            "--resume",
+            machine_id,
+        ]
+        assert (
+            inspect(container_id, cwd=project, context=context)["State"]["Status"]
+            == "exited"
+        )
         resumed = asb("machine", "create", "--resume", machine_id, timeout=300)
         assert "sandbox is ready" in resumed.stdout
         assert json.loads(records[0].read_text())["provider_id"] == container_id
@@ -286,6 +364,9 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert not (unmanaged_before["Config"].get("Labels") or {}).get(
             "dev.asb.machine"
         )
+        unmanaged_status = asb("machine", "status", native_name, "--json", expected=1)
+        assert unmanaged_status.stdout == ""
+        assert "recorded machine" in unmanaged_status.stderr
         direct = asb("machine", "delete", native_name, "--plan", expected=1)
         assert "Unmanaged Docker names" in direct.stderr
         unmanaged_record = project / ".asb" / "machines" / f"{fixture_machine_id}.json"

@@ -1,8 +1,10 @@
+import json
 import os
 import shlex
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
+from dataclasses import asdict
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -29,6 +31,7 @@ from asb.machine import (
     observe_machine,
     plan_deletion,
     resume_machine,
+    status_machine,
     validate_name,
 )
 
@@ -389,6 +392,50 @@ def delete(
         delete_machine(inventory, deletion)
     result = "Removed the inventory record for" if missing else "Deleted"
     typer.echo(f"{result} {deletion.name} ({deletion.machine_id}).")
+
+
+@machine_app.command()
+def status(
+    ctx: typer.Context,
+    selector: Annotated[
+        str,
+        typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices),
+    ],
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print machine status as JSON.")
+    ] = False,
+) -> None:
+    """Show live Docker state, setup progress, and last readiness result."""
+    with _report_error():
+        result = status_machine(Inventory.discover(ctx.obj), selector)
+    if json_output:
+        typer.echo(json.dumps(asdict(result), indent=2))
+        return
+    state = _DOCKER_STATES.get(result.state, result.state.capitalize())
+    setup = (
+        f"Incomplete ({result.setup_step})"
+        if result.setup_detail is not None
+        else f"Completed ({result.setup_step})"
+    )
+    readiness = (
+        "Not checked"
+        if result.checked_at is None
+        else f"{_READINESS[result.readiness]} · {result.checked_at}"
+    )
+    for label, value in (
+        ("Machine", result.name),
+        ("Machine ID", result.id),
+        ("Backend", result.backend.capitalize()),
+        ("Context", result.context),
+        ("Docker container ID", result.provider_id),
+        ("State", state),
+        ("Setup", setup),
+        ("Last readiness check", readiness),
+    ):
+        typer.echo(f"{label:<22}{value}")
+    if result.setup_detail is not None:
+        typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
+        typer.echo(f"Resume with: {_command(ctx, 'create', '--resume', result.id)}")
 
 
 @machine_app.command()
