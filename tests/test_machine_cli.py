@@ -41,7 +41,7 @@ def test_guide_cancels_before_create(
     result = runner.invoke(app, ["machine", "create"], input="\n\n")
 
     assert result.exit_code == 0, result.output
-    assert "Non-root operator shell" in result.stdout
+    assert "agent in /home/agent · non-root shell" in result.stdout
     assert str(tmp_path / ".asb") in result.stdout
     assert "Cancelled." in result.stdout
     assert not (tmp_path / ".asb").exists()

@@ -14,7 +14,7 @@ uv run asb machine shell sandbox
 uv run asb machine doctor sandbox
 ```
 
-The create guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim, and verify the non-root operator shell. The first setup needs access to the Ubuntu and npm package registries.
+The create guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 
 Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
 

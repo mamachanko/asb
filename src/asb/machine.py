@@ -11,7 +11,11 @@ from pathlib import Path
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 CODEX_VERSION = "0.172.0"
-BASELINE = "ubuntu24-operator-v1"
+LEGACY_BASELINE = "ubuntu24-operator-v1"
+BASELINE = "ubuntu24-agent-v2"
+_BASELINE_USERS = {LEGACY_BASELINE: "operator", BASELINE: "agent"}
+DEFAULT_SHELL_USER = _BASELINE_USERS[BASELINE]
+DEFAULT_SHELL_HOME = f"/home/{DEFAULT_SHELL_USER}"
 INVENTORY_LABEL = "dev.asb.inventory"
 MACHINE_LABEL = "dev.asb.machine"
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
@@ -80,6 +84,14 @@ class MachineRecord:
     @property
     def path(self) -> Path:
         return self.root / ".asb" / "machines" / f"{self.id}.json"
+
+    @property
+    def shell_user(self) -> str:
+        return _BASELINE_USERS[self.baseline]
+
+    @property
+    def shell_home(self) -> str:
+        return f"/home/{self.shell_user}"
 
     @property
     def provisioned(self) -> bool:
@@ -181,6 +193,7 @@ class Inventory:
                 value = json.loads(path.read_text())
                 if not isinstance(value, dict) or value.get("version") != 1:
                     raise ValueError("unsupported record version")
+                value.setdefault("baseline", LEGACY_BASELINE)
                 record = MachineRecord(root=self.root, **value)
                 if (
                     not ID_PATTERN.fullmatch(record.id)
@@ -194,7 +207,7 @@ class Inventory:
                         record.provider_id is not None
                         and not re.fullmatch(r"[0-9a-f]{64}", record.provider_id)
                     )
-                    or record.baseline != BASELINE
+                    or record.baseline not in _BASELINE_USERS
                     or record.image != IMAGE
                     or record.codex_version != CODEX_VERSION
                     or not all(
@@ -420,14 +433,17 @@ touch /var/lib/asb/packages-updated
 
 
 def _baseline_script(record: MachineRecord) -> str:
+    user = record.shell_user
+    group = f"asb-{user}"
     return f"""set -eu
-getent group asb-operator >/dev/null 2>&1 || groupadd --gid 1001 asb-operator
-if ! id operator >/dev/null 2>&1; then
-    useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash operator
+getent group {group} >/dev/null 2>&1 || groupadd --gid 1001 {group}
+if ! id {user} >/dev/null 2>&1; then
+    useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash \\
+        --home-dir {record.shell_home} {user}
 fi
-test "$(id -u operator)" = 1001
-test "$(id -g operator)" = 1001
-chown operator:asb-operator /home/operator
+test "$(id -u {user})" = 1001
+test "$(id -g {user})" = 1001
+chown {user}:{group} {record.shell_home}
 npm install --global @openai/codex@{record.codex_version}
 test "$(codex --version)" = 'codex-cli {record.codex_version}'
 touch /var/lib/asb/{record.baseline}
@@ -458,7 +474,7 @@ def _complete_provision(record: MachineRecord) -> MachineRecord:
 
 def _provision(record: MachineRecord) -> None:
     if (
-        record.baseline != BASELINE
+        record.baseline not in _BASELINE_USERS
         or record.image != IMAGE
         or record.codex_version != CODEX_VERSION
     ):
@@ -591,26 +607,28 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
         return checks + setup_checks
     if not running:
         return checks
+    shell_user = record.shell_user
+    shell_home = record.shell_home
     commands = [
         ("packages", "0", "test -f /var/lib/asb/packages-updated"),
         ("baseline", "0", f"test -f /var/lib/asb/{record.baseline}"),
         (
             "Operator shell",
-            "operator",
+            shell_user,
             'test "$(id -u)" -ne 0 && '
-            'test "$(id -un)" = operator && test "$HOME" = /home/operator && '
-            'test -w "$HOME" && test "$PWD" = /home/operator',
+            f'test "$(id -un)" = {shell_user} && test "$HOME" = {shell_home} && '
+            f'test -w "$HOME" && test "$PWD" = {shell_home}',
         ),
         (
             "Codex",
-            "operator",
+            shell_user,
             f"test \"$(codex --version)\" = 'codex-cli {record.codex_version}'",
         ),
-        ("Vim", "operator", "vim --version >/dev/null"),
+        ("Vim", shell_user, "vim --version >/dev/null"),
     ]
     for name, user, command in commands:
-        home = "/root" if user == "0" else "/home/operator"
-        workdir = "/" if user == "0" else "/home/operator"
+        home = "/root" if user == "0" else shell_home
+        workdir = "/" if user == "0" else shell_home
         try:
             _docker(
                 record,
@@ -671,11 +689,11 @@ def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
     args.extend(
         [
             "--user",
-            "operator",
+            record.shell_user,
             "--env",
-            "HOME=/home/operator",
+            f"HOME={record.shell_home}",
             "--workdir",
-            "/home/operator",
+            record.shell_home,
             record.provider_id,
             "/bin/bash",
         ]

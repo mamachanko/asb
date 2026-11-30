@@ -117,6 +117,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             timeout=1200,
         )
         assert "sandbox is ready" in created.stdout
+        assert "agent in /home/agent" in created.stdout
         records = list((project / ".asb" / "machines").glob("*.json"))
         assert len(records) == 1
         record = json.loads(records[0].read_text())
@@ -146,6 +147,8 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             input=(
                 "set -eu\n"
                 "whoami\n"
+                'test "$HOME" = /home/agent\n'
+                'test "$PWD" = "$HOME"\n'
                 'test "$(id -u)" -ne 0\n'
                 '. /etc/os-release; test "$ID" = ubuntu\n'
                 "command -v codex\n"
@@ -155,7 +158,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
                 "exit\n"
             ),
         )
-        assert "operator" in baseline.stdout.splitlines()
+        assert "agent" in baseline.stdout.splitlines()
         checked = asb("machine", "doctor").stdout
         assert "Operator shell" in checked
         assert "sandbox is ready" in checked

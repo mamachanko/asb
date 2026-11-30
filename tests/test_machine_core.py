@@ -140,8 +140,12 @@ def test_allocation_failure_keeps_intent_and_recovers_same_renamed_resource(
     assert len(docker.allocations()) == 1
 
 
+@pytest.mark.parametrize(
+    ("baseline", "login"),
+    [(machine.BASELINE, "agent"), (machine.LEGACY_BASELINE, "operator")],
+)
 def test_setup_failure_is_running_incomplete_and_resumes_same_resource(
-    inventory, docker
+    inventory, docker, baseline, login
 ):
     docker.fail_exec = "apt-get upgrade"
     with pytest.raises(machine.ProvisionError) as failure:
@@ -150,12 +154,16 @@ def test_setup_failure_is_running_incomplete_and_resumes_same_resource(
     assert record.step == "allocated"
     assert not record.provisioned
     assert machine.observe_machine(record) == "running"
+    record.baseline = baseline
+    machine._save(record)
     docker.fail_exec = None
 
     resumed = machine.resume_machine(inventory, record.id)
 
     assert resumed.provider_id == record.provider_id
     assert resumed.step == "ready"
+    assert resumed.shell_user == login
+    assert resumed.shell_home == f"/home/{login}"
     assert len(docker.allocations()) == 1
 
 
@@ -213,9 +221,9 @@ def test_doctor_uses_root_workdir_for_markers_and_checks_live_guest(inventory, d
         assert call[call.index("--env") + 1] == "HOME=/root"
         assert call[call.index("--workdir") + 1] == "/"
     for call in guest_calls[2:]:
-        assert call[call.index("--user") + 1] == "operator"
-        assert call[call.index("--env") + 1] == "HOME=/home/operator"
-        assert call[call.index("--workdir") + 1] == "/home/operator"
+        assert call[call.index("--user") + 1] == "agent"
+        assert call[call.index("--env") + 1] == "HOME=/home/agent"
+        assert call[call.index("--workdir") + 1] == "/home/agent"
 
 
 @pytest.mark.parametrize("container_exists", [True, False])
