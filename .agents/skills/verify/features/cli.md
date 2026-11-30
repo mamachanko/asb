@@ -17,4 +17,4 @@ ASB_TEST_DOCKER=1 UV_PYTHON=3.12 uv run --locked pytest -q -s tests/test_machine
 
 Use a disposable project directory for terminal checks. Run `uv run --locked asb machine --project "$project" create` and decline the confirmation. Check that there is no inventory record. Run it again and confirm. Check the reported inventory and enter the operator shell with the printed command.
 
-After stopping the container through Docker, run `machine shell` in the terminal. Decline once and check that Docker still reports a stopped container. Confirm on the next run and verify that the shell opens as `operator`. Remove the disposable container by its recorded Docker ID after verification.
+After stopping the container through Docker, run `machine shell` in the terminal. Decline once and check that Docker still reports a stopped container. Confirm on the next run and verify that the shell opens as `agent` in `/home/agent`. Remove the disposable container by its recorded Docker ID after verification.

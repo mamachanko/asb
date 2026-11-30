@@ -12,6 +12,8 @@ from rich.console import Console
 from rich.table import Table
 
 from asb.machine import (
+    DEFAULT_SHELL_HOME,
+    DEFAULT_SHELL_USER,
     DockerTarget,
     Inventory,
     MachineError,
@@ -103,7 +105,10 @@ def _ready(ctx: typer.Context, record: MachineRecord) -> None:
     typer.echo(f"{record.name} is ready.")
     typer.echo(f"  Machine     {record.name} · Docker · {record.context}")
     typer.echo("  Baseline    Ubuntu 24.04 · packages updated · Codex and Vim verified")
-    typer.echo("  Access      Non-root operator shell verified")
+    typer.echo(
+        f"  Access      {record.shell_user} in {record.shell_home}"
+        " · non-root shell verified"
+    )
     typer.echo(f"  Record      {record.path}")
     typer.echo(f"Enter it with: {_command(ctx, 'shell', record.name)}")
 
@@ -122,7 +127,10 @@ def _guide(inventory: Inventory, target: DockerTarget) -> str | None:
     typer.echo(f"\n  Machine     {name}")
     typer.echo(f"  Runs on     Docker · {target.context} · {target.endpoint}")
     typer.echo("  Baseline    Ubuntu 24.04 · Codex · Vim")
-    typer.echo("  Access      Non-root operator shell · no published ports")
+    typer.echo(
+        f"  Access      {DEFAULT_SHELL_USER} in {DEFAULT_SHELL_HOME}"
+        " · non-root shell · no published ports"
+    )
     typer.echo(
         "  Files       Sandbox files survive a stop and are removed on deletion."
     )
@@ -278,7 +286,7 @@ def shell(
         bool, typer.Option("--start", help="Start a stopped sandbox.")
     ] = False,
 ) -> None:
-    """Open a non-root operator shell in a sandbox."""
+    """Open a non-root shell in a sandbox."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         record = (
