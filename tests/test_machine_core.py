@@ -159,6 +159,143 @@ def test_setup_failure_is_running_incomplete_and_resumes_same_resource(
     assert len(docker.allocations()) == 1
 
 
+@pytest.mark.parametrize(
+    ("step", "setup_check"),
+    [("allocated", "Package setup"), ("packages", "Baseline setup")],
+)
+@pytest.mark.parametrize("status", ["running", "exited"])
+def test_doctor_reports_saved_setup_failure_without_guest_exec(
+    inventory, docker, step, setup_check, status
+):
+    docker.fail_exec = "apt-get upgrade"
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    record.step = step
+    record.error = (
+        "\n  docker failed: E: Ubuntu repository connection timed out\nmore output"
+    )
+    machine._save(record)
+    docker.containers[record.provider_id]["State"]["Status"] = status
+    docker.calls.clear()
+
+    checks = machine.doctor_machine(inventory, record.id)
+
+    assert next(c for c in checks if c.name == setup_check) == machine.ReadinessCheck(
+        setup_check, False, "docker failed: E: Ubuntu repository connection timed out"
+    )
+    assert checks[-1] == machine.ReadinessCheck(
+        "Operator shell, Codex, Vim", None, "waiting for setup"
+    )
+    assert not any(c[3] == "exec" for c in docker.calls)
+    assert not any(c[3:5] == ["container", "start"] for c in docker.calls)
+    saved = inventory.resolve(record.id)
+    assert saved.error == record.error
+    assert saved.step == step
+    assert saved.readiness == "failed"
+    assert all(type(c["passed"]) is bool for c in saved.checks)
+    assert not any(c["name"] == "Operator shell, Codex, Vim" for c in saved.checks)
+
+
+def test_doctor_uses_root_workdir_for_markers_and_checks_live_guest(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    docker.fail_exec = "test -f /var/lib/asb/packages-updated"
+    docker.calls.clear()
+
+    checks = machine.doctor_machine(inventory, record.id)
+
+    assert next(c for c in checks if c.name == "packages").passed is False
+    assert next(c for c in checks if c.name == "baseline").passed is True
+    guest_calls = [c for c in docker.calls if c[3] == "exec"]
+    assert len(guest_calls) == 5
+    for call in guest_calls[:2]:
+        assert call[call.index("--user") + 1] == "0"
+        assert call[call.index("--env") + 1] == "HOME=/root"
+        assert call[call.index("--workdir") + 1] == "/"
+    for call in guest_calls[2:]:
+        assert call[call.index("--user") + 1] == "operator"
+        assert call[call.index("--env") + 1] == "HOME=/home/operator"
+        assert call[call.index("--workdir") + 1] == "/home/operator"
+
+
+@pytest.mark.parametrize("container_exists", [True, False])
+def test_doctor_diagnoses_intent_without_recovering_allocation(
+    inventory, docker, container_exists
+):
+    docker.lose_allocation_response = True
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    if not container_exists:
+        docker.containers.clear()
+    docker.calls.clear()
+
+    checks = machine.doctor_machine(inventory, record.id)
+
+    assert next(c for c in checks if c.name == "Allocation").detail == record.error
+    assert checks[-1].passed is None
+    saved = inventory.resolve(record.id)
+    assert saved.step == "intent"
+    assert saved.provider_id is None
+    assert not any(c[3] == "exec" for c in docker.calls)
+    assert not any(c[3:5] == ["container", "start"] for c in docker.calls)
+
+
+def test_incomplete_doctor_refuses_changed_identity_before_setup_checks(
+    inventory, docker
+):
+    docker.fail_exec = "apt-get upgrade"
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    docker.containers[record.provider_id]["Config"]["Labels"] = {}
+    docker.calls.clear()
+
+    checks = machine.doctor_machine(inventory, record.id)
+
+    assert len(checks) == 1
+    assert checks[0].name == "identity"
+    assert checks[0].passed is False
+    assert "ownership" in checks[0].detail
+    assert not any(c[3] == "exec" for c in docker.calls)
+
+
+def test_setup_detail_is_compact_and_has_stage_fallbacks(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    record.error = "\n \t" + "connection timed out " * 30 + "\nsecond error"
+    assert record.setup_detail.startswith("connection timed out connection")
+    assert len(record.setup_detail) == 220
+    assert record.setup_detail.endswith("...")
+    record.error = " \n "
+    for step, stage in [
+        ("intent", "Allocation"),
+        ("allocated", "Package setup"),
+        ("packages", "Baseline setup"),
+    ]:
+        record.step = step
+        assert record.setup_detail == f"{stage} has not completed."
+
+
+def test_provision_failure_does_not_treat_skipped_checks_as_failures(
+    inventory, docker, monkeypatch
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    monkeypatch.setattr(
+        machine,
+        "_readiness",
+        lambda record: [
+            machine.ReadinessCheck("packages", False, "marker missing"),
+            machine.ReadinessCheck("Operator shell, Codex, Vim", None, "waiting"),
+        ],
+    )
+
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.resume_machine(inventory, record.id)
+
+    assert str(failure.value) == "packages: marker missing"
+    assert inventory.resolve(record.id).readiness == "failed"
+
+
 def test_engine_change_prevents_inspect_start_exec_or_allocation(inventory, docker):
     record = machine.create_machine(inventory, "sandbox", TARGET)
     docker.engine = "another-engine"
