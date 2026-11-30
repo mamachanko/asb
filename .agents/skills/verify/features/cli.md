@@ -1,20 +1,28 @@
-# CLI and machine workflow
+# Command discovery and runtime diagnostics
 
-## Drive command discovery
+The CLI shows available commands, provides a next step when a command is missing, and exposes runtime facts for scripts.
 
-- Run `uv run --locked asb` and `uv run --locked asb machine`. Expect exit 2, command help, and a create example on stderr.
-- Run both commands with `--help`. Expect exit 0 and help on stdout.
-- Run `uv run --locked asb machine create </dev/null`. Expect exit 2 and an explicit create example.
-- Run `uv run --locked asb doctor --json`. Expect one object with `asb`, `python`, `os`, and `arch` string fields.
+## Sub-features
 
-## Drive the Docker workflow
+- Discover commands through help and missing-command output.
+- Check the CLI version and read runtime diagnostics as text or JSON.
 
-Run the installed-wheel probe against a Linux Docker engine.
+## How to get to it (user POV)
 
-```sh
-ASB_TEST_DOCKER=1 UV_PYTHON=3.12 uv run --locked pytest -q -s tests/test_machine_docker.py
-```
+- Run `asb` or `asb machine` with no subcommand or with `--help`.
+- Run `asb --version`, `asb doctor`, or `asb doctor --json`.
 
-Use a disposable project directory for terminal checks. Run `uv run --locked asb machine --project "$project" create` and decline the confirmation. Check that there is no inventory record. Run it again and confirm. Check the reported inventory and enter the operator shell with the printed command.
+## Driving it with the CLI
 
-After stopping the container through Docker, run `machine shell` in the terminal. Decline once and check that Docker still reports a stopped container. Confirm on the next run and verify that the shell opens as `agent` in `/home/agent`. Remove the disposable container by its recorded Docker ID after verification.
+Use the executable from Launch. These commands require no engine or sandbox.
+
+- Run `"$ASB_BIN"` and `"$ASB_BIN" machine`. Each exits 2, shows `Usage:`, and prints a create example on stderr.
+- Run `"$ASB_BIN" --help` and `"$ASB_BIN" machine --help`. Each exits 0 and shows usage on stdout. Machine help lists `create`, `ls`, `shell`, and `doctor`.
+- Run `"$ASB_BIN" --version`. Expect exit 0 and `asb` followed by the version in `pyproject.toml`.
+- Run `"$ASB_BIN" doctor`. Expect exit 0 and a table with `asb`, `Python`, `OS`, and `Architecture`.
+- Run `"$ASB_BIN" doctor --json`. Expect exit 0, empty stderr, and one JSON object on stdout with nonempty string fields `asb`, `python`, `os`, and `arch`. Compare the values with the text output.
+
+## Gotchas
+
+- Top-level `asb doctor` is hidden from help. It reports host runtime facts. Use `asb machine doctor` for a sandbox.
+- Help formatting depends on terminal width. Match the command names and usage text.
