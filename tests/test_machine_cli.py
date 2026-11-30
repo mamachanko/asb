@@ -123,3 +123,77 @@ def test_shell_completes_recorded_selectors(
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == expected
     assert roots == [Path("/opt/project")]
+
+
+def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
+    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
+) -> None:
+    record = shell_inventory[0]
+    record.provisioned = False
+    shell_inventory[:] = [record]
+    checked = []
+
+    def check(_inventory, selector):
+        checked.append(selector)
+        return [
+            SimpleNamespace(
+                name="Package setup", passed=False, detail="Mirror timed out"
+            ),
+            SimpleNamespace(name="Operator shell, Codex, Vim", passed=None, detail=""),
+        ]
+
+    monkeypatch.setattr(machine_cli, "doctor_machine", check)
+    result = runner.invoke(app, ["machine", "doctor"])
+
+    assert result.exit_code == 1, result.output
+    assert checked == [record.id]
+    assert "FAIL  Package setup · Mirror timed out" in result.stdout
+    assert "SKIP  Operator shell, Codex, Vim" in result.stdout
+    assert "machine create --resume m-one" in result.stderr
+
+
+def test_doctor_with_multiple_sandboxes_requires_choice_in_scripts(
+    shell_inventory: list[SimpleNamespace],
+) -> None:
+    result = runner.invoke(app, ["machine", "doctor"])
+
+    assert result.exit_code == 2, result.output
+    assert "Choose a sandbox by name or ID" in result.stderr
+    assert "machine doctor one" in result.stderr
+
+
+def test_shell_explains_how_to_resume_only_incomplete_sandbox(
+    shell_inventory: list[SimpleNamespace],
+) -> None:
+    record = shell_inventory[0]
+    record.provisioned = False
+    record.setup_detail = "Mirror timed out"
+    shell_inventory[:] = [record]
+
+    result = runner.invoke(app, ["machine", "shell"])
+
+    assert result.exit_code == 1, result.output
+    assert "one needs setup" in result.stderr
+    assert "Mirror timed out" in result.stderr
+    assert "machine create --resume m-one" in result.stderr
+
+
+def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
+    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
+) -> None:
+    shell_inventory[1].provisioned = False
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+
+    def check(_inventory, selector):
+        assert selector == "m-two"
+        return [
+            SimpleNamespace(
+                name="Package setup", passed=False, detail="Mirror timed out"
+            )
+        ]
+
+    monkeypatch.setattr(machine_cli, "doctor_machine", check)
+    result = runner.invoke(app, ["machine", "doctor"], input="2\n")
+
+    assert result.exit_code == 1, result.output
+    assert "Readiness checks for two" in result.stdout
