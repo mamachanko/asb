@@ -17,6 +17,11 @@ MACHINE_LABEL = "dev.asb.machine"
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
 STEPS = ("intent", "allocated", "packages", "baseline", "ready")
+_SETUP_STAGES = {
+    "intent": "Allocation",
+    "allocated": "Package setup",
+    "packages": "Baseline setup",
+}
 
 
 class MachineError(Exception):
@@ -39,7 +44,7 @@ class DockerTarget:
 @dataclass(frozen=True)
 class ReadinessCheck:
     name: str
-    passed: bool
+    passed: bool | None
     detail: str
 
 
@@ -79,6 +84,15 @@ class MachineRecord:
     @property
     def provisioned(self) -> bool:
         return self.step in ("baseline", "ready")
+
+    @property
+    def setup_detail(self) -> str:
+        if self.error:
+            for line in self.error.splitlines():
+                detail = " ".join(line.split())
+                if detail:
+                    return detail if len(detail) <= 220 else detail[:217] + "..."
+        return f"{_SETUP_STAGES.get(self.step, 'Setup')} has not completed."
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -516,7 +530,7 @@ def _provision(record: MachineRecord) -> None:
         _save(record)
     checks = _readiness(record)
     _record_checks(record, checks)
-    failures = [check for check in checks if not check.passed]
+    failures = [check for check in checks if check.passed is False]
     if failures:
         raise MachineError("; ".join(f"{c.name}: {c.detail}" for c in failures))
     record.step = "ready"
@@ -530,8 +544,16 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
         info = _inspect(record)
     except MachineError as exc:
         return [ReadinessCheck("identity", False, str(exc))]
-    if info is None:
+    if info is None and record.step != "intent":
         return [ReadinessCheck("container", False, "Recorded container is missing.")]
+    setup_checks = []
+    if not record.provisioned:
+        setup_checks = [
+            ReadinessCheck(_SETUP_STAGES[record.step], False, record.setup_detail),
+            ReadinessCheck("Operator shell, Codex, Vim", None, "waiting for setup"),
+        ]
+    if info is None:
+        return setup_checks
     running = info["State"]["Status"] == "running"
     checks.append(ReadinessCheck("running", running, info["State"]["Status"]))
     host = info["HostConfig"]
@@ -565,6 +587,8 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
             else "Container image differs from the pinned baseline.",
         )
     )
+    if setup_checks:
+        return checks + setup_checks
     if not running:
         return checks
     commands = [
@@ -585,6 +609,8 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
         ("Vim", "operator", "vim --version >/dev/null"),
     ]
     for name, user, command in commands:
+        home = "/root" if user == "0" else "/home/operator"
+        workdir = "/" if user == "0" else "/home/operator"
         try:
             _docker(
                 record,
@@ -592,9 +618,9 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
                 "--user",
                 user,
                 "--env",
-                "HOME=/home/operator",
+                f"HOME={home}",
                 "--workdir",
-                "/home/operator",
+                workdir,
                 info["Id"],
                 "/bin/bash",
                 "-lc",
@@ -607,9 +633,11 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
 
 
 def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
-    record.checks = [asdict(check) for check in checks]
+    record.checks = [asdict(check) for check in checks if check.passed is not None]
     record.checked_at = datetime.now(UTC).isoformat()
-    record.readiness = "ready" if all(check.passed for check in checks) else "failed"
+    record.readiness = (
+        "ready" if all(check.passed is True for check in checks) else "failed"
+    )
     _save(record)
 
 

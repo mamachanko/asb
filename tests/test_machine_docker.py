@@ -156,7 +156,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             ),
         )
         assert "operator" in baseline.stdout.splitlines()
-        checked = asb("machine", "doctor", "sandbox").stdout
+        checked = asb("machine", "doctor").stdout
         assert "Operator shell" in checked
         assert "sandbox is ready" in checked
 

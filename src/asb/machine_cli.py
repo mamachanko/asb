@@ -219,8 +219,29 @@ def list_machines(ctx: typer.Context) -> None:
     Console(highlight=False, markup=False).print(table)
 
 
+def _choose_machine(
+    ctx: typer.Context, command: str, candidates: list[MachineRecord]
+) -> MachineRecord:
+    if len(candidates) == 1:
+        return candidates[0]
+    if not _terminal():
+        example = _command(ctx, command, candidates[0].name)
+        typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
+        raise typer.Exit(2)
+
+    for index, record in enumerate(candidates, 1):
+        typer.echo(f"  {index}. {record.name} · Docker · {record.context}")
+    while True:
+        choice = typer.prompt("Sandbox", type=int)
+        if 1 <= choice <= len(candidates):
+            return candidates[choice - 1]
+        typer.echo(f"Choose a number from 1 to {len(candidates)}.")
+
+
 def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
     records = inventory.records()
+    if len(records) == 1 and not records[0].provisioned:
+        return records[0]
     candidates = []
     unavailable = []
     for record in records:
@@ -240,20 +261,7 @@ def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
         raise MachineError(
             f"No sandbox is ready to enter. Run '{_command(ctx, 'ls')}'."
         )
-    if len(candidates) == 1:
-        return candidates[0]
-    if not _terminal():
-        example = _command(ctx, "shell", candidates[0].name)
-        typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
-        raise typer.Exit(2)
-
-    for index, record in enumerate(candidates, 1):
-        typer.echo(f"  {index}. {record.name} · Docker · {record.context}")
-    while True:
-        choice = typer.prompt("Sandbox", type=int)
-        if 1 <= choice <= len(candidates):
-            return candidates[choice - 1]
-        typer.echo(f"Choose a number from 1 to {len(candidates)}.")
+    return _choose_machine(ctx, "shell", candidates)
 
 
 Selector = Annotated[
@@ -280,7 +288,10 @@ def shell(
         )
         if not record.provisioned:
             command = _command(ctx, "create", "--resume", record.id)
-            raise MachineError(f"{record.name} needs setup. Resume with: {command}")
+            raise MachineError(
+                f"{record.name} needs setup. {record.setup_detail}\n"
+                f"Resume with: {command}"
+            )
         terminal = _terminal()
         if observe_machine(record) == "exited" and not start:
             if not terminal:
@@ -299,23 +310,31 @@ def shell(
 
 
 @machine_app.command()
-def doctor(
-    ctx: typer.Context,
-    selector: Annotated[
-        str, typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices)
-    ],
-) -> None:
+def doctor(ctx: typer.Context, selector: Selector = None) -> None:
     """Check a sandbox's readiness."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
-        record = inventory.resolve(selector)
-        checks = doctor_machine(inventory, selector)
+        if selector is None:
+            records = inventory.records()
+            if not records:
+                command = _command(ctx, "create")
+                raise MachineError(
+                    f"No sandboxes are recorded. Create one with: {command}"
+                )
+            record = _choose_machine(ctx, "doctor", records)
+        else:
+            record = inventory.resolve(selector)
+        checks = doctor_machine(inventory, record.id)
     typer.echo(f"Readiness checks for {record.name}")
     for check in checks:
-        result = "PASS" if check.passed else "FAIL"
+        result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
         detail = f" · {check.detail}" if check.detail else ""
         typer.echo(f"  {result}  {check.name}{detail}")
     if not all(check.passed for check in checks):
-        typer.echo(f"{record.name} has failed readiness checks.", err=True)
+        if any(check.passed is None for check in checks):
+            command = _command(ctx, "create", "--resume", record.id)
+            typer.echo(f"{record.name} needs setup. Resume with: {command}", err=True)
+        else:
+            typer.echo(f"{record.name} has failed readiness checks.", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")
