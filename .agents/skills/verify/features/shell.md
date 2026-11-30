@@ -1,0 +1,28 @@
+# Open a sandbox shell
+
+Shell opens a login as the sandbox user. A user can enter by name or ID, select a sandbox in a terminal, and decide whether to start a stopped machine.
+
+## Sub-features
+
+- Open a sandbox explicitly or select one when the selector is omitted.
+- Decline or confirm a restart in a terminal.
+- Start a stopped sandbox from a script and verify its files persist.
+
+## How to get to it (user POV)
+
+- Run `asb machine shell sandbox`, `asb machine shell <id>`, or bare `asb machine shell`.
+- Run `asb machine shell <id> --start` to start a stopped sandbox explicitly.
+
+## Driving it with the CLI and a PTY
+
+Create `sandbox`. Take `machine_id`, `container_id`, and `context` from the new record at `$ASB_PROJECT/.asb/machines/<id>.json`.
+
+- **Baseline.** Pipe `printf 'whoami\npwd\nid -u\ncommand -v codex\ncommand -v vim\necho asb-retained > "$HOME/asb-probe-marker"\nexit\n'` into `"$ASB_BIN" machine --project "$ASB_PROJECT" shell sandbox`. Expect exit 0, `agent`, `/home/agent`, a nonzero UID, and paths for Codex and Vim. In a terminal, enter by ID and check that the shell accepts the same commands.
+- **Selection.** With one eligible sandbox, run bare `"$ASB_BIN" machine --project "$ASB_PROJECT" shell` in a terminal and check the login identity. With two eligible sandboxes, run it again, choose the numbered entry for `sandbox` at `Sandbox`, and read `$HOME/asb-probe-marker` to confirm the selected machine. In a script with two eligible sandboxes, run the bare command with `</dev/null` and expect exit 2 and a selector example.
+- **Restart.** Use `docker --context "$context" container stop --time 1 "$container_id"`. Check `Stopped` through `machine ls`. Run `"$ASB_BIN" machine --project "$ASB_PROJECT" shell sandbox` in a terminal. Enter `n` at `Start sandbox and open a shell?` and confirm it stays stopped. Run the same command with `</dev/null` and expect exit 1 and the `--start` hint. Try again in the terminal with `y`, read the marker, exit, and confirm `Running` through `machine ls`.
+- **Scripted restart.** Stop the same container again. Pipe `printf 'cat "$HOME/asb-probe-marker"\nexit\n'` into `"$ASB_BIN" machine --project "$ASB_PROJECT" shell "$machine_id" --start`. Expect exit 0 and `asb-retained`. Confirm the same ID is `Running` in `machine ls`.
+
+## Gotchas
+
+- Get the Docker ID and context from this run's inventory before stopping anything.
+- The login identity above is for newly created sandboxes. The legacy baseline uses `operator` in `/home/operator`.

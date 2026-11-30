@@ -1,0 +1,30 @@
+# Create and resume a sandbox
+
+Create provisions an Ubuntu Docker sandbox, checks its baseline, and prints the command to enter it. Resume continues setup on the recorded engine after a failure.
+
+## Sub-features
+
+- Preview and confirm guided setup or cancel before allocation.
+- Create with explicit choices in a script.
+- Resume incomplete setup by name or ID.
+
+## How to get to it (user POV)
+
+- Run `asb machine create` in a terminal.
+- Run `asb machine create --backend docker --name sandbox` from a script.
+- Run the printed `asb machine create --resume` command after a setup failure.
+
+## Driving it with the CLI and a PTY
+
+Use a fresh project and pass the Docker check. Run guided and scripted creation in different fresh projects, or use different names in the same disposable inventory.
+
+- **Decline.** Run `"$ASB_BIN" machine --project "$ASB_PROJECT" create` in a terminal. At `Name`, enter `sandbox`. Check the preview for the Docker context, Ubuntu 24.04, Codex, Vim, `agent` in `/home/agent`, and the disposable inventory path. At `Create this sandbox? [y/N]`, enter `n`. Expect exit 0, `Cancelled.`, and no `$ASB_PROJECT/.asb`.
+- **Confirm.** Repeat the terminal command and enter `y`. Expect `sandbox is ready.`, the inventory record, and an entry command. Run the printed arguments through `"$ASB_BIN"` and verify the [shell baseline](shell.md).
+- **Script.** Run `"$ASB_BIN" machine --project "$ASB_PROJECT" create </dev/null`. Expect exit 2 and a create example. Then run `"$ASB_BIN" machine --project "$ASB_PROJECT" create --backend docker --name sandbox </dev/null` in an inventory without that name. Expect exit 0 and `sandbox is ready.`. Run `"$ASB_BIN" machine --project "$ASB_PROJECT" ls` and check for the new stable ID, `Running`, and `Passed`.
+- **Resume.** If setup leaves a recovery command, record the machine ID and original Docker context. Restore the failed prerequisite, then run `"$ASB_BIN" machine --project "$ASB_PROJECT" create --resume sandbox` or use the printed ID. Check that the stable ID stays the same and any previously allocated container is reused. If the run has no interrupted record, record that missing precondition for the real recovery journey.
+
+## Gotchas
+
+- On Linux with util-linux, record the guide in a PTY with `script -eq -c '"$ASB_BIN" machine --project "$ASB_PROJECT" create' "$ASB_EVIDENCE/guided-create.tty"`. Use a distinct transcript for each run.
+- The Docker test seeds an interrupted inventory record to exercise resume against the same real container. Use it for that recovery case. An actual setup failure and its printed recovery command require a separate run.
+- A failed provision can leave a container. Run Cleanup on failed attempts as well as successful ones.
