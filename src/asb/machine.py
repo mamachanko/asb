@@ -1,11 +1,12 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import uuid
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,6 +44,18 @@ class DockerTarget:
     context: str
     daemon_id: str
     endpoint: str
+
+
+@dataclass(frozen=True)
+class DeletionPlan:
+    root: Path
+    machine_id: str
+    name: str
+    inventory_id: str
+    target: DockerTarget
+    recorded_id: str | None
+    native_id: str
+    state: str
 
 
 @dataclass(frozen=True)
@@ -373,6 +386,120 @@ def _state(info: dict) -> str:
 
 def _machine_lock(record: MachineRecord, operation: str):
     return _lock(record.path.with_suffix(".lock"), f"{operation} {record.name}")
+
+
+def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
+    try:
+        value = json.loads((inventory.root / ".asb" / "inventory.json").read_text())
+        if value["id"] != inventory_id:
+            raise ValueError("inventory identity changed")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise MachineError(f"Cannot verify inventory identity: {exc}") from exc
+
+
+def plan_deletion(
+    inventory: Inventory, selector: str, *, stable_id_only: bool = False
+) -> DeletionPlan | None:
+    records = inventory.records()
+    record = next((item for item in records if item.id == selector), None)
+    if record is None and not stable_id_only:
+        record = next((item for item in records if item.name == selector), None)
+    if record is None and ID_PATTERN.fullmatch(selector):
+        return None
+    if record is None:
+        raise MachineError(
+            f"No recorded sandbox matches {selector!r} in {inventory.root / '.asb'}. "
+            "Use 'asb machine ls' to find an ASB name or stable ID. "
+            "Unmanaged Docker names cannot be deleted with ASB."
+        )
+    _verify_inventory(inventory, record.inventory_id)
+    info = _inspect(record)
+    native_id = record.provider_id if info is None else info["Id"]
+    if native_id is None:
+        raise MachineError(
+            f"Allocation of {record.name} is uncertain. Preserving its record. "
+            f"Recover with asb machine --project {shlex.quote(str(inventory.root))} "
+            f"create --resume {record.id}"
+        )
+    if not re.fullmatch(r"[0-9a-f]{64}", native_id):
+        raise MachineError("Docker returned an invalid full container ID.")
+    return DeletionPlan(
+        root=inventory.root,
+        machine_id=record.id,
+        name=record.name,
+        inventory_id=record.inventory_id,
+        target=record.target,
+        recorded_id=record.provider_id,
+        native_id=native_id,
+        state="missing" if info is None else info["State"]["Status"],
+    )
+
+
+def delete_machine(inventory: Inventory, plan: DeletionPlan) -> None:
+    if inventory.root != plan.root:
+        raise MachineError("Deletion project changed; preview and confirm again.")
+    initial = next(
+        (item for item in inventory.records() if item.id == plan.machine_id), None
+    )
+    if initial is None:
+        raise MachineError("Machine record disappeared; preview and confirm again.")
+    with _machine_lock(initial, "delete"):
+        record = next(
+            (item for item in inventory.records() if item.id == plan.machine_id), None
+        )
+        if record is None:
+            raise MachineError("Machine record disappeared; preview and confirm again.")
+        if (
+            record.name != plan.name
+            or record.inventory_id != plan.inventory_id
+            or record.target != plan.target
+            or record.provider_id != plan.recorded_id
+        ):
+            raise MachineError("Machine record changed; preview and confirm again.")
+        _verify_inventory(inventory, plan.inventory_id)
+        info = _inspect(record)
+        if info is not None and (
+            info["Id"] != plan.native_id or plan.state == "missing"
+        ):
+            raise MachineError("Docker container changed; preview and confirm again.")
+        if record.provider_id is None:
+            if info is None:
+                raise MachineError(
+                    "Cannot verify the planned allocation. Its record was preserved. "
+                    "Preview again after recovering the allocation."
+                )
+            record = replace(record, provider_id=plan.native_id, step="allocated")
+            _save(record)
+        if info is not None:
+            try:
+                _remove_container(record, plan.native_id, info["State"]["Status"])
+            except MachineError:
+                if _inspect(record) is not None:
+                    raise
+        if _inspect(record) is not None:
+            raise MachineError("Container is still present; preserving its record.")
+        try:
+            record.path.unlink()
+        except OSError as exc:
+            raise MachineError(
+                f"Container is absent but cannot remove record {record.path}: {exc}. "
+                f"Retry deletion with stable ASB ID {plan.machine_id}."
+            ) from exc
+
+
+def _remove_container(record: MachineRecord, native_id: str, state: str) -> None:
+    if state == "running":
+        _docker(record, "container", "stop", "--time", "10", native_id, timeout=30)
+        info = _inspect(record)
+        if info is None:
+            return
+        state = info["State"]["Status"]
+    if state not in {"created", "exited", "dead"}:
+        raise MachineError(
+            f"Container state is {state}. Resolve it with Docker first. "
+            "Record preserved."
+        )
+    _docker(record, "container", "rm", native_id)
 
 
 def validate_name(name: str) -> None:

@@ -3,6 +3,7 @@ import os
 import shlex
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,8 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         helped = asb(*command, "--help")
         assert "Usage:" in helped.stdout
 
+    unmanaged_id = None
+    unmanaged_record = None
     try:
         created = asb(
             "machine",
@@ -231,8 +234,94 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert fresh_listing.splitlines()[0] == f"No sandboxes in {fresh / '.asb'}."
         explicit = asb("machine", "--project", str(project), "ls", cwd=fresh).stdout
         assert "sandbox" in explicit
+
+        record_bytes = records[0].read_bytes()
+        preview = asb("machine", "delete", "sandbox", "--plan")
+        assert container_id in preview.stdout
+        assert machine_id in preview.stdout
+        assert str(project) in preview.stdout
+        assert context in preview.stdout
+        assert "writable layer" in preview.stdout
+        assert records[0].read_bytes() == record_bytes
+        assert inspect(container_id, cwd=project, context=context)["Id"] == container_id
+        gated = asb("machine", "delete", "sandbox", expected=2)
+        assert "--yes" in gated.stderr
+        assert records[0].read_bytes() == record_bytes
+
+        deleted = asb("machine", "delete", machine_id, "--yes")
+        assert "Deleted sandbox" in deleted.stdout
+        assert not records[0].exists()
+        remaining = run(
+            "docker",
+            "--context",
+            context,
+            "container",
+            "ls",
+            "--all",
+            "--quiet",
+            "--no-trunc",
+            cwd=project,
+        ).stdout.splitlines()
+        assert container_id not in remaining
+        assert "No sandboxes" in asb("machine", "ls").stdout
+        repeated = asb("machine", "delete", machine_id, "--yes")
+        assert "already absent" in repeated.stdout
+
+        fixture_machine_id = uuid.uuid4().hex
+        native_name = f"asb-{fixture_machine_id}"
+        unmanaged_id = run(
+            "docker",
+            "--context",
+            context,
+            "container",
+            "create",
+            "--name",
+            native_name,
+            record["image"],
+            "sleep",
+            "infinity",
+            cwd=project,
+        ).stdout.strip()
+        unmanaged_before = inspect(unmanaged_id, cwd=project, context=context)
+        assert not (unmanaged_before["Config"].get("Labels") or {}).get(
+            "dev.asb.machine"
+        )
+        direct = asb("machine", "delete", native_name, "--plan", expected=1)
+        assert "Unmanaged Docker names" in direct.stderr
+        unmanaged_record = project / ".asb" / "machines" / f"{fixture_machine_id}.json"
+        unmanaged_record.write_text(
+            json.dumps(
+                {
+                    **record,
+                    "id": fixture_machine_id,
+                    "name": "unmanaged-fixture",
+                    "provider_id": None,
+                    "step": "intent",
+                }
+            )
+        )
+        unmanaged_bytes = unmanaged_record.read_bytes()
+        refused = asb("machine", "delete", fixture_machine_id, "--yes", expected=1)
+        assert "reserved native container name is occupied" in refused.stderr
+        assert unmanaged_record.read_bytes() == unmanaged_bytes
+        unmanaged_after = inspect(unmanaged_id, cwd=project, context=context)
+        assert unmanaged_after["Id"] == unmanaged_before["Id"]
+        assert unmanaged_after["Config"] == unmanaged_before["Config"]
+        assert unmanaged_after["State"] == unmanaged_before["State"]
     finally:
         cleanup_owned_machines(project)
+        if unmanaged_id is not None:
+            run(
+                "docker",
+                "--context",
+                context,
+                "container",
+                "rm",
+                unmanaged_id,
+                cwd=project,
+            )
+        if unmanaged_record is not None:
+            unmanaged_record.unlink(missing_ok=True)
 
 
 def cleanup_owned_machines(project: Path) -> None:

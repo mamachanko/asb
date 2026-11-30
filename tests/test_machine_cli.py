@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from asb import machine_cli
+from asb import machine, machine_cli
 from asb.cli import app
 
 runner = CliRunner()
@@ -25,6 +25,159 @@ def test_missing_noninteractive_create_choices() -> None:
 
     assert result.exit_code == 2
     assert "machine create --backend docker --name sandbox" in result.stderr
+
+
+@pytest.fixture()
+def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    inventory = SimpleNamespace(root=tmp_path)
+    plan = machine.DeletionPlan(
+        root=tmp_path,
+        machine_id="a" * 32,
+        name="sandbox",
+        inventory_id="c" * 32,
+        target=machine.DockerTarget("recorded", "daemon-one", "unix:///recorded.sock"),
+        recorded_id="b" * 64,
+        native_id="b" * 64,
+        state="running",
+    )
+    resolved = []
+    deleted = []
+    projects = []
+
+    def discover(project):
+        projects.append(project)
+        return inventory
+
+    def preview(selected, selector, *, stable_id_only):
+        assert selected is inventory
+        resolved.append(selector)
+        return plan
+
+    def execute(selected, confirmed):
+        assert selected is inventory
+        assert confirmed is plan
+        deleted.append(confirmed)
+
+    monkeypatch.setattr(machine_cli.Inventory, "discover", discover)
+    monkeypatch.setattr(machine_cli, "plan_deletion", preview)
+    monkeypatch.setattr(machine_cli, "delete_machine", execute)
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: False)
+    return SimpleNamespace(
+        plan=plan, resolved=resolved, deleted=deleted, projects=projects
+    )
+
+
+def test_delete_plan_displays_exact_target_and_data_loss_without_writes(deletion):
+    result = runner.invoke(app, ["machine", "delete", "sandbox", "--plan"])
+
+    assert result.exit_code == 0, result.output
+    for expected in (
+        str(deletion.plan.root),
+        deletion.plan.machine_id,
+        deletion.plan.inventory_id,
+        deletion.plan.target.context,
+        deletion.plan.target.endpoint,
+        deletion.plan.target.daemon_id,
+        deletion.plan.native_id,
+        "writable layer",
+        "sandbox home",
+        "10 seconds",
+        "Preview only",
+        f"machine delete {deletion.plan.machine_id} --yes",
+    ):
+        assert expected in result.stdout
+    assert deletion.resolved == ["sandbox"]
+    assert deletion.deleted == []
+
+
+@pytest.mark.parametrize("answer", ["\n", "n\n", "y\n"])
+def test_delete_interactive_confirmation_uses_same_plan(
+    monkeypatch: pytest.MonkeyPatch, deletion, answer
+):
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    result = runner.invoke(app, ["machine", "delete", "sandbox"], input=answer)
+
+    assert result.exit_code == 0, result.output
+    assert "[y/N]" in result.stdout
+    prompt = result.stdout.split("Permanently delete sandbox", 1)[1]
+    assert deletion.plan.machine_id in prompt
+    assert deletion.plan.native_id in prompt
+    assert deletion.plan.target.context in prompt
+    assert deletion.resolved == ["sandbox"]
+    if answer == "y\n":
+        assert deletion.deleted == [deletion.plan]
+        assert "Deleted sandbox" in result.stdout
+    else:
+        assert deletion.deleted == []
+        assert "Cancelled." in result.stdout
+
+
+def test_delete_noninteractive_requires_explicit_yes_before_resolution(deletion):
+    result = runner.invoke(app, ["machine", "delete", deletion.plan.machine_id])
+
+    assert result.exit_code == 2
+    assert "--plan" in result.stderr
+    assert "stable ASB ID with --yes" in result.stderr
+    assert not deletion.resolved
+    assert not deletion.deleted
+
+
+def test_delete_yes_requires_stable_id_to_prevent_name_reuse(deletion):
+    result = runner.invoke(app, ["machine", "delete", "sandbox", "--yes"])
+
+    assert result.exit_code == 2
+    assert "--yes requires the stable ASB ID" in result.stderr
+    assert not deletion.resolved
+    assert not deletion.deleted
+
+
+def test_delete_yes_by_stable_id_uses_explicit_project(deletion):
+    result = runner.invoke(
+        app,
+        [
+            "machine",
+            "--project",
+            str(deletion.plan.root),
+            "delete",
+            deletion.plan.machine_id,
+            "--yes",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert deletion.projects == [deletion.plan.root]
+    assert deletion.resolved == [deletion.plan.machine_id]
+    assert deletion.deleted == [deletion.plan]
+
+
+def test_delete_missing_stable_id_is_successful_retry(monkeypatch, deletion):
+    monkeypatch.setattr(machine_cli, "plan_deletion", lambda *_, **__: None)
+
+    result = runner.invoke(
+        app, ["machine", "delete", deletion.plan.machine_id, "--yes"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "already absent" in result.stdout
+    assert not deletion.deleted
+
+
+def test_delete_refuses_plan_with_confirmation_flag(deletion):
+    result = runner.invoke(
+        app, ["machine", "delete", deletion.plan.machine_id, "--plan", "--yes"]
+    )
+
+    assert result.exit_code == 2
+    assert "Use --plan by itself" in result.stderr
+    assert not deletion.resolved
+
+
+def test_delete_requires_explicit_selector(deletion):
+    result = runner.invoke(app, ["machine", "delete", "--yes"])
+
+    assert result.exit_code == 2
+    assert "Missing argument" in result.stderr
+    assert not deletion.resolved
 
 
 def test_guide_cancels_before_create(

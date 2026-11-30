@@ -74,6 +74,17 @@ class Docker:
                 "Running": True,
             }
             return command[2]
+        if command[:2] == ["container", "stop"]:
+            self.containers[command[-1]]["State"] = {
+                "Status": "exited",
+                "Running": False,
+            }
+            return command[-1]
+        if command[:2] == ["container", "rm"]:
+            if self.containers[command[-1]]["State"]["Status"] == "running":
+                raise machine.MachineError("Container is running")
+            del self.containers[command[-1]]
+            return command[-1]
         if command[0] == "exec":
             if self.fail_exec and self.fail_exec in command[-1]:
                 raise machine.MachineError("Fixture provisioning failure")
@@ -515,3 +526,340 @@ def test_disk_failure_after_allocation_preserves_recoverable_identity(
     assert resumed.provider_id == failure.value.record.provider_id
     assert resumed.step == "ready"
     assert len(docker.allocations()) == 1
+
+
+def test_deletion_plan_is_read_only_and_contains_exact_target(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    before = record.path.read_bytes()
+    docker.calls.clear()
+
+    plan = machine.plan_deletion(inventory, record.name)
+
+    assert plan.root == inventory.root
+    assert plan.machine_id == record.id
+    assert plan.inventory_id == record.inventory_id
+    assert plan.target == TARGET
+    assert plan.native_id == record.provider_id
+    assert plan.state == "running"
+    assert record.path.read_bytes() == before
+    assert all(c[3] in {"info", "container"} for c in docker.calls if c[1] != "context")
+    assert not deletion_effects(docker)
+
+
+def deletion_effects(docker):
+    return [
+        c
+        for c in docker.calls
+        if c[3:5] in (["container", "stop"], ["container", "rm"])
+    ]
+
+
+@pytest.mark.parametrize("state", ["running", "exited", "created", "dead"])
+def test_delete_removes_only_exact_owned_container_and_record(inventory, docker, state):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    docker.containers[record.provider_id]["State"]["Status"] = state
+    plan = machine.plan_deletion(inventory, record.id)
+    docker.calls.clear()
+
+    machine.delete_machine(inventory, plan)
+
+    assert record.provider_id not in docker.containers
+    assert not record.path.exists()
+    effects = deletion_effects(docker)
+    assert [c[4] for c in effects] == (["stop", "rm"] if state == "running" else ["rm"])
+    assert all(c[-1] == record.provider_id for c in effects)
+    assert not any("--force" in c or "--volumes" in c for c in effects)
+
+
+def test_missing_stable_id_is_noop_but_unknown_name_is_not(inventory, docker):
+    assert machine.plan_deletion(inventory, "a" * 32) is None
+    with pytest.raises(machine.MachineError, match="Unmanaged Docker names"):
+        machine.plan_deletion(inventory, "unmanaged")
+    assert docker.calls == []
+    assert not (inventory.root / ".asb").exists()
+
+
+def test_hexadecimal_alias_cannot_be_selected_by_scripted_id_retry(inventory, docker):
+    record = machine.create_machine(inventory, "a" * 32, TARGET)
+    assert machine.plan_deletion(inventory, record.name).machine_id == record.id
+    docker.calls.clear()
+
+    assert machine.plan_deletion(inventory, record.name, stable_id_only=True) is None
+
+    assert docker.calls == []
+    assert record.path.exists()
+
+
+@pytest.mark.parametrize("replaced_after_plan", [False, True])
+def test_missing_id_never_falls_back_to_replacement(
+    inventory, docker, replaced_after_plan
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = (
+        machine.plan_deletion(inventory, record.name) if replaced_after_plan else None
+    )
+    original = docker.containers.pop(record.provider_id)
+    replacement = {**original, "Id": "f" * 64}
+    docker.containers[replacement["Id"]] = replacement
+    if not replaced_after_plan:
+        plan = machine.plan_deletion(inventory, record.name)
+        assert plan.state == "missing"
+    assert plan.native_id == record.provider_id
+    docker.calls.clear()
+
+    machine.delete_machine(inventory, plan)
+
+    assert docker.containers == {replacement["Id"]: replacement}
+    assert not record.path.exists()
+    assert deletion_effects(docker) == []
+
+
+def test_delete_tolerates_external_stop_after_plan(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    docker.containers[record.provider_id]["State"]["Status"] = "exited"
+    docker.calls.clear()
+
+    machine.delete_machine(inventory, plan)
+
+    assert not record.path.exists()
+    assert [c[4] for c in deletion_effects(docker)] == ["rm"]
+
+
+@pytest.mark.parametrize("change", ["provider", "target"])
+def test_delete_refuses_changed_record_after_confirmation(inventory, docker, change):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.name)
+    if change == "provider":
+        record.provider_id = "e" * 64
+    else:
+        record.endpoint = "unix:///other.sock"
+    machine._save(record)
+    before = record.path.read_bytes()
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match="record changed"):
+        machine.delete_machine(inventory, plan)
+
+    assert record.path.read_bytes() == before
+    assert docker.calls == []
+
+
+def test_delete_never_resolves_confirmed_name_again(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.name)
+    record.path.unlink()
+    replacement = machine.create_machine(inventory, "sandbox", TARGET)
+    before = replacement.path.read_bytes()
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match="record disappeared"):
+        machine.delete_machine(inventory, plan)
+
+    assert replacement.path.read_bytes() == before
+    assert len(docker.containers) == 2
+    assert docker.calls == []
+
+
+@pytest.mark.parametrize("label", [machine.INVENTORY_LABEL, machine.MACHINE_LABEL])
+def test_delete_rechecks_both_ownership_labels(inventory, docker, label):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    docker.containers[record.provider_id]["Config"]["Labels"][label] = "e" * 32
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match="ownership"):
+        machine.delete_machine(inventory, plan)
+
+    assert record.path.exists()
+    assert not deletion_effects(docker)
+
+
+@pytest.mark.parametrize("change", ["engine", "endpoint", "inventory"])
+def test_delete_refuses_changed_inventory_or_engine(inventory, docker, change):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    if change == "inventory":
+        (inventory.root / ".asb" / "inventory.json").write_text('{"id":"changed"}')
+    else:
+        setattr(docker, change, "changed")
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match=r"identity|recorded engine"):
+        machine.delete_machine(inventory, plan)
+
+    assert record.path.exists()
+    assert not deletion_effects(docker)
+
+
+def test_delete_recovers_unique_intent_read_only_before_confirmation(inventory, docker):
+    docker.lose_allocation_response = True
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    before = record.path.read_bytes()
+    container = next(iter(docker.containers.values()))
+    container["Name"] = "/renamed"
+
+    plan = machine.plan_deletion(inventory, record.id)
+
+    assert plan.native_id == container["Id"]
+    assert record.path.read_bytes() == before
+    machine.delete_machine(inventory, plan)
+    assert not docker.containers
+    assert not record.path.exists()
+
+
+def test_delete_preserves_intent_if_recovered_container_changes(inventory, docker):
+    docker.lose_allocation_response = True
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    before = record.path.read_bytes()
+    plan = machine.plan_deletion(inventory, record.id)
+    original = docker.containers.pop(plan.native_id)
+    replacement_id = "f" * 64
+    docker.containers[replacement_id] = {**original, "Id": replacement_id}
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match="Docker container changed"):
+        machine.delete_machine(inventory, plan)
+
+    assert list(docker.containers) == [replacement_id]
+    assert record.path.read_bytes() == before
+    assert not deletion_effects(docker)
+
+
+def test_delete_refuses_container_that_reappears_after_missing_preview(
+    inventory, docker
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    original = docker.containers.pop(record.provider_id)
+    plan = machine.plan_deletion(inventory, record.id)
+    assert plan.state == "missing"
+    docker.containers[record.provider_id] = original
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match="Docker container changed"):
+        machine.delete_machine(inventory, plan)
+
+    assert record.path.exists()
+    assert record.provider_id in docker.containers
+    assert not deletion_effects(docker)
+
+
+@pytest.mark.parametrize("problem", ["missing", "ambiguous", "reserved"])
+def test_delete_preserves_uncertain_intent(inventory, docker, problem):
+    docker.lose_allocation_response = True
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    before = record.path.read_bytes()
+    original = next(iter(docker.containers.values()))
+    if problem == "missing":
+        docker.containers.clear()
+    elif problem == "ambiguous":
+        duplicate = {**original, "Id": "f" * 64, "Name": "/duplicate"}
+        docker.containers[duplicate["Id"]] = duplicate
+    else:
+        original["Config"]["Labels"] = {}
+    docker.calls.clear()
+
+    with pytest.raises(machine.MachineError, match=r"Recover with|ambiguous|occupied"):
+        machine.plan_deletion(inventory, record.id)
+
+    assert record.path.read_bytes() == before
+    assert not deletion_effects(docker)
+
+
+@pytest.mark.parametrize("interrupted_create", [False, True])
+def test_delete_retry_after_docker_gone_but_record_remains(
+    inventory, docker, monkeypatch, interrupted_create
+):
+    if interrupted_create:
+        docker.lose_allocation_response = True
+        with pytest.raises(machine.ProvisionError) as failure:
+            machine.create_machine(inventory, "sandbox", TARGET)
+        record = failure.value.record
+    else:
+        record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    original = Path.unlink
+
+    def unavailable(path, *args, **kwargs):
+        if path == record.path:
+            raise OSError("Read-only filesystem")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unavailable)
+    with pytest.raises(machine.MachineError, match="Retry deletion with stable ASB ID"):
+        machine.delete_machine(inventory, plan)
+    assert record.path.exists()
+    assert not docker.containers
+    monkeypatch.setattr(Path, "unlink", original)
+
+    retry = machine.plan_deletion(inventory, record.id)
+    assert retry.state == "missing"
+    assert retry.native_id == plan.native_id
+    machine.delete_machine(inventory, retry)
+    assert machine.plan_deletion(inventory, record.id) is None
+
+
+@pytest.mark.parametrize("operation", ["stop", "rm"])
+@pytest.mark.parametrize("removed", [True, False])
+def test_delete_rechecks_absence_after_provider_failure(
+    inventory, docker, monkeypatch, operation, removed
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    original = docker.run
+
+    def uncertain(args, **kwargs):
+        if args[3:5] == ["container", operation]:
+            if removed:
+                docker.containers.pop(record.provider_id)
+            raise machine.MachineError("Connection lost")
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(machine, "_run", uncertain)
+    if removed:
+        machine.delete_machine(inventory, plan)
+        assert not record.path.exists()
+    else:
+        with pytest.raises(machine.MachineError, match="Connection lost"):
+            machine.delete_machine(inventory, plan)
+        assert record.path.exists()
+        assert record.provider_id in docker.containers
+
+
+def test_delete_preserves_record_when_engine_changes_after_remove(
+    inventory, docker, monkeypatch
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    original = docker.run
+
+    def change_engine(args, **kwargs):
+        output = original(args, **kwargs)
+        if args[3:5] == ["container", "rm"]:
+            docker.engine = "another-engine"
+        return output
+
+    monkeypatch.setattr(machine, "_run", change_engine)
+    with pytest.raises(machine.MachineError, match="recorded engine"):
+        machine.delete_machine(inventory, plan)
+    assert record.path.exists()
+    assert not docker.containers
+
+
+def test_delete_obeys_existing_machine_lock(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    plan = machine.plan_deletion(inventory, record.id)
+    docker.calls.clear()
+    with (
+        machine._machine_lock(record, "create"),
+        pytest.raises(machine.MachineError, match="busy"),
+    ):
+        machine.delete_machine(inventory, plan)
+    assert record.path.exists()
+    assert not deletion_effects(docker)
