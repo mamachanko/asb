@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import uuid
@@ -37,6 +36,12 @@ class ProvisionError(MachineError):
     def __init__(self, record: "MachineRecord", message: str):
         self.record = record
         super().__init__(message)
+
+
+class UncertainAllocationError(MachineError):
+    def __init__(self, machine_id: str, name: str):
+        self.machine_id = machine_id
+        super().__init__(f"Allocation of {name} is uncertain. Preserving its record.")
 
 
 @dataclass(frozen=True)
@@ -388,39 +393,51 @@ def _machine_lock(record: MachineRecord, operation: str):
     return _lock(record.path.with_suffix(".lock"), f"{operation} {record.name}")
 
 
-def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
+def _read_inventory_identity(path: Path) -> str:
     try:
-        value = json.loads((inventory.root / ".asb" / "inventory.json").read_text())
-        if value["id"] != inventory_id:
-            raise ValueError("inventory identity changed")
+        identity = json.loads(path.read_text())["id"]
+        if not ID_PATTERN.fullmatch(identity):
+            raise ValueError("invalid inventory ID")
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise MachineError(f"Cannot verify inventory identity: {exc}") from exc
+        raise MachineError(f"Cannot read inventory identity: {exc}") from exc
+    return identity
+
+
+def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
+    identity = _read_inventory_identity(inventory.root / ".asb" / "inventory.json")
+    if identity != inventory_id:
+        raise MachineError("Inventory identity changed.")
 
 
 def plan_deletion(
     inventory: Inventory, selector: str, *, stable_id_only: bool = False
 ) -> DeletionPlan | None:
-    records = inventory.records()
-    record = next((item for item in records if item.id == selector), None)
-    if record is None and not stable_id_only:
-        record = next((item for item in records if item.name == selector), None)
-    if record is None and ID_PATTERN.fullmatch(selector):
-        return None
-    if record is None:
+    matches = [
+        record
+        for record in inventory.records()
+        if record.id == selector or (not stable_id_only and record.name == selector)
+    ]
+    if len(matches) > 1:
+        raise MachineError(
+            f"Sandbox selector {selector!r} is ambiguous. It matches one sandbox's "
+            "name and another sandbox's stable ASB ID. Find both in 'machine ls' "
+            "and preview with an unambiguous selector. "
+            "With --yes, ASB only matches stable IDs."
+        )
+    if not matches:
+        if ID_PATTERN.fullmatch(selector):
+            return None
         raise MachineError(
             f"No recorded sandbox matches {selector!r} in {inventory.root / '.asb'}. "
             "Use 'asb machine ls' to find an ASB name or stable ID. "
             "Unmanaged Docker names cannot be deleted with ASB."
         )
+    record = matches[0]
     _verify_inventory(inventory, record.inventory_id)
     info = _inspect(record)
     native_id = record.provider_id if info is None else info["Id"]
     if native_id is None:
-        raise MachineError(
-            f"Allocation of {record.name} is uncertain. Preserving its record. "
-            f"Recover with asb machine --project {shlex.quote(str(inventory.root))} "
-            f"create --resume {record.id}"
-        )
+        raise UncertainAllocationError(record.id, record.name)
     if not re.fullmatch(r"[0-9a-f]{64}", native_id):
         raise MachineError("Docker returned an invalid full container ID.")
     return DeletionPlan(
@@ -526,12 +543,7 @@ def _reserve_record(inventory, name, target, machine_locks):
         raise MachineError(f"Machine name {name!r} is already recorded.")
     identity_path = inventory.root / ".asb" / "inventory.json"
     if identity_path.exists():
-        try:
-            identity = json.loads(identity_path.read_text())["id"]
-            if not ID_PATTERN.fullmatch(identity):
-                raise ValueError("invalid inventory ID")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise MachineError(f"Cannot read inventory identity: {exc}") from exc
+        identity = _read_inventory_identity(identity_path)
     else:
         identity = uuid.uuid4().hex
         _atomic_json(identity_path, {"version": 1, "id": identity})

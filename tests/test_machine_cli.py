@@ -1,7 +1,11 @@
+import json
+from dataclasses import replace
 from pathlib import Path
+from shlex import quote
 from types import SimpleNamespace
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from asb import machine, machine_cli
@@ -126,7 +130,7 @@ def test_delete_yes_requires_stable_id_to_prevent_name_reuse(deletion):
     result = runner.invoke(app, ["machine", "delete", "sandbox", "--yes"])
 
     assert result.exit_code == 2
-    assert "--yes requires the stable ASB ID" in result.stderr
+    assert "--yes requires the stable ASB ID" in Text.from_ansi(result.stderr).plain
     assert not deletion.resolved
     assert not deletion.deleted
 
@@ -162,13 +166,91 @@ def test_delete_missing_stable_id_is_successful_retry(monkeypatch, deletion):
     assert not deletion.deleted
 
 
+def test_delete_disambiguates_only_with_explicit_stable_id(monkeypatch, tmp_path):
+    record = machine.MachineRecord(
+        id="a" * 32,
+        name="sandbox",
+        context="recorded",
+        daemon_id="daemon-one",
+        endpoint="unix:///recorded.sock",
+        inventory_id="c" * 32,
+        root=tmp_path,
+        provider_id="b" * 64,
+    )
+    alias = replace(record, id="b" * 32, name=record.id, provider_id="c" * 64)
+    machine._save(record)
+    machine._save(alias)
+    (tmp_path / ".asb" / "inventory.json").write_text(
+        json.dumps({"version": 1, "id": record.inventory_id})
+    )
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    inspected = []
+
+    def inspect(target):
+        inspected.append(target.id)
+        return None
+
+    monkeypatch.setattr(machine, "_inspect", inspect)
+    args = ["machine", "--project", str(tmp_path), "delete", record.id]
+
+    for flags in ([], ["--plan"]):
+        result = runner.invoke(app, [*args, *flags], input="y\n")
+        assert result.exit_code == 1, result.output
+        assert "ambiguous" in result.stderr
+        assert result.stdout == ""
+        assert inspected == []
+        assert record.path.exists() and alias.path.exists()
+
+    result = runner.invoke(app, [*args, "--yes"])
+    assert result.exit_code == 0, result.output
+    assert set(inspected) == {record.id}
+    assert not record.path.exists() and alias.path.exists()
+
+    inspected.clear()
+    repeat = runner.invoke(app, [*args, "--yes"])
+    assert repeat.exit_code == 0, repeat.output
+    assert "already absent" in repeat.stdout
+    assert inspected == []
+    assert alias.path.exists()
+
+
+@pytest.mark.parametrize(("uv_depth", "launcher"), [("", "asb"), ("1", "uv run asb")])
+def test_delete_uncertain_allocation_shows_launcher_aware_recovery(
+    monkeypatch, tmp_path, deletion, uv_depth, launcher
+):
+    project = tmp_path / "project with spaces"
+    monkeypatch.setattr(
+        machine_cli.Inventory, "discover", lambda _: SimpleNamespace(root=project)
+    )
+
+    def preview(*args, **kwargs):
+        raise machine.UncertainAllocationError(
+            deletion.plan.machine_id, deletion.plan.name
+        )
+
+    monkeypatch.setattr(machine_cli, "plan_deletion", preview)
+    result = runner.invoke(
+        app,
+        ["machine", "delete", deletion.plan.name, "--plan"],
+        env={"UV_RUN_RECURSION_DEPTH": uv_depth},
+    )
+
+    assert result.exit_code == 1, result.output
+    assert f"Allocation of {deletion.plan.name} is uncertain" in result.stderr
+    assert (
+        f"Recover with: {launcher} machine --project {quote(str(project))} "
+        f"create --resume {deletion.plan.machine_id}" in result.stderr
+    )
+    assert deletion.deleted == []
+
+
 def test_delete_refuses_plan_with_confirmation_flag(deletion):
     result = runner.invoke(
         app, ["machine", "delete", deletion.plan.machine_id, "--plan", "--yes"]
     )
 
     assert result.exit_code == 2
-    assert "Use --plan by itself" in result.stderr
+    assert "Use --plan by itself" in Text.from_ansi(result.stderr).plain
     assert not deletion.resolved
 
 

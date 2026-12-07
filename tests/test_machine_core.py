@@ -765,7 +765,7 @@ def test_delete_preserves_uncertain_intent(inventory, docker, problem):
         original["Config"]["Labels"] = {}
     docker.calls.clear()
 
-    with pytest.raises(machine.MachineError, match=r"Recover with|ambiguous|occupied"):
+    with pytest.raises(machine.MachineError, match=r"uncertain|ambiguous|occupied"):
         machine.plan_deletion(inventory, record.id)
 
     assert record.path.read_bytes() == before
