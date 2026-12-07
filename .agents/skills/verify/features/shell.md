@@ -15,7 +15,7 @@ Shell opens a login as the sandbox user. A user can enter by name or ID, select 
 
 ## Driving it with the CLI and a PTY
 
-Create `sandbox`. Take `machine_id`, `container_id`, and `context` from the new record at `$ASB_PROJECT/.asb/machines/<id>.json`.
+Create `sandbox`. Read the new record at `$ASB_PROJECT/.asb/machines/<id>.json`. Set `machine_id` from the `id` field, `container_id` from `provider_id`, and `context` from `context`.
 
 - **Baseline.** Pipe `printf 'whoami\npwd\nid -u\ncommand -v codex\ncommand -v vim\necho asb-retained > "$HOME/asb-probe-marker"\nexit\n'` into `"$ASB_BIN" machine --project "$ASB_PROJECT" shell sandbox`. Expect exit 0, `agent`, `/home/agent`, a nonzero UID, and paths for Codex and Vim. In a terminal, enter by ID and check that the shell accepts the same commands.
 - **Selection.** With one eligible sandbox, run bare `"$ASB_BIN" machine --project "$ASB_PROJECT" shell` in a terminal and check the login identity. With two eligible sandboxes, run it again, choose the numbered entry for `sandbox` at `Sandbox`, and read `$HOME/asb-probe-marker` to confirm the selected machine. In a script with two eligible sandboxes, run the bare command with `</dev/null` and expect exit 2 and a selector example.

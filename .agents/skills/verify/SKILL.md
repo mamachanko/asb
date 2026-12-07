@@ -26,14 +26,26 @@ Use a fresh run directory for each session. On a shared Docker engine, the inven
 
 Run `"$ASB_BIN" doctor --json`. Check that the `asb` field matches the version in `pyproject.toml` and that the remaining fields describe the selected runtime. Using the executable from the fresh environment identifies the checkout even when several builds share a version.
 
-For Docker journeys, record the context and check the actual engine before provisioning.
+For Docker journeys, record the context and check the engine that ASB will use for a new sandbox. ASB uses a nonempty `DOCKER_CONTEXT` or falls back to the current Docker context. If `DOCKER_HOST` is nonempty, select a context with `DOCKER_CONTEXT`.
 
 ```sh
-docker context show
-docker info --format '{{.ID}} {{.OSType}}'
+(
+	if [ -n "${DOCKER_HOST-}" ] && [ -z "${DOCKER_CONTEXT-}" ]; then
+		printf '%s\n' 'Select a Docker context instead of an unrecorded DOCKER_HOST.' >&2
+		exit 1
+	fi
+	context=${DOCKER_CONTEXT-}
+	unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+	if [ -z "$context" ]; then
+		context=$(docker context show) || exit 1
+	fi
+	printf '%s\n' "$context"
+	docker context inspect "$context" --format '{{.Endpoints.docker.Host}}' || exit 1
+	docker --context "$context" info --format '{{.ID}} {{.OSType}}'
+)
 ```
 
-Expect an engine ID and `linux`. If the check fails, record the Docker journey as blocked with the error and run any applicable CLI-only checks.
+Expect a context name, an endpoint, and an engine ID followed by `linux`. If any command fails or the output differs, record the Docker journey as blocked and run any applicable CLI-only checks.
 
 ## Drive
 
@@ -70,7 +82,7 @@ cleanup(Path(sys.argv[1]))
 ' "$ASB_PROJECT"
 ```
 
-If the installed-wheel test was interrupted before its cleanup ran, confirm the test has exited. Use the project path recorded in `docker-workflow.log` as the cleanup argument. Check that its `.asb/machines` directory is under `$ASB_RUN/work/docker-test`.
+If the installed-wheel test was interrupted before its cleanup ran, confirm the test has exited. In `docker-workflow.log`, find the working directory on the `machine create --backend docker --name sandbox` line. Check that its `.asb/machines` directory is under `$ASB_RUN/work/docker-test`. Run the cleanup command with that working directory in place of `"$ASB_PROJECT"` before retrying. Pytest clears `$ASB_RUN/work/docker-test` when it starts a new run with that `--basetemp`.
 
 When cleanup succeeds, remove the scratch directory and confirm the evidence is still readable. If container cleanup fails, keep the scratch directory and record the error so cleanup can be retried with the original context.
 
