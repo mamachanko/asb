@@ -20,6 +20,7 @@ from asb.machine import (
     MachineError,
     MachineRecord,
     ProvisionError,
+    UncertainAllocationError,
     create_machine,
     delete_machine,
     docker_target,
@@ -67,8 +68,9 @@ def machines(
     ctx.obj = project
 
 
-def _command(ctx: typer.Context, *args: str) -> str:
-    project = ctx.obj
+def _command(ctx: typer.Context, *args: str, project: Path | None = None) -> str:
+    if project is None:
+        project = ctx.obj
     options = ("--project", str(Path(project).resolve())) if project is not None else ()
     return asb_command("machine", *options, *args)
 
@@ -314,7 +316,13 @@ def delete(
         raise typer.Exit(2)
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
-        deletion = plan_deletion(inventory, selector, stable_id_only=yes)
+        try:
+            deletion = plan_deletion(inventory, selector, stable_id_only=yes)
+        except UncertainAllocationError as error:
+            command = _command(
+                ctx, "create", "--resume", error.machine_id, project=inventory.root
+            )
+            raise MachineError(f"{error}\nRecover with: {command}") from error
         if deletion is None:
             inventory_path = inventory.root / ".asb"
             typer.echo(
