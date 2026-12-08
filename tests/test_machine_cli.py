@@ -94,6 +94,37 @@ def test_delete_plan_displays_exact_target_and_data_loss_without_writes(deletion
     assert deletion.deleted == []
 
 
+@pytest.mark.parametrize(
+    ("flags", "exit_code"), [(["--plan"], 0), ([], 1), (["--yes"], 1)]
+)
+def test_delete_paused_shows_exact_unpause_command(
+    monkeypatch: pytest.MonkeyPatch, deletion, flags, exit_code
+):
+    paused = replace(deletion.plan, state="paused")
+    monkeypatch.setattr(machine_cli, "plan_deletion", lambda *_, **__: paused)
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    attempted = []
+
+    def reject_paused(_inventory, plan):
+        attempted.append(plan)
+        raise machine.MachineError(
+            "Container state is paused. Resolve it with Docker first. Record preserved."
+        )
+
+    monkeypatch.setattr(machine_cli, "delete_machine", reject_paused)
+    result = runner.invoke(
+        app, ["machine", "delete", paused.machine_id, *flags], input="y\n"
+    )
+
+    assert result.exit_code == exit_code, result.output
+    message = result.stderr if exit_code else result.stdout
+    assert "Unpause this container before deleting it." in message
+    assert f"docker --context recorded container unpause {paused.native_id}" in message
+    assert "To delete, run" not in result.stdout
+    assert "[y/N]" not in result.stdout
+    assert attempted == []
+
+
 @pytest.mark.parametrize("answer", ["\n", "n\n", "y\n"])
 def test_delete_interactive_confirmation_uses_same_plan(
     monkeypatch: pytest.MonkeyPatch, deletion, answer

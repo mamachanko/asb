@@ -356,6 +356,22 @@ def delete(
                 "              A running container gets 10 seconds to stop, "
                 "then Docker terminates it."
             )
+        if deletion.state == "paused":
+            command = shlex.join(
+                (
+                    "docker",
+                    "--context",
+                    deletion.target.context,
+                    "container",
+                    "unpause",
+                    deletion.native_id,
+                )
+            )
+            hint = f"Unpause this container before deleting it.\nRun {command}"
+            if plan:
+                typer.echo(f"Preview only. {hint}")
+                return
+            raise MachineError(f"Container is paused. Record preserved.\n{hint}")
         if plan:
             typer.echo(
                 "Preview only. A later delete resolves and checks its target again."
