@@ -1,13 +1,17 @@
 import json
 import os
 import re
+import selectors
 import subprocess
 import tempfile
+import time
 import uuid
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 CODEX_VERSION = "0.172.0"
@@ -30,6 +34,12 @@ _SETUP_STAGES = {
 
 class MachineError(Exception):
     """A machine operation could not be completed safely."""
+
+
+class SetupProgress(Protocol):
+    def step(self, label: str, *, polling: bool = False) -> None: ...
+    def output(self, line: str) -> None: ...
+    def checked(self, result: str) -> None: ...
 
 
 class ProvisionError(MachineError):
@@ -275,7 +285,9 @@ class Inventory:
         raise AssertionError("unreachable")
 
 
-def _run(args: list[str], *, timeout: int = 60) -> str:
+def _run(
+    args: list[str], *, timeout: int = 60, output: Callable[[str], None] | None = None
+) -> str:
     env = os.environ.copy()
     for name in (
         "DOCKER_HOST",
@@ -285,6 +297,8 @@ def _run(args: list[str], *, timeout: int = 60) -> str:
     ):
         env.pop(name, None)
     try:
+        if output is not None:
+            return _stream_command(args, env, timeout, output)
         result = subprocess.run(
             args, capture_output=True, text=True, check=False, env=env, timeout=timeout
         )
@@ -294,6 +308,51 @@ def _run(args: list[str], *, timeout: int = 60) -> str:
         detail = result.stderr.strip() or result.stdout.strip()
         raise MachineError(f"{args[0]} failed: {detail[-3000:]}")
     return result.stdout.strip()
+
+
+def _stream_command(args, env, timeout, output) -> str:
+    # Docker returns the container ID on stdout and image download progress on stderr.
+    # Drain both pipes while keeping stdout available to the caller.
+    deadline = time.monotonic() + timeout
+    with (
+        subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+        ) as process,
+        selectors.DefaultSelector() as streams,
+    ):
+        stdout = bytearray()
+        tail = bytearray()
+        try:
+            for pipe in (process.stdout, process.stderr):
+                streams.register(pipe, selectors.EVENT_READ, bytearray())
+            while streams.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args[0], timeout)
+                for key, _ in streams.select(remaining):
+                    chunk = os.read(key.fd, 8192)
+                    if key.fileobj is process.stdout:
+                        stdout.extend(chunk)
+                    tail.extend(chunk)
+                    del tail[:-3000]
+                    pending = key.data
+                    pending.extend(chunk)
+                    lines = re.split(b"[\r\n]", pending)
+                    pending[:] = lines.pop()
+                    if not chunk:
+                        streams.unregister(key.fileobj)
+                        lines.append(bytes(pending))
+                    for line in lines:
+                        if line:
+                            output(line.decode(errors="replace"))
+            if process.wait(timeout=max(0, deadline - time.monotonic())):
+                raise MachineError(
+                    f"{args[0]} failed: {tail.decode(errors='replace').strip()}"
+                )
+        finally:
+            if process.poll() is None:
+                process.kill()
+    return stdout.decode(errors="replace").strip()
 
 
 def _endpoint(context: str) -> str:
@@ -329,9 +388,17 @@ def _verify_target(target: DockerTarget) -> None:
         )
 
 
-def _docker(record: MachineRecord, *args: str, timeout: int = 60) -> str:
+def _docker(
+    record: MachineRecord,
+    *args: str,
+    timeout: int = 60,
+    progress: SetupProgress | None = None,
+) -> str:
     _verify_target(record.target)
-    return _run(["docker", "--context", record.context, *args], timeout=timeout)
+    command = ["docker", "--context", record.context, *args]
+    if progress:
+        return _run(command, timeout=timeout, output=progress.output)
+    return _run(command, timeout=timeout)
 
 
 def _inspect(record: MachineRecord, *, recover: bool = False) -> dict | None:
@@ -570,14 +637,17 @@ def validate_name(name: str) -> None:
 
 
 def create_machine(
-    inventory: Inventory, name: str, target: DockerTarget
+    inventory: Inventory,
+    name: str,
+    target: DockerTarget,
+    progress: SetupProgress | None = None,
 ) -> MachineRecord:
     validate_name(name)
     _verify_target(target)
     with ExitStack() as machine_locks:
         with _lock(inventory.root / ".asb" / "inventory.lock", "reserve machine name"):
             record = _reserve_record(inventory, name, target, machine_locks)
-        return _complete_provision(record)
+        return _complete_provision(record, progress)
 
 
 def _reserve_record(inventory, name, target, machine_locks):
@@ -603,20 +673,10 @@ def _reserve_record(inventory, name, target, machine_locks):
     return record
 
 
-PACKAGE_SCRIPT = """set -eu
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get upgrade -y
-apt-get install -y --no-install-recommends ca-certificates nodejs npm vim
-mkdir -p /var/lib/asb
-touch /var/lib/asb/packages-updated
-"""
-
-
-def _baseline_script(record: MachineRecord) -> str:
+def _setup_commands(record: MachineRecord):
     user = record.shell_user
     group = f"asb-{user}"
-    return f"""set -eu
+    user_setup = f"""set -eu
 getent group {group} >/dev/null 2>&1 || groupadd --gid 1001 {group}
 if ! id {user} >/dev/null 2>&1; then
     useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash \\
@@ -625,26 +685,65 @@ fi
 test "$(id -u {user})" = 1001
 test "$(id -g {user})" = 1001
 chown {user}:{group} {record.shell_home}
+"""
+    codex_setup = f"""set -eu
 npm install --global @openai/codex@{record.codex_version}
 test "$(codex --version)" = 'codex-cli {record.codex_version}'
 touch /var/lib/asb/{record.baseline}
 """
 
+    return (
+        (
+            "packages",
+            1800,
+            (
+                ("Refreshing Ubuntu package lists", "apt-get update"),
+                ("Upgrading Ubuntu packages", "apt-get upgrade -y"),
+                (
+                    "Installing sandbox tools",
+                    "apt-get install -y --no-install-recommends "
+                    "ca-certificates nodejs npm vim && mkdir -p /var/lib/asb && "
+                    "touch /var/lib/asb/packages-updated",
+                ),
+            ),
+        ),
+        (
+            "baseline",
+            900,
+            (
+                ("Setting up the sandbox user", user_setup),
+                ("Installing and verifying Codex", codex_setup),
+            ),
+        ),
+    )
 
-def resume_machine(inventory: Inventory, selector: str) -> MachineRecord:
+
+def resume_machine(
+    inventory: Inventory, selector: str, progress: SetupProgress | None = None
+) -> MachineRecord:
     initial = inventory.resolve(selector)
     with _machine_lock(initial, "resume"):
         record = inventory.resolve(initial.id)
-        return _complete_provision(record)
+        return _complete_provision(record, progress)
 
 
-def _complete_provision(record: MachineRecord) -> MachineRecord:
+def _complete_provision(
+    record: MachineRecord, progress: SetupProgress | None
+) -> MachineRecord:
+    active_step = "Checking the sandbox container"
+
+    def step(label: str) -> None:
+        nonlocal active_step
+        active_step = label
+        if progress:
+            progress.step(label)
+
     try:
-        _provision(record)
+        _provision(record, step, progress)
     except MachineError as exc:
-        record.error = str(exc)
+        message = f"{active_step}: {exc}"
+        record.error = message
         record.readiness = "failed"
-        message = str(exc)
         try:
             _save(record)
         except MachineError as save_error:
@@ -653,7 +752,10 @@ def _complete_provision(record: MachineRecord) -> MachineRecord:
     return record
 
 
-def _provision(record: MachineRecord) -> None:
+def _provision(
+    record: MachineRecord, step: Callable[[str], None], progress: SetupProgress | None
+) -> None:
+    step("Checking the sandbox container")
     if (
         record.baseline not in _BASELINE_USERS
         or record.image != IMAGE
@@ -666,6 +768,7 @@ def _provision(record: MachineRecord) -> None:
     if info is None:
         if record.step != "intent" or record.provider_id:
             raise MachineError("Recorded container is missing; refusing to replace it.")
+        step("Creating the Ubuntu container")
         output = _docker(
             record,
             "container",
@@ -684,6 +787,7 @@ def _provision(record: MachineRecord) -> None:
             "sleep",
             "infinity",
             timeout=600,
+            progress=progress,
         )
         if not re.fullmatch(r"[0-9a-f]{64}", output):
             raise MachineError(
@@ -696,35 +800,30 @@ def _provision(record: MachineRecord) -> None:
         if info is None:
             raise MachineError("Allocated container disappeared; preserve the record.")
     if _state(info) != "running":
-        _docker(record, "container", "start", record.provider_id)
-    if STEPS.index(record.step) < STEPS.index("packages"):
-        _docker(
-            record,
-            "exec",
-            "--user",
-            "0",
-            record.provider_id,
-            "/bin/sh",
-            "-c",
-            PACKAGE_SCRIPT,
-            timeout=1800,
-        )
-        record.step = "packages"
+        step("Starting the container")
+        _docker(record, "container", "start", record.provider_id, progress=progress)
+    for checkpoint, timeout, commands in _setup_commands(record):
+        if STEPS.index(record.step) >= STEPS.index(checkpoint):
+            continue
+        for label, script in commands:
+            step(label)
+            _docker(
+                record,
+                "exec",
+                "--user",
+                "0",
+                "--env",
+                "DEBIAN_FRONTEND=noninteractive",
+                record.provider_id,
+                "/bin/sh",
+                "-c",
+                "exec 1>&2\n" + script,
+                timeout=timeout,
+                progress=progress,
+            )
+        record.step = checkpoint
         _save(record)
-    if STEPS.index(record.step) < STEPS.index("baseline"):
-        _docker(
-            record,
-            "exec",
-            "--user",
-            "0",
-            record.provider_id,
-            "/bin/sh",
-            "-c",
-            _baseline_script(record),
-            timeout=900,
-        )
-        record.step = "baseline"
-        _save(record)
+    step("Checking sandbox readiness")
     checks = _readiness(record)
     _record_checks(record, checks)
     failures = [check for check in checks if check.passed is False]

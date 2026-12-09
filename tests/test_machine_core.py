@@ -311,7 +311,7 @@ def test_provision_failure_does_not_treat_skipped_checks_as_failures(
     with pytest.raises(machine.ProvisionError) as failure:
         machine.resume_machine(inventory, record.id)
 
-    assert str(failure.value) == "packages: marker missing"
+    assert str(failure.value) == "Checking sandbox readiness: packages: marker missing"
     assert inventory.resolve(record.id).readiness == "failed"
 
 
@@ -922,3 +922,26 @@ def test_delete_obeys_existing_machine_lock(inventory, docker):
         machine.delete_machine(inventory, plan)
     assert record.path.exists()
     assert not deletion_effects(docker)
+
+
+def test_streamed_command_emits_output_before_completion(tmp_path):
+    import sys
+
+    signal = tmp_path / "output-seen"
+    lines = []
+
+    def observe(line):
+        lines.append(line)
+        signal.touch()
+
+    script = (
+        "import pathlib, sys, time\n"
+        "print('downloading', file=sys.stderr, flush=True)\n"
+        "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n"
+        "print('container-id')"
+    )
+    stdout = machine._run(
+        [sys.executable, "-c", script, str(signal)], timeout=5, output=observe
+    )
+    assert stdout == "container-id"
+    assert lines == ["downloading", "container-id"]

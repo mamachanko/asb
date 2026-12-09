@@ -34,6 +34,7 @@ from asb.machine import (
     status_machine,
     validate_name,
 )
+from asb.setup_display import setup_display
 
 machine_app = typer.Typer(
     help="Create, find, enter, and delete sandboxes.",
@@ -143,7 +144,7 @@ def _guide(inventory: Inventory, target: DockerTarget) -> str | None:
         "  Files       Sandbox files survive a stop and are removed on deletion."
     )
     typer.echo(f"  Inventory   {inventory.root / '.asb'}\n")
-    if typer.confirm("Create this sandbox?", default=False):
+    if typer.confirm("Create this sandbox?", default=True):
         return name
     typer.echo("Cancelled.")
     return None
@@ -154,6 +155,9 @@ def create(
     ctx: typer.Context,
     name: Annotated[str | None, typer.Option(help="Name for the new sandbox.")] = None,
     backend: Annotated[Backend | None, typer.Option(help="Machine backend.")] = None,
+    verbose: Annotated[
+        bool, typer.Option(help="Show full setup command output.")
+    ] = False,
     resume: Annotated[
         str | None,
         typer.Option(help="Resume setup by name or ID.", autocompletion=_name_choices),
@@ -179,16 +183,20 @@ def create(
         inventory = Inventory.discover(ctx.obj)
         try:
             if resume is not None:
-                record = resume_machine(inventory, resume)
+                typer.echo(f"Resuming setup for {resume}.", err=True)
+                with setup_display(verbose) as progress:
+                    record = resume_machine(inventory, resume, progress)
             else:
                 target = docker_target()
                 if guided:
                     name = _guide(inventory, target)
                     if name is None:
                         return
-                typer.echo(f"Setting up {name} on Docker context {target.context}.")
-                typer.echo("Package setup can take several minutes.")
-                record = create_machine(inventory, name, target)
+                typer.echo(
+                    f"Setting up {name} on Docker context {target.context}.", err=True
+                )
+                with setup_display(verbose) as progress:
+                    record = create_machine(inventory, name, target, progress)
         except ProvisionError as error:
             typer.echo(f"Setup failed for {error.record.name}: {error}", err=True)
             typer.echo(f"Record: {error.record.path}", err=True)

@@ -51,6 +51,8 @@ Status exits with `0` on success, including stopped containers, incomplete setup
 
 ## Create from a script
 
+In guided creation, press Enter to accept the preview. Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Completed operations collapse to their names and durations. On failure, the terminal keeps the tail and prints the error and resume command. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream the full setup output.
+
 Specify the backend and name to create without prompts.
 
 ```sh
