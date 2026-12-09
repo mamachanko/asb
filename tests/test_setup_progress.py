@@ -1,0 +1,183 @@
+import io
+import sys
+from types import SimpleNamespace
+
+import pytest
+from rich.console import Console
+from rich.live import Live
+from rich.text import Text
+from typer.testing import CliRunner
+
+from asb import machine_cli, setup_display
+from asb.cli import app
+from asb.machine import ProvisionError
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """Drive Rich's terminal and refresh clock deterministically inside CliRunner."""
+    screen = io.StringIO()
+    clock = SimpleNamespace(now=0, refresh=None)
+
+    def console(**kwargs):
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+        return Console(
+            file=screen,
+            force_terminal=True,
+            force_interactive=True,
+            get_time=lambda: clock.now,
+            width=100,
+            **kwargs,
+        )
+
+    def live(**kwargs):
+        display = Live(auto_refresh=False, **kwargs)
+        clock.refresh = display.refresh
+        return display
+
+    def frame(at):
+        clock.now = at
+        screen.seek(0)
+        screen.truncate()
+        clock.refresh()
+        return Text.from_ansi(screen.getvalue()).plain
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(setup_display, "Console", console)
+    monkeypatch.setattr(setup_display, "Live", live)
+    return clock, frame, screen
+
+
+def test_create_shows_history_tail_and_command_silence(terminal, monkeypatch, tmp_path):
+    clock, frame, screen = terminal
+    monkeypatch.setattr(
+        machine_cli, "docker_target", lambda: SimpleNamespace(context="local")
+    )
+
+    def provision(inventory, name, target, progress):
+        progress.step("Installing tools")
+        assert "No new output" not in frame(29)
+        assert "No new output for 30s" in frame(30)
+        for i in range(5):
+            progress.output(f"package {i}")
+        active = frame(31)
+        assert "No new output" not in active
+        assert "package 0" not in active
+        assert all(f"package {i}" in active for i in range(1, 5))
+        assert "No new output" not in frame(59)
+        assert "No new output for 30s" in frame(60)
+        assert "No new output for 31s" in frame(61)
+        screen.seek(0)
+        screen.truncate()
+        progress.step("Verifying tools")
+        history = Text.from_ansi(screen.getvalue()).plain
+        assert "✓ Installing tools  1:01" in history
+        assert "package" not in history
+        assert "No new output" not in history
+        assert "Verifying tools  0:00" in history
+        clock.now += 2
+        return SimpleNamespace(
+            name=name,
+            context="local",
+            shell_user="agent",
+            shell_home="/home/agent",
+            path=tmp_path,
+        )
+
+    monkeypatch.setattr(machine_cli, "create_machine", provision)
+    result = runner.invoke(
+        app,
+        [
+            "machine",
+            "--project",
+            str(tmp_path),
+            "create",
+            "--backend",
+            "docker",
+            "--name",
+            "sandbox",
+        ],
+    )
+    assert result.exit_code == 0, repr(result.exception)
+    assert "sandbox is ready" in result.stdout
+    assert "✓ Verifying tools  0:02" in Text.from_ansi(screen.getvalue()).plain
+
+
+def test_resume_preserves_failed_poll_tail_and_recovery(
+    terminal, monkeypatch, tmp_path
+):
+    clock, frame, screen = terminal
+    record = SimpleNamespace(
+        name="sandbox", id="m-one", provider_id=None, path=tmp_path
+    )
+
+    def resume(inventory, selector, progress):
+        progress.step("Waiting for SSH", polling=True)
+        assert "No new output" not in frame(31)
+        progress.checked("Connection refused")
+        assert "Last checked 5s ago" in frame(36)
+        progress.checked("Connection refused")
+        repeat = frame(38)
+        assert "Last checked 2s ago" in repeat
+        assert repeat.count("Connection refused") == 1
+        progress.checked("Connection reset")
+        last = frame(70)
+        assert last.index("Connection refused") < last.index("Connection reset")
+        assert "Last checked 32s ago" in last
+        assert "No new output" not in last
+        clock.now = 75
+        screen.seek(0)
+        screen.truncate()
+        raise ProvisionError(record, "Waiting for SSH: readiness deadline exceeded")
+
+    monkeypatch.setattr(machine_cli, "resume_machine", resume)
+    result = runner.invoke(
+        app, ["machine", "--project", str(tmp_path), "create", "--resume", record.id]
+    )
+    assert result.exit_code == 1, repr(result.exception)
+    final = Text.from_ansi(screen.getvalue()).plain
+    assert "✗ Waiting for SSH  1:15" in final
+    assert "Connection refused" in final and "Connection reset" in final
+    assert "readiness deadline exceeded" in result.stderr
+    assert f"--project {tmp_path} create --resume m-one" in result.stderr
+
+
+@pytest.mark.parametrize("verbose", [True, False])
+@pytest.mark.parametrize("ci", [True, False])
+def test_plain_resume_output(monkeypatch, tmp_path, verbose, ci):
+    if ci:
+        monkeypatch.setenv("CI", "true")
+
+        def tty_console(**kwargs):
+            monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+            return Console(force_terminal=True, force_interactive=True, **kwargs)
+
+        monkeypatch.setattr(setup_display, "Console", tty_console)
+    else:
+        monkeypatch.delenv("CI", raising=False)
+
+    def resume(inventory, selector, progress):
+        progress.step("Installing tools")
+        for i in range(7):
+            progress.output(f"line {i}")
+        progress.step("Verifying tools")
+        return SimpleNamespace(
+            name="sandbox",
+            context="local",
+            shell_user="agent",
+            shell_home="/home/agent",
+            path=tmp_path,
+        )
+
+    monkeypatch.setattr(machine_cli, "resume_machine", resume)
+    command = ["machine", "--project", str(tmp_path), "create", "--resume", "sandbox"]
+    result = runner.invoke(app, command + (["--verbose"] if verbose else []))
+    assert result.exit_code == 0, repr(result.exception)
+    expected = ["Resuming setup for sandbox.", "Installing tools"]
+    if verbose:
+        expected.extend(f"line {i}" for i in range(7))
+    assert result.stderr.splitlines() == [*expected, "Verifying tools"]
+    assert "Installing tools" not in result.stdout

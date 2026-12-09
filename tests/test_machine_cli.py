@@ -326,11 +326,12 @@ def test_guide_cancels_before_create(
         lambda: SimpleNamespace(context="default", endpoint="local"),
     )
 
-    result = runner.invoke(app, ["machine", "create"], input="\n\n")
+    result = runner.invoke(app, ["machine", "create"], input="\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "agent in /home/agent · non-root shell" in result.stdout
     assert str(tmp_path / ".asb") in result.stdout
+    assert "Create this sandbox? [Y/n]" in result.stdout
     assert "Cancelled." in result.stdout
     assert not (tmp_path / ".asb").exists()
 
@@ -485,3 +486,38 @@ def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
 
     assert result.exit_code == 1, result.output
     assert "Readiness checks for two" in result.stdout
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_guided_create_accepts_enter_and_reports_failure(
+    tmp_path, monkeypatch, verbose
+):
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    monkeypatch.setattr(
+        machine_cli,
+        "docker_target",
+        lambda: SimpleNamespace(context="local", endpoint="socket"),
+    )
+    record = SimpleNamespace(
+        name="sandbox", id="m-one", path=tmp_path, provider_id=None
+    )
+
+    def fail(inventory, name, target, progress):
+        assert name == "sandbox"
+        progress.step("Upgrading Ubuntu packages")
+        progress.output("Unpacking libc6")
+        raise machine_cli.ProvisionError(
+            record, "Upgrading Ubuntu packages: mirror failed"
+        )
+
+    monkeypatch.setattr(machine_cli, "create_machine", fail)
+    command = ["machine", "--project", str(tmp_path), "create"]
+    result = runner.invoke(
+        app, command + (["--verbose"] if verbose else []), input="\n\n"
+    )
+    assert result.exit_code == 1, result.exception
+    assert "Upgrading Ubuntu packages" in result.stderr.splitlines()
+    assert "Upgrading Ubuntu packages: mirror failed" in result.stderr
+    assert f"--project {tmp_path} create --resume m-one" in result.stderr
+    assert ("Unpacking libc6" in result.stderr) == verbose
+    assert "Upgrading Ubuntu packages" not in result.stdout

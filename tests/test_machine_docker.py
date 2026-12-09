@@ -134,6 +134,9 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "sandbox",
             timeout=1200,
         )
+        assert "Refreshing Ubuntu package lists" in created.stderr.splitlines()
+        assert "Installing and verifying Codex" in created.stderr.splitlines()
+        assert "\x1b" not in created.stderr
         assert "sandbox is ready" in created.stdout
         assert "agent in /home/agent" in created.stdout
         records = list((project / ".asb" / "machines").glob("*.json"))
@@ -301,6 +304,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             == "exited"
         )
         resumed = asb("machine", "create", "--resume", machine_id, timeout=300)
+        assert "Refreshing Ubuntu package lists" in resumed.stderr.splitlines()
         assert "sandbox is ready" in resumed.stdout
         assert json.loads(records[0].read_text())["provider_id"] == container_id
         after = inspect(container_id, cwd=project, context=context)
