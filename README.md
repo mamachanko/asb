@@ -70,7 +70,7 @@ ASB keeps the inventory in `.asb/` in the project directory. Later commands find
 
 ## Delete a sandbox
 
-Preview the exact Docker engine and full container ID before deleting a sandbox.
+Run `uv run asb machine delete` in a terminal to choose from the current project’s sandboxes. With one sandbox, ASB goes straight to its deletion preview. Enter at the confirmation prompt cancels. You can also preview or delete a specific sandbox by name or ID.
 
 ```sh
 uv run asb machine delete sandbox --plan

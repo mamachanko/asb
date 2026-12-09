@@ -66,6 +66,8 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         native_id="b" * 64,
         state="running",
     )
+    candidates = []
+    inventory.records = lambda: candidates
     resolved = []
     deleted = []
     projects = []
@@ -89,7 +91,11 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(machine_cli, "delete_machine", execute)
     monkeypatch.setattr(machine_cli, "_terminal", lambda: False)
     return SimpleNamespace(
-        plan=plan, resolved=resolved, deleted=deleted, projects=projects
+        plan=plan,
+        resolved=resolved,
+        deleted=deleted,
+        projects=projects,
+        candidates=candidates,
     )
 
 
@@ -307,12 +313,46 @@ def test_delete_refuses_plan_with_confirmation_flag(deletion):
     assert not deletion.resolved
 
 
-def test_delete_requires_explicit_selector(deletion):
-    result = runner.invoke(app, ["machine", "delete", "--yes"])
+@pytest.mark.parametrize("flags", [[], ["--plan"], ["--yes"]])
+def test_delete_without_selector_in_scripts(deletion, flags):
+    result = runner.invoke(app, ["machine", "delete", *flags])
 
     assert result.exit_code == 2
-    assert "Missing argument" in result.stderr
-    assert not deletion.resolved
+    assert "name or ID" in result.stderr or "stable ASB ID" in result.stderr
+    assert deletion.projects == []
+
+
+@pytest.mark.parametrize("flags", [[], ["--plan"]])
+def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    deletion.candidates.extend(
+        [
+            SimpleNamespace(id="b" * 32, name="first", context="other"),
+            SimpleNamespace(
+                id=deletion.plan.machine_id, name="sandbox", context="recorded"
+            ),
+        ]
+    )
+    result = runner.invoke(app, ["machine", "delete", *flags], input="3\n2\n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "1. first" in result.stdout and "2. sandbox" in result.stdout
+    assert "Choose a number from 1 to 2" in result.stdout
+    assert deletion.resolved == [deletion.plan.machine_id]
+    assert ("Preview only." if flags else "Cancelled.") in result.stdout
+    assert deletion.deleted == []
+
+
+def test_delete_picker_empty_and_single(monkeypatch, deletion):
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    empty = runner.invoke(app, ["machine", "delete"])
+    assert empty.exit_code == 0 and "No sandboxes" in empty.stdout
+    assert deletion.resolved == []
+    deletion.candidates.append(SimpleNamespace(id=deletion.plan.machine_id))
+    result = runner.invoke(app, ["machine", "delete"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert "[y/N]" in result.stdout
+    assert deletion.deleted == [deletion.plan]
 
 
 def test_guide_cancels_before_create(

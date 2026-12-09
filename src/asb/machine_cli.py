@@ -297,12 +297,7 @@ Selector = Annotated[
 @machine_app.command()
 def delete(
     ctx: typer.Context,
-    selector: Annotated[
-        str,
-        typer.Argument(
-            help="ASB sandbox name or stable ID.", autocompletion=_name_choices
-        ),
-    ],
+    selector: Selector = None,
     plan: Annotated[
         bool, typer.Option("--plan", help="Preview deletion without changing anything.")
     ] = False,
@@ -313,11 +308,13 @@ def delete(
     """Permanently delete a sandbox and its container files."""
     if plan and yes:
         raise typer.BadParameter("Use --plan by itself to preview deletion.")
-    if yes and not ID_PATTERN.fullmatch(selector):
+    if yes and (selector is None or not ID_PATTERN.fullmatch(selector)):
         raise typer.BadParameter(
             "--yes requires the stable ASB ID shown by 'machine ls' or --plan. "
             "Names can be reused."
         )
+    if selector is None and not _terminal():
+        raise typer.BadParameter("Provide a sandbox name or ID outside a terminal.")
     if not plan and not yes and not _terminal():
         typer.echo(
             "Deletion needs confirmation in a terminal. "
@@ -327,8 +324,15 @@ def delete(
         raise typer.Exit(2)
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
+        picked = selector is None
+        if selector is None:
+            records = inventory.records()
+            if not records:
+                typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
+                return
+            selector = _choose_machine(ctx, "delete", records).id
         try:
-            deletion = plan_deletion(inventory, selector, stable_id_only=yes)
+            deletion = plan_deletion(inventory, selector, stable_id_only=yes or picked)
         except UncertainAllocationError as error:
             command = _command(
                 ctx, "create", "--resume", error.machine_id, project=inventory.root
