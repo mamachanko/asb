@@ -1,0 +1,338 @@
+"""Ubuntu first-boot accounts and SSH access to the intended guest."""
+
+import base64
+import binascii
+import hashlib
+import ipaddress
+import json
+import re
+import subprocess
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from asb.machine import ID_PATTERN, NAME_PATTERN, MachineError
+
+_LOGIN_USERS = ("admin", "agent")
+_OPERATOR_KEY_TYPES = {
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+}
+_SSH_POLICY = """\
+AllowUsers admin agent
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowAgentForwarding no
+"""
+_SSH_POLICY_PATH = "/etc/ssh/sshd_config.d/00-asb.conf"
+_CONSOLE_SCRIPT_PATH = "/usr/local/sbin/asb-guest-identity"
+_CONSOLE_PIN = re.compile(
+    r"ASB machine ([0-9a-f]{32})\s*\nASB host key (SHA256:[a-zA-Z0-9+/]{43})"
+)
+
+
+def _public_key(value: str, key_types: set[str]) -> tuple[str, bytes]:
+    fields = value.strip().split(maxsplit=2)
+    if len(fields) >= 2 and fields[0] in key_types and "\n" not in value.strip():
+        key_type, encoded = fields[:2]
+        try:
+            data = base64.b64decode(encoded, validate=True)
+            algorithm = key_type.encode("ascii")
+            header = len(algorithm).to_bytes(4, "big") + algorithm
+            if data.startswith(header) and len(data) > len(header):
+                return f"{key_type} {encoded}", data
+        except (ValueError, binascii.Error):
+            pass
+    raise MachineError("Expected an OpenSSH public key.")
+
+
+@dataclass(frozen=True)
+class GuestIdentity:
+    name: str
+    operator_public_key: str
+    machine_id: str
+
+    def __post_init__(self) -> None:
+        if not NAME_PATTERN.fullmatch(self.name):
+            raise MachineError("Invalid guest hostname.")
+        if not ID_PATTERN.fullmatch(self.machine_id):
+            raise MachineError("Invalid guest machine ID.")
+        public_key, _ = _public_key(self.operator_public_key, _OPERATOR_KEY_TYPES)
+        object.__setattr__(self, "operator_public_key", public_key)
+
+
+def render_guest_cloud_config(
+    identity: GuestIdentity, *, first_boot: Mapping[str, object] | None = None
+) -> str:
+    first_boot = first_boot or {}
+    if first_boot.keys() - {"write_files", "runcmd"}:
+        raise MachineError("First-boot additions cannot override guest identity.")
+    files = first_boot.get("write_files", [])
+    commands = first_boot.get("runcmd", [])
+    if not isinstance(files, list) or not isinstance(commands, list):
+        raise MachineError("Expected first-boot files and commands as lists.")
+    if any(
+        not isinstance(file, dict)
+        or file.get("path") in (_SSH_POLICY_PATH, _CONSOLE_SCRIPT_PATH)
+        for file in files
+    ):
+        raise MachineError("First-boot files cannot override guest identity.")
+    users = [
+        {
+            "name": name,
+            "primary_group": f"asb-{name}",
+            "shell": "/bin/bash",
+            "lock_passwd": True,
+            "sudo": "ALL=(ALL:ALL) NOPASSWD:ALL" if name == "admin" else None,
+            "ssh_authorized_keys": [identity.operator_public_key],
+        }
+        for name in _LOGIN_USERS
+    ]
+    config = {
+        "hostname": identity.name,
+        "preserve_hostname": False,
+        "manage_etc_hosts": True,
+        "allow_public_ssh_keys": False,
+        "disable_root": True,
+        "ssh_pwauth": False,
+        "ssh_deletekeys": True,
+        "ssh_genkeytypes": ["ed25519"],
+        "groups": [f"asb-{name}" for name in _LOGIN_USERS],
+        "users": users,
+        "write_files": [
+            {
+                "path": _SSH_POLICY_PATH,
+                "permissions": "0644",
+                "content": _SSH_POLICY,
+            },
+            {
+                "path": _CONSOLE_SCRIPT_PATH,
+                "permissions": "0700",
+                "content": _console_script(identity.machine_id),
+            },
+            *files,
+        ],
+        "runcmd": ["set -e", [_CONSOLE_SCRIPT_PATH], *commands],
+    }
+    return "#cloud-config\n" + json.dumps(config, indent=2) + "\n"
+
+
+def _console_script(machine_id: str) -> str:
+    return f"""\
+#!/bin/sh
+set -eu
+umask 022
+systemctl reload-or-restart ssh.service
+host_key=$(ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub)
+fingerprint=$(printf '%s\\n' "$host_key" | cut -d ' ' -f 2)
+install -d /etc/issue.d
+printf '\\nASB machine {machine_id}\\nASB host key %s\\n\\n' "$fingerprint" \\
+    >/etc/issue.d/50-asb.issue
+cat /etc/issue.d/50-asb.issue >/dev/console
+agetty --reload
+"""
+
+
+def _ssh_endpoint(address: str, port: int) -> str:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError as exc:
+        raise MachineError("Expected the SSH address of the recorded guest.") from exc
+    if "%" in str(ip) or not 1 <= port <= 65535:
+        raise MachineError("Invalid guest SSH endpoint.")
+    return str(ip)
+
+
+def _host_key(value: str) -> tuple[str, str]:
+    public_key, data = _public_key(value, {"ssh-ed25519"})
+    if len(data) != 51 or data[15:19] != b"\x00\x00\x00\x20":
+        raise MachineError("Expected an Ed25519 host public key.")
+    digest = base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
+    return public_key, f"SHA256:{digest.rstrip('=')}"
+
+
+class GuestSSHError(MachineError):
+    """The SSH transport could not authenticate or reach a guest."""
+
+
+@dataclass(frozen=True)
+class GuestSSH:
+    """The endpoint and previously verified key of a recorded guest."""
+
+    machine_id: str
+    address: str
+    identity_file: Path
+    host_public_key: str
+    port: int = 22
+
+    def __post_init__(self) -> None:
+        if not ID_PATTERN.fullmatch(self.machine_id):
+            raise MachineError("Invalid guest machine ID.")
+        object.__setattr__(self, "address", _ssh_endpoint(self.address, self.port))
+        public_key, _ = _host_key(self.host_public_key)
+        object.__setattr__(self, "host_public_key", public_key)
+
+    @classmethod
+    def from_console(
+        cls,
+        machine_id: str,
+        address: str,
+        identity_file: Path,
+        console_banner: str,
+        *,
+        port: int = 22,
+    ) -> "GuestSSH":
+        """Verify a network key using two lines from the intended guest console."""
+        pin = _CONSOLE_PIN.fullmatch(console_banner.strip())
+        if pin is None:
+            raise MachineError("Expected the ASB machine and host key console lines.")
+        if pin[1] != machine_id:
+            raise MachineError("The console machine ID differs from the record.")
+        address = _ssh_endpoint(address, port)
+        result = _ssh_process(
+            ["ssh-keyscan", "-T", "5", "-p", str(port), "-t", "ed25519", address],
+            address,
+            timeout=10,
+        )
+        for line in result.stdout.splitlines():
+            fields = line.split(maxsplit=1)
+            if len(fields) != 2 or line.startswith("#"):
+                continue
+            try:
+                public_key, fingerprint = _host_key(fields[1])
+            except MachineError:
+                continue
+            if fingerprint == pin[2]:
+                return cls(machine_id, address, identity_file, public_key, port)
+            raise GuestSSHError(
+                "Guest SSH host key fingerprint mismatch. Check the recorded guest "
+                "and its console before connecting."
+            )
+        raise GuestSSHError(f"No Ed25519 guest SSH host key received from {address}.")
+
+    def run(
+        self, user: str, command: str, *, timeout: float = 30
+    ) -> subprocess.CompletedProcess[str]:
+        if user not in _LOGIN_USERS:
+            raise MachineError("Guest SSH requires the admin or agent login.")
+        alias = f"asb-{self.machine_id}"
+        with tempfile.TemporaryDirectory(prefix="asb-ssh-") as temporary:
+            known_hosts = Path(temporary) / "known_hosts"
+            known_hosts.write_text(f"{alias} {self.host_public_key}\n")
+            options = (
+                "BatchMode=yes",
+                "IdentitiesOnly=yes",
+                "IdentityFile=none",
+                "CertificateFile=none",
+                "PreferredAuthentications=publickey",
+                "ForwardAgent=no",
+                "ClearAllForwardings=yes",
+                "ControlMaster=no",
+                "StrictHostKeyChecking=yes",
+                "CheckHostIP=no",
+                "HostKeyAlgorithms=ssh-ed25519",
+                "GlobalKnownHostsFile=none",
+                f'UserKnownHostsFile="{known_hosts}"',
+                f"HostKeyAlias={alias}",
+                "UpdateHostKeys=no",
+                "VerifyHostKeyDNS=no",
+                "ConnectTimeout=10",
+            )
+            argv = [
+                "ssh",
+                "-F",
+                "/dev/null",
+                "-T",
+                "-p",
+                str(self.port),
+                "-i",
+                str(self.identity_file.expanduser().absolute()),
+            ]
+            for option in options:
+                argv.extend(("-o", option))
+            argv.extend(("-l", user, self.address, command))
+            result = _ssh_process(argv, self.address, timeout=timeout)
+        if result.returncode == 255:
+            detail = result.stderr.strip().splitlines()
+            raise GuestSSHError(
+                f"Guest SSH failed for {user}@{self.address}: "
+                f"{detail[-1] if detail else 'connection failed'}"
+            )
+        return result
+
+
+def _ssh_process(
+    argv: list[str], address: str, *, timeout: float
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GuestSSHError(f"Guest SSH timed out at {address}.") from exc
+    except OSError as exc:
+        raise GuestSSHError(f"Could not run {argv[0]}: {exc}") from exc
+
+
+def verify_guest_access(ssh: GuestSSH, identity: GuestIdentity) -> None:
+    """Verify host policy with admin, then check a separate agent login."""
+    if ssh.machine_id != identity.machine_id:
+        raise MachineError("The SSH pin does not belong to the recorded machine ID.")
+    for user, checks in (("admin", _ADMIN_CHECKS), ("agent", _AGENT_CHECKS)):
+        command = f"""\
+set -eu
+fail() {{ printf '%s\\n' "$1" >&2; exit 1; }}
+test "$(hostname)" = '{identity.name}' || fail 'Unexpected hostname.'
+test "$(id -un)" = '{user}' || fail 'Unexpected SSH login user.'
+test "$HOME" = '/home/{user}' && test "$PWD" = "$HOME" || fail 'Unexpected home.'
+{checks}
+"""
+        result = ssh.run(user, command)
+        if result.returncode:
+            detail = result.stderr.strip() or f"Exit status {result.returncode}."
+            raise MachineError(f"Guest {user} access verification failed: {detail}")
+
+
+_ADMIN_CHECKS = """\
+test "$(sudo -n id -u)" = 0 || fail 'Passwordless admin sudo failed.'
+for role in admin agent; do
+    password_state=$(sudo -n passwd -S "$role" | awk '{print $2}')
+    test "$password_state" = L || fail "Password for $role is unlocked."
+done
+sudo_policy=$(LC_ALL=C sudo -n -l -U agent 2>&1) || :
+case "$sudo_policy" in
+    'User agent is not allowed to run sudo on '*) ;;
+    *) fail "Unexpected agent sudo policy: $sudo_policy" ;;
+esac
+set -- $SSH_CONNECTION
+for role in admin agent root; do
+    policy=$(sudo -n /usr/sbin/sshd -T \
+        -C "user=$role,host=$1,addr=$1,laddr=$3,lport=$4")
+    for expected in 'authenticationmethods publickey' 'pubkeyauthentication yes' \
+        'passwordauthentication no' 'kbdinteractiveauthentication no' \
+        'permitrootlogin no' 'allowagentforwarding no'; do
+        printf '%s\\n' "$policy" | grep -Fxq "$expected" \
+            || fail "Effective SSH policy for $role is missing '$expected'."
+    done
+done
+"""
+_AGENT_CHECKS = """\
+test "$(id -Gn)" = asb-agent || fail 'Agent has unexpected group memberships.'
+test ! -w /var/run/docker.sock || fail 'Agent can access the Docker socket.'
+test -z "${SSH_AUTH_SOCK:-}" || fail 'An SSH agent was forwarded.'
+"""
