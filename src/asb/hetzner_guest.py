@@ -162,16 +162,18 @@ def _host_key(value: str) -> tuple[str, str]:
 def _console_fingerprint(machine_id: str, banner: str) -> str:
     pin = _CONSOLE_PIN.fullmatch(banner.strip())
     if pin is None:
-        raise MachineError("Expected the ASB machine and host key console lines.")
+        raise GuestSSHIdentityError(
+            "Expected the ASB machine and host key console lines."
+        )
     if pin[1] != machine_id:
-        raise MachineError("The console machine ID differs from the record.")
+        raise GuestSSHIdentityError("The console machine ID differs from the record.")
     return pin[2]
 
 
 def _require_fingerprint(public_key: str, expected: str) -> None:
     _, fingerprint = _host_key(public_key)
     if fingerprint != expected:
-        raise GuestSSHError(
+        raise GuestSSHIdentityError(
             "Guest SSH host key fingerprint mismatch. Check the recorded guest "
             "and its console before connecting."
         )
@@ -179,6 +181,30 @@ def _require_fingerprint(public_key: str, expected: str) -> None:
 
 class GuestSSHError(MachineError):
     """The SSH transport could not authenticate or reach a guest."""
+
+
+SSH_IDENTITY_RECOVERY = (
+    "Check the selected SSH login key and the host key in Hetzner Console."
+)
+
+
+class GuestSSHIdentityError(GuestSSHError):
+    """The host or login key could not be authenticated."""
+
+
+def guest_ssh_failure(detail: str) -> GuestSSHError:
+    message = detail.lower()
+    if any(
+        reason in message
+        for reason in (
+            "host key verification failed",
+            "host key fingerprint mismatch",
+            "remote host identification has changed",
+            "permission denied (publickey",
+        )
+    ):
+        return GuestSSHIdentityError(detail)
+    return GuestSSHError(detail)
 
 
 class GuestSSHTransientConnectError(GuestSSHError):
@@ -337,19 +363,20 @@ class GuestSSH:
                 argv, self.address, timeout=timeout, output=output, env=env
             )
         if result.returncode == 255:
-            error_type = GuestSSHError
             endpoint = f"{self.address} port {self.port}"
-            if not result.stdout and result.stderr.strip() in (
+            transient = not result.stdout and result.stderr.strip() in (
                 f"ssh: connect to host {endpoint}: Connection refused",
                 "kex_exchange_identification: read: Connection reset by peer\n"
                 f"Connection reset by {endpoint}",
-            ):
-                error_type = GuestSSHTransientConnectError
+            )
             detail = scrub_setup_detail(result.stderr).splitlines()
-            raise error_type(
+            message = (
                 f"Guest SSH failed for {user}@{self.address}: "
                 f"{detail[-1] if detail else 'connection failed'}"
             )
+            if transient:
+                raise GuestSSHTransientConnectError(message)
+            raise guest_ssh_failure(message)
         return result
 
     def agent_command(self, argv: tuple[str, ...], *, terminal: bool) -> int:

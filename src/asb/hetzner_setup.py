@@ -10,7 +10,9 @@ from asb.hetzner_guest import (
     GuestIdentity,
     GuestSSH,
     GuestSSHError,
+    GuestSSHIdentityError,
     GuestSSHTransientConnectError,
+    guest_ssh_failure,
     verify_guest_access,
 )
 from asb.machine import (
@@ -24,6 +26,14 @@ from asb.machine import (
 from asb.ssh_identity import AgentIdentity, load_operator_key, saved_agent_identity
 
 
+class HetznerSetupUnknown(MachineError):
+    """The guest setup check returned no reliable result."""
+
+
+class HetznerSetupInterrupted(MachineError):
+    """The local setup observer was interrupted."""
+
+
 def _guest_endpoint(record: MachineRecord) -> tuple[HetznerAllocation, str]:
     allocation = record.hetzner
     if allocation is None or allocation.address is None or record.provider_id is None:
@@ -35,9 +45,14 @@ def _login_identity(
     record: MachineRecord, allocation: HetznerAllocation
 ) -> Path | AgentIdentity:
     if allocation.ssh_agent_public_key is not None:
-        return saved_agent_identity(
-            record.name, allocation.ssh_agent_public_key, allocation.ssh_key_fingerprint
-        )
+        try:
+            return saved_agent_identity(
+                record.name,
+                allocation.ssh_agent_public_key,
+                allocation.ssh_key_fingerprint,
+            )
+        except MachineError as error:
+            raise GuestSSHIdentityError(str(error)) from error
     assert allocation.ssh_public_key_path is not None
     public_key = Path(allocation.ssh_public_key_path)
     private_key = public_key.with_suffix("") if public_key.suffix == ".pub" else None
@@ -62,7 +77,7 @@ def _pin_guest(record: MachineRecord, host_key_console: Path | str | None) -> Gu
         try:
             banner = host_key_console.expanduser().read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
-            raise MachineError(
+            raise GuestSSHIdentityError(
                 f"Cannot read the host key console lines at {host_key_console}."
             ) from error
     if allocation.host_public_key is not None:
@@ -87,9 +102,12 @@ def _verify_access(record: MachineRecord, ssh: GuestSSH) -> None:
     public_key = allocation.ssh_agent_public_key
     if public_key is None:
         assert allocation.ssh_public_key_path is not None
-        key = load_operator_key(Path(allocation.ssh_public_key_path))
+        try:
+            key = load_operator_key(Path(allocation.ssh_public_key_path))
+        except MachineError as error:
+            raise GuestSSHIdentityError(str(error)) from error
         if key.fingerprint != allocation.ssh_key_fingerprint:
-            raise MachineError(
+            raise GuestSSHIdentityError(
                 "Restore the operator SSH public key from the purchase review."
             )
         public_key = key.public_key
@@ -121,6 +139,8 @@ def observe_host(record: MachineRecord, ssh: GuestSSH) -> ReadinessCheck:
 def last_verified_hetzner_step(record: MachineRecord) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
+    if record.setup_complete and allocation.agent_verified_at:
+        return f"Agent environment ready · {allocation.agent_verified_at}"
     if record.provisioned:
         return f"Host ready · {allocation.host_verified_at}"
     if record.step == "packages":
@@ -158,6 +178,13 @@ def _complete_host(
     previous_output = ()
     while True:
         detail = _boot_detail(boot)
+        if boot.state == "active" and (
+            allocation.first_boot_detail != detail or record.error is not None
+        ):
+            allocation.first_boot_detail = detail
+            allocation.setup_issue = None
+            record.error = None
+            _save(record)
         if progress:
             progress.checked(detail)
             for line in boot.recent_output:
@@ -166,19 +193,25 @@ def _complete_host(
             previous_output = boot.recent_output
         if boot.state == "completed":
             break
-        if boot.state != "active":
-            raise MachineError(f"Guest first boot {boot.state}: {detail}")
+        if boot.state == "unverified":
+            raise HetznerSetupUnknown(f"Guest first boot unverified: {detail}")
+        if boot.state == "failed":
+            raise MachineError(f"Guest first boot failed: {detail}")
         time.sleep(2)
         boot = observe_first_boot(ssh.run)
 
     if record.step == "allocated":
         record.step = "packages"
+        allocation.first_boot_detail = None
+        allocation.setup_issue = None
+        record.error = None
         _save(record)
     if progress:
         progress.step("Verifying guest accounts, SSH policy and fresh logins")
     _verify_access(record, ssh)
     allocation.host_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
     allocation.reboot_pending = boot.reboot_pending
+    allocation.setup_issue = None
     record.step = "baseline"
     record.readiness = "unknown"
     record.checked_at = allocation.host_verified_at
@@ -197,13 +230,14 @@ def complete_hetzner_setup(
     try:
         agent = furnish_agent(ssh.run, progress)
     except KeyboardInterrupt as error:
-        raise MachineError(
+        raise HetznerSetupInterrupted(
             "Agent environment unknown: furnishing was interrupted."
         ) from error
-    if agent.passed is not True:
-        record.readiness = "unknown" if agent.passed is None else "failed"
-        state = "unknown" if agent.passed is None else "incomplete"
-        raise MachineError(f"{agent.name} {state}: {agent.detail}")
+    if agent.passed is None:
+        raise guest_ssh_failure(f"{agent.name} unknown: {agent.detail}")
+    if not agent.passed:
+        record.readiness = "failed"
+        raise MachineError(f"{agent.name} incomplete: {agent.detail}")
 
     allocation = record.hetzner
     assert allocation is not None

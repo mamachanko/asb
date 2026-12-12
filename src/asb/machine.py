@@ -47,8 +47,11 @@ class SetupProgress(Protocol):
 
 
 class ProvisionError(MachineError):
-    def __init__(self, record: "MachineRecord", message: str):
+    def __init__(
+        self, record: "MachineRecord", message: str, *, diagnostic: str | None = None
+    ):
         self.record = record
+        self.diagnostic = diagnostic
         super().__init__(message)
 
 
@@ -84,7 +87,7 @@ class ReadinessCheck:
     detail: str
 
 
-type RecoveryAction = Literal["setup", "ssh", "openclaw"]
+type RecoveryAction = Literal["setup", "ssh", "identity", "openclaw"]
 
 
 @dataclass(frozen=True)
@@ -142,6 +145,8 @@ class HetznerAllocation:
     project_token_digest: str | None = None
     primary_ip_ids: dict[str, int] = field(default_factory=dict)
     deletion: HetznerDeletionProgress | None = None
+    first_boot_detail: str | None = None
+    setup_issue: Literal["ssh", "identity", "unknown"] | None = None
 
 
 @dataclass
@@ -200,17 +205,73 @@ class MachineRecord:
 
     @property
     def setup_detail(self) -> str:
-        if self.error:
-            for line in self.error.splitlines():
-                detail = " ".join(line.split())
-                if detail:
-                    return detail if len(detail) <= 220 else detail[:217] + "..."
-        stage = (
-            "Agent environment setup"
-            if self.hetzner is not None and self.step == "baseline"
-            else _SETUP_STAGES.get(self.step, "Setup")
+        detail = next(
+            (
+                " ".join(line.split())
+                for line in (self.error or "").splitlines()
+                if line.strip()
+            ),
+            "",
         )
-        return f"{stage} has not completed."
+        allocation = self.hetzner
+        if allocation is not None:
+            if detail and detail not in (
+                "Setup monitoring interrupted.",
+                "Agent environment unknown: furnishing was interrupted.",
+            ):
+                if (
+                    self.step == "allocated"
+                    and not allocation.host_public_key
+                    and (
+                        detail.startswith(
+                            "Timed out waiting for an Ed25519 guest SSH host key"
+                        )
+                        or allocation.setup_issue == "ssh"
+                    )
+                ):
+                    return "First SSH connection pending. Guest health is unknown."
+                prefix = {
+                    "ssh": "SSH unreachable when last checked. ",
+                    "identity": "SSH identity check blocked setup. ",
+                    "unknown": "Guest setup could not be verified. ",
+                }.get(allocation.setup_issue, "Saved setup failure: ")
+                detail = prefix + detail
+            elif self.step == "allocated":
+                if not allocation.host_public_key:
+                    return "First SSH connection pending. Guest health is unknown."
+                if allocation.first_boot_detail:
+                    return f"Last observed first boot: {allocation.first_boot_detail}"
+                return (
+                    "SSH host key recorded. First-boot updates have not been verified."
+                )
+            elif self.step == "packages":
+                return (
+                    "First-boot updates verified. Host access verification is pending."
+                )
+            elif self.step == "baseline":
+                return "Host verified. Agent environment setup has not completed."
+            elif self.step == "ready":
+                return "Completed"
+        if detail:
+            return detail if len(detail) <= 220 else detail[:217] + "..."
+        return f"{_SETUP_STAGES.get(self.step, 'Setup')} has not completed."
+
+    @property
+    def last_hetzner_success_at(self) -> str | None:
+        allocation = self.hetzner
+        assert allocation is not None
+        return max(
+            filter(
+                None,
+                (
+                    allocation.last_visit_success_at,
+                    allocation.host_verified_at if self.provisioned else None,
+                    allocation.agent_verified_at,
+                    self.checked_at if self.readiness == "ready" else None,
+                ),
+            ),
+            default=None,
+        )
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -351,10 +412,12 @@ class Inventory:
             yield record
 
     @contextmanager
-    def locked_record(self, selector: str, operation: str):
-        initial = self.resolve(selector)
+    def locked_record(
+        self, selector: str, operation: str, *, stable_id_only: bool = False
+    ):
+        initial = self.resolve(selector, stable_id_only=stable_id_only)
         with _machine_lock(initial, operation):
-            record = self.resolve(initial.id)
+            record = self.resolve(initial.id, stable_id_only=True)
             _verify_inventory(self, record.inventory_id)
             yield record
 
@@ -435,8 +498,10 @@ def _valid_provider_record(record: MachineRecord) -> bool:
                 allocation.host_verified_at,
                 allocation.agent_verified_at,
                 allocation.last_visit_success_at,
+                allocation.first_boot_detail,
             )
         )
+        and allocation.setup_issue in (None, "ssh", "identity", "unknown")
         and all(
             digest is None or re.fullmatch(r"[a-f0-9]{64}", digest)
             for digest in (
@@ -910,8 +975,9 @@ def resume_machine(
     progress: SetupProgress | None = None,
     *,
     host_key_console: Path | None = None,
+    stable_id_only: bool = False,
 ) -> MachineRecord:
-    initial = inventory.resolve(selector)
+    initial = inventory.resolve(selector, stable_id_only=stable_id_only)
     if initial.backend == "hetzner":
         from asb.hetzner import cloud_token
         from asb.hetzner_provision import resume_hetzner
@@ -924,7 +990,7 @@ def resume_machine(
     if host_key_console is not None:
         raise MachineError("--host-key-console applies to Hetzner machines.")
     with _machine_lock(initial, "resume"):
-        record = inventory.resolve(initial.id)
+        record = inventory.resolve(initial.id, stable_id_only=True)
         return _complete_provision(record, progress)
 
 
@@ -1168,7 +1234,7 @@ def run_machine_command(
     if record.backend == "hetzner":
         from asb.hetzner_visit import run_hetzner_command
 
-        record = Inventory(record.root).resolve(record.id)
+        record = Inventory(record.root).resolve(record.id, stable_id_only=True)
         return run_hetzner_command(record, argv, terminal=terminal)
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id)

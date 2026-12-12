@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from asb.hetzner import cloud_token, get_owned_server
 from asb.hetzner_furnishing import observe_agent
-from asb.hetzner_guest import GuestSSHError, verify_agent_login
+from asb.hetzner_guest import GuestSSHError, GuestSSHIdentityError, verify_agent_login
 from asb.hetzner_provision import owned_guest_session, running_guest_session
 from asb.hetzner_setup import observe_host
 from asb.machine import (
@@ -35,6 +35,7 @@ class HetznerVisit:
     checked_at: str
     last_success_at: str | None
     ssh_unreachable: bool = False
+    ssh_identity_conflict: bool = False
     save_error: str | None = None
     gateway_absent: bool = False
 
@@ -51,25 +52,12 @@ def _current_time() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _last_success(record: MachineRecord) -> str | None:
-    allocation = record.hetzner
-    assert allocation is not None
-    return max(
-        filter(
-            None,
-            (
-                allocation.last_visit_success_at,
-                allocation.host_verified_at if record.provisioned else None,
-            ),
-        ),
-        default=None,
-    )
-
-
 def _save_success(record: MachineRecord, checked_at: str) -> str:
     allocation = record.hetzner
     assert allocation is not None
-    with Inventory(record.root).locked_record(record.id, "record visit") as current:
+    with Inventory(record.root).locked_record(
+        record.id, "record visit", stable_id_only=True
+    ) as current:
         latest = current.hetzner
         assert latest is not None
         if (
@@ -84,7 +72,9 @@ def _save_success(record: MachineRecord, checked_at: str) -> str:
             allocation.host_public_key,
         ):
             raise MachineError("The recorded guest changed during the check.")
-        latest.last_visit_success_at = max(_last_success(current) or "", checked_at)
+        latest.last_visit_success_at = max(
+            current.last_hetzner_success_at or "", checked_at
+        )
         _save(current)
         return latest.last_visit_success_at
 
@@ -100,7 +90,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         _unknown(_AGENT),
         _unknown(GATEWAY),
         _current_time(),
-        _last_success(record),
+        record.last_hetzner_success_at,
     )
     try:
         token = cloud_token()
@@ -117,15 +107,29 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         provider=ReadinessCheck("Hetzner", running, server["status"].capitalize()),
     )
     if not running or not record.provisioned:
+        if running and not allocation.host_public_key:
+            return replace(
+                visit, ssh=ReadinessCheck(_SSH, None, "First SSH connection pending.")
+            )
         return visit
 
     try:
         ssh = owned_guest_session(record, server, token)
     except MachineError as error:
-        return replace(visit, ssh=ReadinessCheck(_SSH, None, str(error)))
+        return replace(
+            visit,
+            ssh=ReadinessCheck(_SSH, None, str(error)),
+            ssh_identity_conflict=isinstance(error, GuestSSHIdentityError),
+        )
 
     try:
         verify_agent_login(ssh, record.name)
+    except GuestSSHIdentityError as error:
+        return replace(
+            visit,
+            ssh=ReadinessCheck(_SSH, False, str(error)),
+            ssh_identity_conflict=True,
+        )
     except GuestSSHError as error:
         return replace(
             visit,
@@ -175,7 +179,9 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
         for check in checks
     )
     recovery: list[RecoveryAction] = []
-    if visit.ssh_unreachable:
+    if visit.ssh_identity_conflict:
+        recovery.append("identity")
+    elif visit.ssh_unreachable:
         recovery.append("ssh")
     elif not record.setup_complete:
         recovery.append("setup")
