@@ -155,6 +155,7 @@ else:
                     break
                 time.sleep(0.05)
         if state.get("furnish_error"):
+            time.sleep(1)
             print(state["furnish_error"], file=sys.stderr)
             sys.exit(1)
         state["agent_ready"] = True

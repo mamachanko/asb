@@ -242,6 +242,7 @@ def complete_hetzner_setup(
         raise guest_ssh_failure(f"{agent.name} unknown: {agent.detail}")
     if not agent.passed:
         record.readiness = "failed"
+        record.checked_at = datetime.now(UTC).isoformat(timespec="seconds")
         raise MachineError(f"{agent.name} incomplete: {agent.detail}")
 
     allocation = record.hetzner
