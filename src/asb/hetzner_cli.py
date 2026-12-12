@@ -16,6 +16,9 @@ from asb.hetzner import (
     load_operator_key,
     recommend_offer,
 )
+from asb.hetzner_map import location_name
+from asb.hetzner_picker import select_offer as select_visual_offer
+from asb.hetzner_picker import supports_visual_picker
 from asb.hetzner_provision import (
     OfferChanged,
     OfferSoldOut,
@@ -24,15 +27,6 @@ from asb.hetzner_provision import (
 )
 from asb.machine import HETZNER_IMAGE, Inventory, MachineError, MachineRecord
 from asb.setup_display import setup_display
-
-_LOCATIONS = {
-    "ash": "Ashburn",
-    "fsn1": "Falkenstein",
-    "hel1": "Helsinki",
-    "hil": "Hillsboro",
-    "nbg1": "Nuremberg",
-    "sin": "Singapore",
-}
 
 
 def _project_label(terminal: bool) -> str:
@@ -49,11 +43,13 @@ def _project_label(terminal: bool) -> str:
 
 
 def _location(offer: Offer) -> str:
-    city = _LOCATIONS.get(offer.location)
-    return f"{city} ({offer.location})" if city else offer.location
+    city = location_name(offer.location)
+    return f"{city} ({offer.location})" if city != offer.location else city
 
 
 def select_offer(offers: list[Offer], selected: Offer | None = None) -> Offer | None:
+    if supports_visual_picker():
+        return select_visual_offer(offers, selected)
     offer = (
         selected
         if selected is not None and selected.available
