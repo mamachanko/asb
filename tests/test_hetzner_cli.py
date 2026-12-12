@@ -6,6 +6,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import struct
@@ -438,7 +439,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
         expected = ("Stopped", docker.id)
     else:
         docker.path.unlink()
-        expected = ("Incomplete (intent)", f"create --resume {hetzner.id}")
+        expected = ("Incomplete (intent)", "Review and confirm a current offer")
     with asb.dashboard("--project", str(docker.root), "status") as terminal:
         transcript = terminal.wait_for(*expected)
         assert terminal.process.wait(timeout=5) == 0
@@ -823,12 +824,117 @@ def unpinned_hetzner(tmp_path, subprocess_cloud):
     assert "Timed out waiting for an Ed25519 guest SSH host key" in transcript
     [record] = (tmp_path / ".asb" / "machines").glob("*.json")
     assert json.loads(record.read_text())["hetzner"]["host_public_key"] is None
-    assert f"create --resume {record.stem}" in transcript
+    assert "create --resume sandbox" in transcript
     assert "--host-key-console" not in transcript
     commands = json.loads(guest.read_text())["commands"]
     assert len(commands) > 1 and set(commands) == {"keyscan"}
     guest.write_text(json.dumps({"mode": "completed", "commands": []}))
     return asb, cloud_file, guest, record.stem
+
+
+def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_hetzner):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    legacy = json.loads(record.read_text())
+    legacy["context"] = "old-local-project-label"
+    legacy["hetzner"].pop("project_token_digest")
+    legacy["error"] = None
+    record.write_text(json.dumps(legacy))
+    allocated = cloud_file.read_bytes()
+
+    code, stdout, stderr = asb("status", "sandbox")
+    assert code == 0, stdout + stderr
+    assert "Running" in stdout
+    assert "First SSH connection pending. Guest health is unknown." in stdout
+    assert "Last readiness check  Not checked" in stdout
+    resume_line = next(
+        line for line in stdout.splitlines() if line.startswith("Resume with: ")
+    )
+    command = shlex.split(resume_line.removeprefix("Resume with: "))
+    assert command[-4:] == ["machine", "create", "--resume", "sandbox"]
+
+    code, stdout, stderr = asb("status", machine_id, "--json")
+    assert code == 0, stdout + stderr
+    status = json.loads(stdout)
+    assert status["setup_step"] == "allocated"
+    assert (
+        status["setup_detail"]
+        == "First SSH connection pending. Guest health is unknown."
+    )
+    assert status["readiness"] == "unknown"
+    assert status["checked_at"] is None
+    assert json.loads(guest.read_text())["commands"] == []
+
+    code, stdout, stderr = asb("ls")
+    assert code == 0, stdout + stderr
+    assert "Running" in stdout
+    assert "First SSH connection" in stdout
+    assert "Guest health is unknown." in " ".join(stdout.split())
+    assert machine_id in stdout
+    with asb.dashboard(width=118, height=28) as terminal:
+        terminal.wait_for("First SSH connection pending.", "Resume setup", frame=True)
+        terminal.click("Resume setup")
+        terminal.wait_for("create --resume sandbox")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(guest.read_text())["commands"] == []
+
+    code, stdout, stderr = asb(*command[-3:], input="")
+    assert code == 0, stdout + stderr
+    assert "Host ready" in stdout
+    assert "Agent environment ready" in stdout
+    assert cloud_file.read_bytes() == allocated
+
+
+def test_resume_action_uses_the_stable_id_and_explicit_inventory(unpinned_hetzner):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    project = guest.parent / "other inventory"
+    machines = project / ".asb" / "machines"
+    machines.mkdir(parents=True)
+    identity = record.parent.parent / "inventory.json"
+    (machines.parent / identity.name).write_bytes(identity.read_bytes())
+    intent = json.loads(record.read_text())
+    target = "a" * 32
+    other = "b" * 32
+    intent.update(id=target, name=other, step="intent", provider_id=None, error=None)
+    intent["hetzner"].update(purchase_state="applying", project_token_digest=None)
+    (machines / f"{target}.json").write_text(json.dumps(intent))
+    (machines / f"{other}.json").write_text(
+        json.dumps({**intent, "id": other, "name": "other-machine"})
+    )
+
+    code, stdout, stderr = asb("--project", str(project), "status", target)
+    assert code == 0, stdout + stderr
+    line = next(
+        line for line in stdout.splitlines() if line.startswith("Resume with: ")
+    )
+    command = shlex.split(line.removeprefix("Resume with: "))
+    assert command[-6:] == [
+        "machine",
+        "--project",
+        str(project),
+        "create",
+        "--resume",
+        target,
+    ]
+
+    cloud = cloud_file.read_bytes()
+    code, stdout, stderr = asb(*command[-5:], input="")
+    assert code == 1, stdout + stderr
+    assert f"ASB ID {target}" in stderr
+    assert "Cannot establish ownership" in stderr
+    assert json.loads(guest.read_text())["commands"] == []
+    assert cloud_file.read_bytes() == cloud
+
+    (machines / f"{other}.json").write_text(
+        json.dumps({**intent, "id": other, "name": target})
+    )
+    code, stdout, stderr = asb(
+        "--project", str(project), "create", "--resume-id", target
+    )
+    assert code == 1, stdout + stderr
+    assert f"ASB ID {target}" in stderr
+    assert cloud_file.read_bytes() == cloud
 
 
 def test_hetzner_resume_requires_an_existing_opentofu_binding(unpinned_hetzner):
@@ -866,6 +972,8 @@ def test_hetzner_resume_verifies_provider_ownership_and_address_before_ssh(
     code, stdout, stderr = asb("create", "--resume", "sandbox")
     assert code == 1, stdout + stderr
     assert message in stderr
+    assert "Check the original Hetzner project and OpenTofu state." in stderr
+    assert "Resume with:" not in stderr
     assert json.loads(guest.read_text())["commands"] == []
     record, _ = _deletion_paths(cloud_file, machine_id)
     assert json.loads(record.read_text())["hetzner"]["host_public_key"] is None
@@ -890,6 +998,11 @@ def test_hetzner_key_swap_after_discovery_rejects_the_first_login(unpinned_hetzn
     code, stdout, stderr = asb("create", "--resume", "sandbox")
     assert code == 1, stdout + stderr
     assert "Host key verification failed" in stderr
+    assert (
+        "Check the selected SSH login key and the host key in Hetzner Console."
+        in stderr
+    )
+    assert "Resume with:" not in stderr
     original_pin = json.loads(record.read_text())["hetzner"]["host_public_key"]
     assert original_pin and original_pin != other_key
     assert json.loads(guest.read_text())["commands"] == ["keyscan", "host-key-rejected"]
@@ -1544,6 +1657,17 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     guest_state = json.loads(guest.read_text())
     assert guest_state["commands"][:2] == ["keyscan", "observe"]
 
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stdout + stderr
+    status = json.loads(stdout)
+    assert (
+        status["setup_detail"]
+        == "Last observed first boot: Applying Ubuntu security updates"
+    )
+    assert status["readiness"] == "unknown"
+    assert status["checked_at"] is None
+    assert json.loads(guest.read_text()) == guest_state
+
     guest.write_text(json.dumps({**guest_state, "mode": "timeout"}))
     code, stdout, stderr = asb("create", "--resume", machine_id, input="")
     assert code == 1, stdout + stderr
@@ -1555,6 +1679,12 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         *guest_state["commands"],
         "ssh-timeout",
     ]
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stdout + stderr
+    status = json.loads(stdout)
+    assert status["setup_detail"].startswith("SSH unreachable when last checked.")
+    assert status["readiness"] == "unknown"
+    assert status["checked_at"] is None
 
     guest_state = json.loads(guest.read_text())
     guest.write_text(
@@ -1640,7 +1770,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     assert code == 1, stdout + stderr
     assert "Connection closed during package verification" in stderr
     assert "Last verified: SSH host key" in stderr
-    assert f"machine create --resume {machine_id}" in stderr
+    assert "machine create --resume sandbox" in stderr
 
     previous = json.loads(guest.read_text())
     assert previous["commands"] == ["keyscan", "observe", "observe"]
@@ -1663,14 +1793,21 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     resume_line = next(
         line for line in stderr.splitlines() if line.startswith("Resume with:")
     )
-    assert resume_line.endswith(f"asb machine create --resume {machine_id}")
+    assert resume_line.endswith("asb machine create --resume sandbox")
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
     incomplete = json.loads(stdout)
     assert incomplete["provider_id"] == "914"
     assert incomplete["setup_step"] == "baseline"
     assert incomplete["readiness"] == "failed"
+    assert "Saved setup failure:" in incomplete["setup_detail"]
     assert failure in incomplete["setup_detail"]
+    code, stdout, stderr = asb("status", "sandbox")
+    assert code == 0, stdout + stderr
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    host_verified = json.loads(record.read_text())["hetzner"]["host_verified_at"]
+    assert f"Last successful check {host_verified}" in stdout
+    assert "create --resume sandbox" in stdout
 
     previous = json.loads(guest.read_text())
     guest.write_text(json.dumps({**previous, "furnish_error": None}))
@@ -1819,7 +1956,8 @@ def test_resume_stops_when_ownership_evidence_is_ambiguous(subprocess_cloud):
         code, stdout, stderr = asb("create", "--resume", "sandbox")
         assert code == 1, stdout + stderr
         assert "ownership is ambiguous" in stderr
-        assert "Resume with:" in stderr
+        assert "Check the original Hetzner project and OpenTofu state." in stderr
+        assert "Resume with:" not in stderr
     assert json.loads(cloud_file.read_text()) == cloud
 
 

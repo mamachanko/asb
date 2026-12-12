@@ -65,7 +65,7 @@ After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL a
 
 Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to open the shell, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.
 
-For Hetzner, the dashboard shows the live provider power state, current SSH and guest checks, saved setup progress, and the time of the last successful host and SSH check. Use **Check again** to refresh. You can also use `asb machine shell NAME_OR_ID` directly. Both entry points use the saved host key and open a login as `agent` in `/home/agent`.
+For Hetzner, the dashboard shows the live provider power state, current SSH and guest checks, recorded setup progress, and the time of the last successful guest check. Choose **Resume setup** to print the command for continuing an incomplete allocation. Use **Check again** to refresh. You can also use `asb machine shell NAME_OR_ID` directly. Both entry points use the saved host key and open a login as `agent` in `/home/agent`.
 
 When SSH is unreachable, the dashboard keeps the last successful check and shows the current guest checks as unknown. Use **Retry SSH** to check connectivity and guest health again. If it still times out, check your network path or inspect the VPS in the Hetzner Console. When access returns, **Open agent shell** becomes available again.
 
@@ -73,7 +73,11 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal.
 
-Incomplete setup shows its stage or the saved failure and a command to resume setup. For Docker, `baseline` means setup completed and readiness verification can be retried. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
+`asb machine ls` and `asb machine status` report recorded Hetzner setup progress without opening an SSH connection. A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
+
+Use the command shown by status to resume an incomplete machine. ASB uses the name when it uniquely identifies the machine, falls back to the stable ID, and adds `--resume-id` when only an exact ID match can resolve it. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original project or key.
+
+For Docker, `baseline` means setup completed and readiness verification can be retried. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
 
 Use `--json` for a single JSON object on stdout. Interactive prompts and guidance go to stderr.
 
@@ -91,7 +95,7 @@ asb machine --project /path/to/project status sandbox --json
 | `provider_id` | Full container ID or Hetzner server ID. `null` for pending Hetzner allocation. |
 | `state` | Live provider status. Text output calls Docker's `exited` state "Stopped". |
 | `setup_step` | Saved checkpoint: `intent`, `allocated`, `packages`, `baseline`, or `ready`. |
-| `setup_detail` | Saved failure detail or pending setup stage. `null` when setup completed. |
+| `setup_detail` | Recorded setup progress or the last issue. `null` for successfully completed setup. |
 | `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live provider state and later setup errors. |
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
 

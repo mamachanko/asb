@@ -23,8 +23,20 @@ from asb.hetzner import (
     ownership_labels,
 )
 from asb.hetzner_first_boot import first_boot_cloud_config
-from asb.hetzner_guest import GuestIdentity, GuestSSH, render_guest_cloud_config
-from asb.hetzner_setup import complete_hetzner_setup, guest_session
+from asb.hetzner_guest import (
+    SSH_IDENTITY_RECOVERY,
+    GuestIdentity,
+    GuestSSH,
+    GuestSSHError,
+    GuestSSHIdentityError,
+    render_guest_cloud_config,
+)
+from asb.hetzner_setup import (
+    HetznerSetupInterrupted,
+    HetznerSetupUnknown,
+    complete_hetzner_setup,
+    guest_session,
+)
 from asb.machine import (
     HETZNER_IMAGE,
     HetznerAllocation,
@@ -473,12 +485,26 @@ def _reconcile(
 
 def _setup_failure(record: MachineRecord, error: BaseException) -> ProvisionError:
     detail = str(error) or "Setup monitoring interrupted."
+    if isinstance(error, (KeyboardInterrupt, HetznerSetupInterrupted)):
+        return ProvisionError(record, detail)
+    allocation = record.hetzner
+    assert allocation is not None
+    diagnostic = None
+    if isinstance(error, GuestSSHIdentityError):
+        allocation.setup_issue = "identity"
+        diagnostic = SSH_IDENTITY_RECOVERY
+    elif isinstance(error, GuestSSHError):
+        allocation.setup_issue = "ssh"
+    elif isinstance(error, HetznerSetupUnknown):
+        allocation.setup_issue = "unknown"
+    else:
+        allocation.setup_issue = None
     record.error = detail
     try:
         _save(record)
     except MachineError as save_error:
         detail = f"{detail} Could not record failure: {save_error}"
-    return ProvisionError(record, detail)
+    return ProvisionError(record, detail, diagnostic=diagnostic)
 
 
 def purchase_hetzner(
@@ -592,15 +618,19 @@ def resume_hetzner(
     progress: SetupProgress | None = None,
     host_key_console: Path | str | None = None,
 ) -> MachineRecord:
-    with inventory.locked_record(selector, "resume") as record:
+    with inventory.locked_record(selector, "resume", stable_id_only=True) as record:
         try:
             if progress:
                 progress.step("Checking the recorded Hetzner machine")
             _reconcile(record, token, _OpenTofu(record, token, progress), resuming=True)
-        except (KeyboardInterrupt, MachineError) as error:
+        except KeyboardInterrupt as error:
+            raise ProvisionError(record, "Setup monitoring interrupted.") from error
+        except MachineError as error:
             # A failed reconciliation has no new guest setup result to record.
             raise ProvisionError(
-                record, str(error) or "Setup monitoring interrupted."
+                record,
+                str(error),
+                diagnostic="Check the original Hetzner project and OpenTofu state.",
             ) from error
         try:
             complete_hetzner_setup(record, progress, host_key_console)

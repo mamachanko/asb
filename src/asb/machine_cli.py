@@ -24,7 +24,11 @@ from asb.create_runtime import (
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import create_hetzner, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
-from asb.hetzner_guest import GuestSSHError
+from asb.hetzner_guest import (
+    SSH_IDENTITY_RECOVERY,
+    GuestSSHError,
+    GuestSSHIdentityError,
+)
 from asb.hetzner_setup import last_verified_hetzner_step
 from asb.hetzner_visit import SSH_RECOVERY
 from asb.machine import (
@@ -93,7 +97,7 @@ def machines(
             inventory = Inventory.discover(project)
             records = inventory.records()
         if records:
-            show_dashboard(inventory, records)
+            show_dashboard(inventory, records, explicit_project=project is not None)
         else:
             _empty_inventory(ctx, inventory)
 
@@ -103,6 +107,71 @@ def _command(ctx: typer.Context, *args: str, project: Path | None = None) -> str
         project = ctx.obj
     options = ("--project", str(Path(project).resolve())) if project is not None else ()
     return asb_command("machine", *options, *args)
+
+
+def resume_command(
+    inventory: Inventory,
+    record: MachineRecord,
+    *,
+    explicit_project: bool,
+    host_key_console: Path | None = None,
+) -> str:
+    records = inventory.records()
+    if any(other.id == record.name and other.id != record.id for other in records):
+        option = (
+            "--resume-id"
+            if any(
+                other.name == record.id and other.id != record.id for other in records
+            )
+            else "--resume"
+        )
+        selector = record.id
+    else:
+        option, selector = "--resume", record.name
+    project = ("--project", str(inventory.root)) if explicit_project else ()
+    evidence = (
+        ("--host-key-console", str(host_key_console))
+        if host_key_console is not None
+        else ()
+    )
+    return asb_command("machine", *project, "create", option, selector, *evidence)
+
+
+def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | None:
+    allocation = record.hetzner
+    assert allocation is not None
+    if allocation.setup_issue == "identity":
+        return SSH_IDENTITY_RECOVERY
+    if allocation.deletion is not None:
+        return "Review the recorded deletion with machine delete --plan."
+    if state == "missing":
+        return (
+            "Check the original Hetzner project and recorded server in Hetzner Console."
+        )
+    if record.provider_id is None and allocation.purchase_state in {
+        "confirmed",
+        "rejected",
+    }:
+        return "Review and confirm a current offer with machine create in a terminal."
+    return None
+
+
+def _setup_action(
+    ctx: typer.Context,
+    inventory: Inventory,
+    record: MachineRecord,
+    state: str | None = None,
+) -> str:
+    if record.backend == "hetzner":
+        diagnostic = setup_diagnostic(record, state)
+        if diagnostic:
+            return diagnostic
+        command = resume_command(
+            inventory, record, explicit_project=ctx.obj is not None
+        )
+    else:
+        command = _command(ctx, "create", "--resume", record.id)
+    return f"Resume with: {command}"
 
 
 def _name_choices(ctx: typer.Context, incomplete: str) -> list[str]:
@@ -305,10 +374,20 @@ def create(
         str | None,
         typer.Option(help="Resume setup by name or ID.", autocompletion=_name_choices),
     ] = None,
+    resume_id: Annotated[
+        str | None,
+        typer.Option(
+            "--resume-id", help="Resume by exact ASB ID if a name is ambiguous."
+        ),
+    ] = None,
 ) -> None:
     """Create and verify a sandbox, or resume its setup."""
+    if resume is not None and resume_id is not None:
+        raise typer.BadParameter("Use either --resume or --resume-id.")
+    if resume_id is not None:
+        resume = resume_id
     if host_key_console is not None and resume is None:
-        raise typer.BadParameter("Use --host-key-console with --resume.")
+        raise typer.BadParameter("Use --host-key-console when resuming setup.")
     incomplete = name is None or backend is None
     terminal = _terminal()
     guided = resume is None and incomplete and terminal
@@ -333,7 +412,11 @@ def create(
                 typer.echo(f"Resuming setup for {resume}.", err=True)
                 with setup_display(verbose) as progress:
                     record = resume_machine(
-                        inventory, resume, progress, host_key_console=host_key_console
+                        inventory,
+                        resume,
+                        progress,
+                        host_key_console=host_key_console,
+                        stable_id_only=resume_id is not None,
                     )
             else:
                 record = _create_new(
@@ -358,14 +441,30 @@ def create(
                     else "Docker container"
                 )
                 typer.echo(f"{label}: {error.record.provider_id}", err=True)
-            resume_args = ("create", "--resume", error.record.id)
             if error.record.backend == "hetzner":
                 verified = last_verified_hetzner_step(error.record)
                 if verified:
                     typer.echo(f"Last verified: {verified}", err=True)
-                if host_key_console is not None:
-                    resume_args += ("--host-key-console", str(host_key_console))
-            typer.echo(f"Resume with: {_command(ctx, *resume_args)}", err=True)
+                diagnostic = error.diagnostic or setup_diagnostic(error.record)
+                if diagnostic:
+                    typer.echo(diagnostic, err=True)
+                    if host_key_console is not None:
+                        option = shlex.join(
+                            ("--host-key-console", str(host_key_console))
+                        )
+                        typer.echo(
+                            f"Verify the evidence supplied with {option}.", err=True
+                        )
+                else:
+                    command = resume_command(
+                        inventory,
+                        error.record,
+                        explicit_project=ctx.obj is not None,
+                        host_key_console=host_key_console,
+                    )
+                    typer.echo(f"Resume with: {command}", err=True)
+            else:
+                typer.echo(_setup_action(ctx, inventory, error.record), err=True)
             raise typer.Exit(1) from error
     if record.backend == "hetzner":
         show_allocation(record)
@@ -384,7 +483,7 @@ def _empty_inventory(ctx: typer.Context, inventory: Inventory) -> None:
 
 @machine_app.command("ls")
 def list_machines(ctx: typer.Context) -> None:
-    """Find sandboxes and see their live state and last readiness result."""
+    """Find sandboxes and see provider state and recorded setup and checks."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         records = inventory.records()
@@ -393,8 +492,16 @@ def list_machines(ctx: typer.Context) -> None:
         return
 
     table = Table(box=None, pad_edge=False)
-    for header in ("NAME", "ID", "BACKEND", "STATE", "LAST READINESS CHECK"):
-        table.add_column(header)
+    has_hetzner = any(record.backend == "hetzner" for record in records)
+    table.add_column("NAME")
+    table.add_column("ID", no_wrap=True)
+    table.add_column("BACKEND")
+    table.add_column("STATE")
+    if has_hetzner:
+        table.add_column("RECORDED SETUP")
+    table.add_column("LAST CHECK" if has_hetzner else "LAST READINESS CHECK")
+    if has_hetzner:
+        table.add_column("LAST SUCCESSFUL CHECK", no_wrap=True)
     for record in records:
         try:
             observed = observe_machine(record)
@@ -404,13 +511,17 @@ def list_machines(ctx: typer.Context) -> None:
         if observed == "missing" and record.step == "intent":
             observed = "pending"
         state = _DOCKER_STATES.get(observed, observed.capitalize())
-        table.add_row(
-            record.name,
-            record.id,
-            record.backend.capitalize(),
-            state,
-            _READINESS[record.readiness],
-        )
+        columns = [record.name, record.id, record.backend.capitalize(), state]
+        if has_hetzner:
+            columns.append(record.setup_detail if record.backend == "hetzner" else "")
+        if record.backend == "hetzner":
+            checked = (
+                _READINESS[record.readiness] if record.checked_at else "Not checked"
+            )
+            columns.extend((checked, record.last_hetzner_success_at or "Pending"))
+        else:
+            columns.append(_READINESS[record.readiness])
+        table.add_row(*columns)
     Console(highlight=False, markup=False).print(table)
 
 
@@ -689,6 +800,10 @@ def status(
     if json_output:
         typer.echo(json.dumps(asdict(result), indent=2))
         return
+    record = None
+    if result.backend == "hetzner":
+        with _report_error():
+            record = inventory.resolve(result.id, stable_id_only=True)
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (
         f"Incomplete ({result.setup_step})"
@@ -716,9 +831,16 @@ def status(
         ("Last readiness check", readiness),
     ):
         typer.echo(f"{label:<22}{value}")
+    if record is not None:
+        last_success = record.last_hetzner_success_at or "Pending"
+        typer.echo(f"{'Last successful check':<22}{last_success}")
     if result.setup_detail is not None:
         typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
-        typer.echo(f"Resume with: {_command(ctx, 'create', '--resume', result.id)}")
+        if record is not None:
+            typer.echo(_setup_action(ctx, inventory, record, result.state))
+        else:
+            command = _command(ctx, "create", "--resume", result.id)
+            typer.echo(f"Resume with: {command}")
 
 
 @machine_app.command()
@@ -738,10 +860,9 @@ def shell(
             else _choose_shell(ctx, inventory)
         )
         if not record.provisioned:
-            command = _command(ctx, "create", "--resume", record.id)
+            action = _setup_action(ctx, inventory, record)
             raise MachineError(
-                f"{record.name} needs setup. {record.setup_detail}\n"
-                f"Resume with: {command}"
+                f"{record.name} needs setup. {record.setup_detail}\n{action}"
             )
         terminal = _terminal()
         if (
@@ -762,6 +883,8 @@ def shell(
                 return
         try:
             code = machine_shell(record, start=start, terminal=terminal)
+        except GuestSSHIdentityError as error:
+            raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
         except GuestSSHError as error:
             raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
     raise typer.Exit(code)
@@ -774,10 +897,11 @@ def codex_login(
 ) -> None:
     """Sign in to Codex on a furnished machine using the device flow."""
     with _report_error():
-        record = Inventory.discover(ctx.obj).resolve(selector)
+        inventory = Inventory.discover(ctx.obj)
+        record = inventory.resolve(selector)
         if not record.setup_complete:
-            command = _command(ctx, "create", "--resume", record.id)
-            raise MachineError(f"Finish furnishing {record.name} first. Run: {command}")
+            action = _setup_action(ctx, inventory, record)
+            raise MachineError(f"Finish furnishing {record.name} first. {action}")
         codex = (
             "/home/agent/.local/bin/codex" if record.backend == "hetzner" else "codex"
         )
@@ -788,6 +912,8 @@ def codex_login(
                 start=False,
                 terminal=_terminal(),
             )
+        except GuestSSHIdentityError as error:
+            raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
         except GuestSSHError as error:
             raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
     raise typer.Exit(code)
@@ -815,11 +941,13 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         detail = f" · {check.detail}" if check.detail else ""
         typer.echo(f"  {result}  {check.name}{detail}")
     if not diagnosis.passed:
-        if "ssh" in diagnosis.recovery:
+        if "identity" in diagnosis.recovery:
+            typer.echo(SSH_IDENTITY_RECOVERY, err=True)
+        elif "ssh" in diagnosis.recovery:
             typer.echo(SSH_RECOVERY, err=True)
         elif "setup" in diagnosis.recovery:
-            command = _command(ctx, "create", "--resume", record.id)
-            typer.echo(f"{record.name} needs setup. Resume with: {command}", err=True)
+            action = _setup_action(ctx, inventory, record)
+            typer.echo(f"{record.name} needs setup. {action}", err=True)
         else:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
         if "openclaw" in diagnosis.recovery:

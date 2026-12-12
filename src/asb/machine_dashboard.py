@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from rich.console import Console
 from rich.text import Text
 
+from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
 from asb.hetzner_map import location_chart, location_name
 from asb.hetzner_visit import SSH_RECOVERY, HetznerVisit, observe_hetzner_visit
 from asb.machine import (
@@ -17,6 +18,7 @@ from asb.machine import (
     machine_shell,
     observe_machine,
 )
+from asb.machine_cli import resume_command, setup_diagnostic
 from asb.terminal_ui import (
     Click,
     draw_frame,
@@ -102,13 +104,26 @@ class _Dashboard:
     def _actions(self) -> tuple[tuple[str, str], ...]:
         if self._ssh_unreachable:
             return (("check", "Retry SSH"), ("close", "Close"))
-        title = "Open agent shell" if self.record.backend == "hetzner" else "Open shell"
-        return (("shell", title), ("check", "Check again"), ("close", "Close"))
+        actions = (("check", "Check again"), ("close", "Close"))
+        if isinstance(self.view, HetznerVisit):
+            if (
+                not self.record.setup_complete
+                and self.view.provider.passed is True
+                and not self.view.ssh_identity_conflict
+                and setup_diagnostic(self.record) is None
+            ):
+                actions = (("resume", "Resume setup"), *actions)
+            if self.view.ssh.passed is True:
+                actions = (("shell", "Open agent shell"), *actions)
+            return actions
+        return (("shell", "Open shell"), *actions)
 
     def _refresh(self) -> None:
         self.view = None
         try:
-            self.records[self.selected] = self.inventory.resolve(self.record.id)
+            self.records[self.selected] = self.inventory.resolve(
+                self.record.id, stable_id_only=True
+            )
             if self.record.backend == "hetzner":
                 self.view = observe_hetzner_visit(self.record)
             else:
@@ -186,9 +201,10 @@ class _Dashboard:
                 Text.assemble(
                     ("  Saved setup             ", _MUTED),
                     (
-                        "Completed"
-                        if self.record.setup_complete
-                        else self.record.setup_detail,
+                        self.record.setup_detail
+                        if self.record.backend == "hetzner"
+                        or not self.record.setup_complete
+                        else "Completed",
                         _INK,
                     ),
                 ),
@@ -246,7 +262,14 @@ class _Dashboard:
             lines.append(Text())
         details = self._readiness_rows(width, height)
         extra = self.view.save_error if isinstance(self.view, HetznerVisit) else None
-        notice = SSH_RECOVERY if self._ssh_unreachable else self.notice or extra
+        notice = self.notice or extra
+        if isinstance(self.view, HetznerVisit):
+            if self._ssh_unreachable:
+                notice = SSH_RECOVERY
+            elif self.view.ssh_identity_conflict:
+                notice = SSH_IDENTITY_RECOVERY
+            elif not self.record.setup_complete:
+                notice = setup_diagnostic(self.record) or notice
         action_rows = 1 if self._actions_fit(width) else len(self._actions())
         footer_rows = action_rows + 2 + bool(notice)
         lines.extend(details[: max(0, height - len(lines) - footer_rows)])
@@ -296,7 +319,7 @@ class _Dashboard:
                 while size == output_size():
                     if select.select([fd], [], [], 0.25)[0]:
                         action = self._handle(read_event(fd))
-                        if action in ("shell", "close"):
+                        if action in ("shell", "resume", "close"):
                             return action
                         if action in ("check", "select"):
                             self.focus = 0
@@ -307,10 +330,16 @@ class _Dashboard:
                         break
 
 
-def show_dashboard(inventory: Inventory, records: list[MachineRecord]) -> None:
+def show_dashboard(
+    inventory: Inventory,
+    records: list[MachineRecord],
+    *,
+    explicit_project: bool = False,
+) -> None:
     dashboard = _Dashboard(inventory, records)
     try:
-        while dashboard.browse(refresh=True) == "shell":
+        action = dashboard.browse(refresh=True)
+        while action == "shell":
             try:
                 code = machine_shell(dashboard.record, start=False, terminal=True)
             except MachineError as error:
@@ -326,5 +355,13 @@ def show_dashboard(inventory: Inventory, records: list[MachineRecord]) -> None:
                 )
                 if code:
                     dashboard.notice += f" Shell exited with status {code}."
+            action = dashboard.browse(refresh=True)
+        if action == "resume":
+            command = resume_command(
+                inventory, dashboard.record, explicit_project=explicit_project
+            )
+            Console(highlight=False, markup=False).print(
+                f"Resume with: {command}", soft_wrap=True
+            )
     except KeyboardInterrupt:
         return
