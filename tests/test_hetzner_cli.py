@@ -1972,6 +1972,8 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     record, _ = _deletion_paths(cloud_file, machine_id)
     host_verified = json.loads(record.read_text())["hetzner"]["host_verified_at"]
     assert f"Last successful check {host_verified}" in stdout
+    assert incomplete["checked_at"] > host_verified
+    assert f"Last readiness check  Failed · {incomplete['checked_at']}" in stdout
     assert "create --resume sandbox" in stdout
 
     previous = json.loads(guest.read_text())
