@@ -157,3 +157,26 @@ def test_failed_index_refresh_is_persisted_and_does_not_start_the_upgrade(tmp_pa
     assert result.state == "failed"
     assert "archive unavailable" in result.detail
     assert not (tmp_path / "upgrade-started").exists()
+
+
+def test_package_failure_keeps_dpkg_error_ahead_of_later_output(tmp_path):
+    stub_command(tmp_path, "apt-get", "exit 0")
+    stub_command(tmp_path, "cloud-init", """echo '{"status":"done"}'""")
+    stub_command(
+        tmp_path,
+        "unattended-upgrade",
+        'printf "dpkg: error: No space left on device\\n" >&2\n'
+        'printf "Follow-up logging\\n%.0s" 1 2 3 4 5 >&2\n'
+        "exit 1",
+    )
+
+    boot = subprocess.run(
+        cloud_init_worker(tmp_path),
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        check=False,
+    )
+    result = observe_first_boot(guest_ssh(tmp_path))
+
+    assert boot.returncode == 1
+    assert result.state == "failed"
+    assert "No space left on device" in result.detail

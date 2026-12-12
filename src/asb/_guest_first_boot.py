@@ -27,8 +27,14 @@ def run_command(*args, env=None):
 
 
 def command_error(command, result):
-    tail = (result.stderr.strip() or result.stdout.strip()).splitlines()[-4:]
-    detail = "\n".join(tail)
+    output = (result.stdout + "\n" + result.stderr).splitlines()
+    diagnostics = dict.fromkeys(
+        line.strip()
+        for line in output
+        if line.lstrip().startswith(("E:", "dpkg:", "OSError:"))
+    )
+    lines = list(diagnostics) or (result.stderr or result.stdout).strip().splitlines()
+    detail = "\n".join(lines[-4:])
     return f"{command} exited {result.returncode}" + (f": {detail}" if detail else "")
 
 
