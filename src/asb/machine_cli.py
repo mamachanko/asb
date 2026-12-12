@@ -140,7 +140,7 @@ def resume_command(
 def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
-    if allocation.setup_issue == "identity":
+    if record.hetzner_setup_issue == "identity":
         return SSH_IDENTITY_RECOVERY
     if allocation.deletion is not None:
         return "Review the recorded deletion with machine delete --plan."

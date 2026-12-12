@@ -806,7 +806,11 @@ def test_hetzner_creation_retries_transient_ssh_once_after_key_discovery(
         assert "Agent environment ready" in transcript
     else:
         assert "Last verified: SSH host key" in transcript
-        assert f"create --resume {record.stem}" in transcript
+        if "Permission denied" in connection_error:
+            assert "Check the selected SSH login key" in transcript
+            assert "Resume with:" not in transcript
+        else:
+            assert "create --resume sandbox" in transcript
         assert commands == ["keyscan"] + ["observe"] * attempts
 
 
@@ -1685,6 +1689,13 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     assert status["setup_detail"].startswith("SSH unreachable when last checked.")
     assert status["readiness"] == "unknown"
     assert status["checked_at"] is None
+
+    legacy = json.loads(record.read_text())
+    legacy["hetzner"].pop("setup_issue")
+    record.write_text(json.dumps(legacy))
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stdout + stderr
+    assert json.loads(stdout) == status
 
     guest_state = json.loads(guest.read_text())
     guest.write_text(
