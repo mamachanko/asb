@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Literal
 
 import typer
 from rich.console import Console, Group
@@ -13,8 +14,10 @@ from rich.live import Live
 from rich.spinner import Spinner
 from rich.text import Text
 
-from asb.machine import SetupProgress
+from asb.machine import ProvisionError, SetupProgress
 from asb.terminal_ui import clear_screen, current_screen_fd
+
+_Outcome = Literal["completed", "failed", "paused"]
 
 
 @dataclass
@@ -27,14 +30,18 @@ class _Operation:
     last_check: float | None = None
     observation: str | None = None
     ended: float | None = None
-    failed: bool = False
+    outcome: _Outcome = "completed"
 
     def render(self, now: float, spinner: Spinner) -> Group:
         elapsed = int((now if self.ended is None else self.ended) - self.started)
         if self.ended is None:
             marker = spinner.render(now)
+        elif self.outcome == "paused":
+            marker = Text("Ⅱ", "yellow")
+        elif self.outcome == "failed":
+            marker = Text("✗", "red")
         else:
-            marker = Text("✗", "red") if self.failed else Text("✓", "green")
+            marker = Text("✓", "green")
         header = Text.assemble(
             marker,
             (" " + self.label, "bold"),
@@ -42,7 +49,7 @@ class _Operation:
             no_wrap=True,
             overflow="ellipsis",
         )
-        if self.ended is not None and not self.failed:
+        if self.ended is not None and self.outcome == "completed":
             return Group(header)
         details = list(self.tail)
         if self.ended is None:
@@ -71,6 +78,7 @@ class _Display:
             console.is_interactive and sys.stdout.isatty() and not os.getenv("CI")
         )
         self.active: _Operation | None = None
+        self.confirmed: list[Text] = []
         self.live: Live | None = None
         self.spinner = Spinner("dots", style="cyan")
 
@@ -78,7 +86,13 @@ class _Display:
         assert self.active is not None
         operation = self.active.render(self.console.get_time(), self.spinner)
         if self.screen_title is not None:
-            return Group(Text(self.screen_title, "bold"), Text(), operation)
+            first = max(0, len(self.confirmed) - max(0, self.console.height - 8))
+            return Group(
+                Text(self.screen_title, "bold"),
+                Text(),
+                *self.confirmed[first:],
+                operation,
+            )
         return operation
 
     def step(self, label: str, *, polling: bool = False) -> None:
@@ -123,10 +137,18 @@ class _Display:
             operation.observation = result
             self.output(result)
 
-    def finish(self, *, failed: bool = False) -> None:
+    def verified(self, result: str) -> None:
+        if self.screen_title is not None:
+            self.confirmed.append(
+                Text.assemble(
+                    ("✓ ", "green"), result, no_wrap=True, overflow="ellipsis"
+                )
+            )
+
+    def finish(self, outcome: _Outcome = "completed") -> None:
         if self.active is None:
             return
-        self.active.failed = failed
+        self.active.outcome = outcome
         self.active.ended = self.console.get_time()
         if self.live is not None:
             self.live.stop()
@@ -146,8 +168,14 @@ def setup_display(
     )
     try:
         yield display
+    except ProvisionError as error:
+        display.finish("paused" if error.interrupted else "failed")
+        raise
+    except KeyboardInterrupt:
+        display.finish("paused")
+        raise
     except BaseException:
-        display.finish(failed=True)
+        display.finish("failed")
         raise
     else:
         display.finish()

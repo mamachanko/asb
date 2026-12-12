@@ -4,7 +4,7 @@ ASB furnishes the Ubuntu 24.04 guest after checking host identity, SSH access an
 
 The admin connection installs Ubuntu packages through APT. The agent connection installs release archives and applies the login configuration under `/home/agent`. ASB checks the SHA-256 of each release download before extracting it. It reuses completed releases and plugin checkouts on retry. If a custom file or plugin conflicts with the reviewed configuration, the error identifies the path or plugin. Save your changes before restoring the reviewed baseline.
 
-Open the agent shell with `asb machine shell <name-or-id>` and run `codex login` when you are ready to authenticate.
+Choose **Open agent shell** after successful interactive setup, or run `asb machine shell <name-or-id>` later. Run `codex login` when you are ready to authenticate.
 
 ## Configuration sources
 

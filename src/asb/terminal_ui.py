@@ -146,7 +146,7 @@ def interactive_screen() -> Iterator[int]:
         yield fd
     finally:
         _screen_fd.reset(token)
-        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
         sys.stdout.write(_CLOSE_SCREEN)
         sys.stdout.flush()
 
@@ -164,6 +164,12 @@ def bracketed_paste() -> Iterator[None]:
 
 def current_screen_fd() -> int | None:
     return _screen_fd.get()
+
+
+def clear_screen_input(fd: int) -> None:
+    import termios
+
+    termios.tcflush(fd, termios.TCIFLUSH)
 
 
 def clear_screen() -> None:

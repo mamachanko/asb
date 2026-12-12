@@ -45,14 +45,21 @@ class SetupProgress(Protocol):
     def step(self, label: str, *, polling: bool = False) -> None: ...
     def output(self, line: str) -> None: ...
     def checked(self, result: str) -> None: ...
+    def verified(self, result: str) -> None: ...
 
 
 class ProvisionError(MachineError):
     def __init__(
-        self, record: "MachineRecord", message: str, *, diagnostic: str | None = None
+        self,
+        record: "MachineRecord",
+        message: str,
+        *,
+        diagnostic: str | None = None,
+        interrupted: bool = False,
     ):
         self.record = record
         self.diagnostic = diagnostic
+        self.interrupted = interrupted
         super().__init__(message)
 
 
