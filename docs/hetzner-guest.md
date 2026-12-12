@@ -13,8 +13,13 @@ ASB checks that the Hetzner API reports the recorded server, ownership and SSH
 address and that the local OpenTofu state binds the expected resources. It waits
 up to one minute for an Ed25519 host key, then saves that key under the machine’s
 stable ASB ID before attempting any login. If discovery or setup is interrupted,
-run `asb machine create --resume NAME_OR_ID` from the project directory. SSH
-requires the saved key on every connection and stops if it changes.
+set `HCLOUD_TOKEN` to a token from the original Hetzner project and run
+`asb machine create --resume NAME_OR_ID` in a fresh terminal from the same
+inventory directory. This also resumes older unpinned records. ASB checks the
+original allocation before connecting and reads first-boot results from the
+guest. SSH requires the saved key on every connection after pinning and stops
+if it changes. When the agent environment is ready, run
+`asb machine shell NAME_OR_ID` to sign in as the unprivileged agent.
 
 The Hetzner API verifies the allocation. A party intercepting the initial SSH
 connection could present its own key and cause ASB to trust it. ASB accepts this

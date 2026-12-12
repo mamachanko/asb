@@ -597,6 +597,12 @@ def resume_hetzner(
             if progress:
                 progress.step("Checking the recorded Hetzner machine")
             _reconcile(record, token, _OpenTofu(record, token, progress), resuming=True)
+        except (KeyboardInterrupt, MachineError) as error:
+            # A failed reconciliation has no new guest setup result to record.
+            raise ProvisionError(
+                record, str(error) or "Setup monitoring interrupted."
+            ) from error
+        try:
             complete_hetzner_setup(record, progress, host_key_console)
         except (KeyboardInterrupt, MachineError) as error:
             raise _setup_failure(record, error) from error

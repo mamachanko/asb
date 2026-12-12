@@ -7,6 +7,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1144,6 +1145,13 @@ def test_legacy_pending_purchase_requires_its_original_token(
         json.dumps({**json.loads(record.read_text()), "context": legacy_label})
     )
 
+    before = record.read_bytes()
+    code, stdout, stderr = asb("create", "--resume", record.stem, input="y\n")
+    assert code == 1, stdout + stderr
+    assert "review and confirm a current offer" in stderr
+    assert record.read_bytes() == before
+    assert json.loads(cloud_file.read_text())["applies"] == 0
+
     code, transcript, _ = asb(
         *args, token="other-project-token", answers="\ny\n", project_label=legacy_label
     )
@@ -1193,6 +1201,137 @@ def test_legacy_pending_purchase_with_only_a_label_cannot_authorize_billing(
     assert "no recorded token binding" in transcript
     assert json.loads(record.read_text()) == legacy
     assert cloud_file.read_bytes() == before
+
+
+def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    guest = tmp_path / "guest.json"
+    key = tmp_path / ".ssh" / "selected.pub"
+    key.write_bytes((key.parent / "id_ed25519.pub").read_bytes())
+    guest_state = {
+        "mode": "completed",
+        "commands": [],
+        "address": "2001:db8:0:1::1",
+        "identity_path": str(key),
+        "unavailable_scans": 1000,
+    }
+    guest.write_text(json.dumps(guest_state))
+
+    with asb.dashboard(
+        "create",
+        "--backend",
+        "hetzner",
+        "--name",
+        "sandbox",
+        "--ssh-key",
+        str(key),
+        "--no-public-ipv4",
+    ) as terminal:
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+        terminal.click("Review")
+        terminal.wait_for("Review machine", "Enter or click select", frame=True)
+        terminal.click("> Create machine")
+        terminal.wait_for("Waiting for the first SSH host key")
+        terminal.process.send_signal(signal.SIGINT)
+        terminal.wait_for("Resume with:")
+        assert terminal.process.wait(timeout=5) == 1
+
+    allocated = cloud_file.read_bytes()
+    cloud = json.loads(allocated)
+    [server] = cloud["servers"]
+    [firewall] = cloud["firewalls"]
+    assert cloud["applies"] == 1
+    machine_id = server["labels"]["dev.asb.machine"]
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    binding = (tofu / "terraform.tfstate").read_bytes()
+    paused = json.loads(record.read_text())
+    assert paused["step"] == "allocated"
+    assert paused["provider_id"] == str(server["id"])
+    assert paused["hetzner"]["firewall_id"] == str(firewall["id"])
+    assert paused["hetzner"]["host_public_key"] is None
+    assert paused["hetzner"]["ssh_public_key_path"] == str(key)
+    assert paused["hetzner"]["address"] == guest_state["address"]
+
+    # Older paused inventories may lack the verified project digest.
+    paused["context"] = "old-local-project-label"
+    paused["hetzner"].pop("project_token_digest")
+    record.write_text(json.dumps(paused))
+    guest_state = {**guest_state, "mode": "boot-active", "unavailable_scans": 0}
+    guest.write_text(json.dumps(guest_state))
+    with asb.dashboard("create", "--resume", "sandbox", "--verbose") as terminal:
+        terminal.wait_for("Applying Ubuntu security updates")
+        terminal.process.send_signal(signal.SIGINT)
+        terminal.wait_for("Last verified: SSH host key", "Resume with:")
+        assert terminal.process.wait(timeout=5) == 1
+
+    pinned = json.loads(record.read_text())
+    pin = pinned["hetzner"]["host_public_key"]
+    assert pin.startswith("ssh-ed25519 ")
+    assert pinned["hetzner"]["host_verified_at"] is None
+    guest_state = json.loads(guest.read_text())
+    assert guest_state["commands"][:2] == ["keyscan", "observe"]
+
+    guest.write_text(json.dumps({**guest_state, "mode": "timeout"}))
+    code, stdout, stderr = asb("create", "--resume", machine_id, input="")
+    assert code == 1, stdout + stderr
+    assert "Operation timed out" in stderr
+    assert "Last verified: SSH host key" in stderr
+    assert "Resume with:" in stderr
+    assert "Create machine?" not in stdout + stderr
+    assert json.loads(guest.read_text())["commands"] == [
+        *guest_state["commands"],
+        "ssh-timeout",
+    ]
+
+    guest_state = json.loads(guest.read_text())
+    guest.write_text(
+        json.dumps(
+            {**guest_state, "mode": "completed", "agent_ready": False, "progress": True}
+        )
+    )
+    with asb.dashboard("create", "--resume", machine_id, "--verbose") as terminal:
+        terminal.wait_for("Updates verified", "Installing yq 4.52.2.")
+        terminal.process.send_signal(signal.SIGINT)
+        terminal.wait_for("furnishing was interrupted", "Last verified: Host ready")
+        assert terminal.process.wait(timeout=5) == 1
+
+    furnished = json.loads(record.read_text())
+    assert furnished["step"] == "baseline"
+    assert furnished["hetzner"]["host_verified_at"] is not None
+    assert furnished["hetzner"]["agent_verified_at"] is None
+    assert furnished["hetzner"]["host_public_key"] == pin
+    guest_state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**guest_state, "progress": False}))
+    with asb.dashboard("create", "--resume", machine_id) as terminal:
+        terminal.wait_for("Host ready", "Agent environment ready")
+        assert terminal.process.wait(timeout=5) == 0
+
+    with asb.dashboard("shell", "sandbox") as terminal:
+        terminal.wait_for("agent /home/agent sandbox")
+        terminal.send(b"exit\n")
+        assert terminal.process.wait(timeout=5) == 0
+
+    # A subsequent resume observes the ready guest without reinstalling.
+    before = json.loads(guest.read_text())["commands"]
+    code, stdout, stderr = asb("create", "--resume", machine_id, input="")
+    assert code == 0, stdout + stderr
+    assert "Agent environment ready" in stdout
+    assert json.loads(guest.read_text())["commands"] == [
+        *before,
+        "observe",
+        "admin-policy",
+        "agent-policy",
+        "agent-readiness",
+    ]
+    ready = json.loads(record.read_text())
+    assert ready["hetzner"]["host_public_key"] == pin
+    assert ready["hetzner"]["agent_verified_at"] is not None
+    assert (tofu / "terraform.tfstate").read_bytes() == binding
+    assert cloud_file.read_bytes() == allocated
 
 
 def test_purchase_resume_recovers_host_and_agent_across_processes(
@@ -1314,6 +1453,39 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     for path in (tmp_path / ".asb").rglob("*"):
         if path.is_file():
             assert b"fixture-token" not in path.read_bytes()
+
+
+def test_resume_with_wrong_project_preserves_the_previous_setup_result(
+    unpinned_hetzner,
+):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    failure = "yq release checksum mismatch."
+    guest.write_text(
+        json.dumps(
+            {
+                "mode": "completed",
+                "commands": [],
+                "agent_ready": False,
+                "furnish_error": failure,
+            }
+        )
+    )
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert failure in stderr
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    evidence = record.read_bytes()
+    guest_before = guest.read_bytes()
+    cloud_before = cloud_file.read_bytes()
+
+    code, stdout, stderr = asb(
+        "create", "--resume", machine_id, token="other-project-token"
+    )
+    assert code == 1, stdout + stderr
+    assert "original Hetzner project" in stderr
+    assert record.read_bytes() == evidence
+    assert guest.read_bytes() == guest_before
+    assert cloud_file.read_bytes() == cloud_before
 
 
 def test_provider_sellout_requires_another_purchase_confirmation(subprocess_cloud):
@@ -1438,6 +1610,18 @@ def test_first_boot_failure_preserves_the_console_verified_pin(unpinned_hetzner)
         "observe",
         "observe",
     ]
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    pin = json.loads(record.read_text())["hetzner"]["host_public_key"]
+    before = guest.read_bytes()
+    console.write_text(console.read_text().replace("SHA256:y", "SHA256:Z"))
+    code, stdout, stderr = asb(
+        "create", "--resume", machine_id, "--host-key-console", str(console)
+    )
+    assert code == 1, stdout + stderr
+    assert "host key fingerprint mismatch" in stderr
+    assert f"--host-key-console {console}" in stderr
+    assert guest.read_bytes() == before
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"] == pin
     assert json.loads(cloud_file.read_text()) == cloud
 
 
