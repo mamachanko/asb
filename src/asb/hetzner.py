@@ -239,7 +239,7 @@ def _owned_resource(
         ) from error
     raise MachineError(
         f"Hetzner ownership is ambiguous for {name!r}. Check the {resource} in "
-        f"the {record.context!r} project for ASB labels matching {record.id}."
+        f"Hetzner Console for ASB labels matching {record.id}."
     )
 
 

@@ -79,7 +79,7 @@ def machines(
     project: Annotated[
         Path | None,
         typer.Option(
-            "--project", help="Use the ASB inventory at this project directory."
+            "--project", help="Use the local ASB inventory at this project directory."
         ),
     ] = None,
 ) -> None:
@@ -452,10 +452,8 @@ def _choose_machine(
         raise typer.Exit(2)
 
     for index, record in enumerate(candidates, 1):
-        typer.echo(
-            f"  {index}. {record.name} · {record.backend.capitalize()}"
-            f" · {record.context}"
-        )
+        context = f" · {record.context}" if record.backend == "docker" else ""
+        typer.echo(f"  {index}. {record.name} · {record.backend.capitalize()}{context}")
     while True:
         choice = typer.prompt("Sandbox", type=int)
         if 1 <= choice <= len(candidates):
@@ -500,7 +498,6 @@ def _delete_hetzner(
     typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
     typer.echo(f"  Project     {deletion.root}")
     typer.echo(f"  Inventory   {deletion.root / '.asb'} · {deletion.inventory_id}")
-    typer.echo(f"  Hetzner     {deletion.project}")
     typer.echo(f"  OpenTofu    {deletion.directory}")
     typer.echo(
         f"  Server      {deletion.server_id or 'none'} · {deletion.server_state}"
@@ -526,8 +523,7 @@ def _delete_hetzner(
         return
     action = "Permanently delete" if deletion.requires_destroy else "Finish cleanup for"
     if not yes and not typer.confirm(
-        f"{action} {deletion.name} ({deletion.machine_id}) in Hetzner "
-        f"project {deletion.project}?",
+        f"{action} {deletion.name} ({deletion.machine_id}) on Hetzner Cloud?",
         default=False,
     ):
         typer.echo("Cancelled.")
@@ -698,7 +694,7 @@ def status(
         ("Machine", result.name),
         ("Machine ID", result.id),
         ("Backend", result.backend.capitalize()),
-        ("Context", result.context),
+        *([("Context", result.context)] if result.backend == "docker" else []),
         (
             "Hetzner server ID"
             if result.backend == "hetzner"

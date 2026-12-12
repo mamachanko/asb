@@ -41,7 +41,6 @@ class HetznerDeletionPlan:
     machine_id: str
     name: str
     inventory_id: str
-    project: str
     directory: Path
     server_id: str | None
     firewall_id: str | None
@@ -304,7 +303,7 @@ def _inspect_deletion(record: MachineRecord, token: str) -> HetznerDeletionPlan:
             digest, _token_digest(record.id, token)
         ):
             raise MachineError(
-                f"Cannot verify absence in Hetzner project {record.context!r}. "
+                "Cannot verify absence in the original Hetzner project. "
                 "Use the HCLOUD_TOKEN previously verified for this allocation and "
                 "check the server, firewall, and Primary IPs in the Hetzner Console."
             )
@@ -320,7 +319,6 @@ def _inspect_deletion(record: MachineRecord, token: str) -> HetznerDeletionPlan:
         machine_id=record.id,
         name=record.name,
         inventory_id=record.inventory_id,
-        project=record.context,
         directory=tofu.directory,
         server_id=server_id,
         firewall_id=firewall_id,

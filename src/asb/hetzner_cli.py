@@ -1,4 +1,3 @@
-import os
 import re
 import select
 from collections.abc import Callable
@@ -23,7 +22,6 @@ from asb.hetzner import (
 )
 from asb.hetzner_map import location_name
 from asb.hetzner_picker import select_offer as select_visual_offer
-from asb.hetzner_projects import select_project
 from asb.hetzner_provision import (
     OfferChanged,
     OfferSoldOut,
@@ -58,6 +56,7 @@ from asb.terminal_ui import (
 _CONSOLE_HOST = "console.hetzner.com"
 _CONSOLE_PROJECTS = f"https://{_CONSOLE_HOST}/projects"
 _REVIEW_QUIET_SECONDS = 1.0
+_BILLING_NOTICE = "Hetzner bills the project that issued HCLOUD_TOKEN."
 
 
 def _location(offer: Offer) -> str:
@@ -159,21 +158,12 @@ def _select_operator_key(name: str, path: Path | None) -> OperatorKey | None:
     return keys[0] if len(keys) == 1 else _pick_agent_key(keys)
 
 
-def _token_prefix(token: str) -> str | None:
-    # Hetzner documents the first 32 characters as a public identifier.
-    if len(token) == 64 and token.isascii() and token.isalnum():
-        return token[:32]
-    return None
-
-
 def _review(
     inventory: Inventory,
     name: str,
-    project: str,
     offer: Offer,
     network: PublicNetwork,
     key: OperatorKey | None,
-    token: str,
 ) -> None:
     def money(amount: Decimal) -> str:
         return f"{amount:.2f} {offer.currency}"
@@ -188,14 +178,6 @@ def _review(
     table.add_column(style="bold")
     table.add_column()
     table.add_row("Machine", name)
-    project_label = (
-        f"{project} (HCLOUD_PROJECT)"
-        if project == os.environ.get("HCLOUD_PROJECT", "").strip()
-        else project
-    )
-    table.add_row("Hetzner project (operator-attested)", project_label)
-    if key is not None and (prefix := _token_prefix(token)):
-        table.add_row("Public API token prefix", prefix)
     table.add_row("Available offer", f"{_location(offer)} · {offer.server_type}")
     table.add_row(
         "Capacity",
@@ -216,11 +198,7 @@ def _review(
     typer.echo(f"ASB inventory  {inventory.root / '.asb'}")
     console.print("Prices include applicable VAT.")
     if key is not None:
-        console.print(
-            "Confirm in Hetzner Console that the HCLOUD_TOKEN used for this review "
-            "was issued by the displayed project. Create machine starts billing "
-            "that project."
-        )
+        console.print(_BILLING_NOTICE)
 
 
 class _ReviewAction(StrEnum):
@@ -285,11 +263,9 @@ def _review_buttons(
 def _screen_review(
     fd: int,
     name: str,
-    project: str,
     offer: Offer,
     network: PublicNetwork,
     key: OperatorKey,
-    token: str,
 ) -> _ReviewAction:
     import termios
 
@@ -326,17 +302,11 @@ def _screen_review(
             "/month incl. VAT",
         ),
         Text(f"Server {price(offer.server_monthly)} · IPv4 {ipv4} · IPv6 {ipv6}"),
-        Text(f"Project (operator-attested) · {project}"),
         Text(f"SSH key · {key_source}"),
         Text(key.fingerprint, "#9bb6bd"),
         Text(f"Ingress · SSH (TCP 22) over {protocols}", "#9bb6bd"),
     ]
-    if prefix := _token_prefix(token):
-        details.insert(5, Text(f"Public API token prefix · {prefix}", "#9bb6bd"))
-    attestation = [
-        Text(f"Confirm at {_CONSOLE_HOST} that HCLOUD_TOKEN belongs to this project."),
-        Text("Create machine starts billing the token's project.", "bold yellow"),
-    ]
+    billing = Text(_BILLING_NOTICE, "bold yellow")
     actions = list(_ReviewAction)
     focused = 0
     rendered = None
@@ -355,11 +325,7 @@ def _screen_review(
                 for detail in details
                 for line in detail.wrap(console, size.columns, overflow="fold")
             ]
-            warnings = [
-                line
-                for detail in attestation
-                for line in detail.wrap(console, size.columns, overflow="fold")
-            ]
+            warnings = billing.wrap(console, size.columns, overflow="fold")
             buttons, hits = _review_buttons(size.columns, focused, quiet)
             available = max(0, size.lines - len(buttons) - 3)
             spare = available - len(body) - len(warnings)
@@ -422,7 +388,6 @@ def create_hetzner(
     ssh_key: Path | None,
     network: PublicNetwork,
     verbose: bool,
-    project: str | None = None,
     token: str | None = None,
     initial_catalog: list[Offer] | None = None,
 ) -> MachineRecord | None:
@@ -432,12 +397,6 @@ def create_hetzner(
         raise MachineError("Choose at least one public IP family for SSH.")
     token = cloud_token() if token is None else token
     screen_fd = current_screen_fd()
-    if project is None:
-        project = select_project(inventory, terminal=terminal)
-        if project is None:
-            if screen_fd is None:
-                typer.echo("Cancelled.")
-            return
 
     sold_out: set[tuple[str, str]] = set()
 
@@ -460,7 +419,7 @@ def create_hetzner(
     else:
         offers = [network.price(offer) for offer in initial_catalog]
     if not terminal:
-        _review(inventory, name, project, recommend_offer(offers), network, None, token)
+        _review(inventory, name, recommend_offer(offers), network, None)
         typer.echo("Preview only. Open a terminal to confirm a purchase.")
         return
     selected = None
@@ -481,12 +440,10 @@ def create_hetzner(
             if key is None:
                 break
         if screen_fd is None:
-            _review(inventory, name, project, offer, network, key, token)
+            _review(inventory, name, offer, network, key)
             decision = _decision()
         else:
-            decision = _screen_review(
-                screen_fd, name, project, offer, network, key, token
-            )
+            decision = _screen_review(screen_fd, name, offer, network, key)
         if decision == _ReviewAction.cancel:
             break
         if decision == _ReviewAction.change:
@@ -504,7 +461,7 @@ def create_hetzner(
         try:
             with setup_display(verbose) as progress:
                 return purchase_hetzner(
-                    inventory, name, project, token, offer, key, network, progress
+                    inventory, name, token, offer, key, network, progress
                 )
         except (OfferSoldOut, OfferChanged) as error:
             notice = f"{error} Select and review a current offer to continue."
@@ -572,10 +529,9 @@ def verify_allocation(
             ("Enter console banner", "Set Console project link", "Finish later"),
             detail=(
                 f"{record.name} allocated on Hetzner Cloud.",
-                f"Project {record.context} · Server {record.provider_id}"
-                f" · {allocation.address}",
+                f"Server {record.provider_id} · {allocation.address}",
                 Text(console_url, f"link {console_url}"),
-                "Match the project and server, then open its Console icon.",
+                "Find the server in the project that issued your token.",
                 "Cloud-init runs on the server. ASB verification is pending.",
                 notice or "Wait for the login banner to show both ASB lines.",
                 "To resume from a file, save both lines as host-key.txt.",
@@ -589,7 +545,7 @@ def verify_allocation(
             project_id = prompt_value(
                 "Hetzner Console project URL or ID",
                 detail=(
-                    "Copy the URL of the project you confirmed in Hetzner Console.",
+                    "Use the project that issued your token.",
                     f"{_CONSOLE_PROJECTS}/<project-id>/servers",
                 ),
                 validate=_console_project_id,
@@ -621,7 +577,6 @@ def show_allocation(record: MachineRecord) -> None:
     allocation = record.hetzner
     assert allocation is not None
     typer.echo(f"{record.name} allocated on Hetzner Cloud.")
-    typer.echo(f"  Project     {record.context}")
     typer.echo(f"  Server ID   {record.provider_id}")
     typer.echo(f"  Firewall ID {allocation.firewall_id}")
     typer.echo(f"  Address     {allocation.address}")
@@ -638,8 +593,9 @@ def show_allocation(record: MachineRecord) -> None:
     else:
         typer.echo("Waiting for host identity.")
         typer.echo(
-            f"Go to {_CONSOLE_PROJECTS}, choose the project, and select server "
-            f"{record.provider_id}. Open its Console icon and wait for the banner."
+            f"Go to {_CONSOLE_PROJECTS}, open the project that issued your token, "
+            f"and select server {record.provider_id}. Open its Console icon "
+            "and wait for the banner."
         )
         typer.echo("Save the 'ASB machine' and 'ASB host key' lines in host-key.txt.")
         typer.echo("Cloud-init runs on the server. ASB verification is pending.")
