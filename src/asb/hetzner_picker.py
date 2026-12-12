@@ -70,29 +70,31 @@ class _LocationOverlay:
     def __init__(self) -> None:
         self.origin: IpLocation | None = None
         self.status = "Your location is off"
-        self.pending = False
-        self.results: Queue[IpLocation | None] = Queue()
+        self._results: Queue[IpLocation | None] | None = None
+
+    @property
+    def pending(self) -> bool:
+        return self._results is not None
 
     def toggle(self) -> None:
-        if self.pending:
-            return
-        if self.origin:
+        if self.pending or self.origin is not None:
+            self._results = None
             self.origin = None
             self.status = "Your location is off"
             return
-        self.pending = True
+        results: Queue[IpLocation | None] = Queue()
+        self._results = results
         self.status = "Looking up IP via ipwho.is…"
-        Thread(target=self._lookup, daemon=True).start()
-
-    def _lookup(self) -> None:
-        self.results.put(lookup_ip_location())
+        Thread(target=lambda: results.put(lookup_ip_location()), daemon=True).start()
 
     def update(self) -> bool:
+        if self._results is None:
+            return False
         try:
-            self.origin = self.results.get_nowait()
+            self.origin = self._results.get_nowait()
         except Empty:
             return False
-        self.pending = False
+        self._results = None
         self.status = (
             "Approximate IP location"
             if self.origin
@@ -110,23 +112,24 @@ class _LocationOverlay:
         return labels
 
 
-class _Picker:
+class OfferPicker:
+    """Keep terminal browsing state for one guided create invocation."""
+
     def __init__(
         self,
         offers: list[Offer],
-        selected: Offer | None,
         *,
-        reloadable: bool,
-        notice: str,
+        reload_catalog: Callable[[], list[Offer]],
     ) -> None:
         self.expanded = False
         self.sort = 0
         self.focus = "rows"
         self.hits: list[_Hit] = []
         self.overlay = _LocationOverlay()
-        self.reloadable = reloadable
-        self.notice = notice
-        self._set_offers(offers, selected)
+        self.reload_catalog = reload_catalog
+        self.notice = ""
+        self.selected_row: int | None = None
+        self._set_offers(offers, None)
 
     def _set_offers(self, offers: list[Offer], anchor: Offer | None) -> None:
         self.offers = sorted(offers, key=_price_order)
@@ -162,12 +165,21 @@ class _Picker:
                 (len(f"{value:g}") for value in values), default=0
             )
 
-    def refresh(self, offers: list[Offer]) -> None:
+    def refresh(self, offers: list[Offer], *, notice: str = "") -> None:
         previous = self.selected
         self._set_offers(offers, previous)
+        unavailable = previous is not None and (
+            self.selected is None or previous.identity != self.selected.identity
+        )
+        if unavailable:
+            self.selected_row = None
         if self.selected is None:
             self.notice = "No available offers. Press R to refresh."
-        elif previous and previous.identity != self.selected.identity:
+            if unavailable:
+                self.notice = f"Previous offer unavailable. {self.notice}"
+        elif notice:
+            self.notice = notice
+        elif unavailable:
             self.notice = "Previous offer unavailable. Selected the recommendation."
         else:
             self.notice = "Prices and availability refreshed."
@@ -184,8 +196,7 @@ class _Picker:
         actions = [("toggle", expansion), ("sort", f"Sort: {sort}")]
         if self.selected is not None:
             actions.insert(0, ("review", "Review"))
-        if self.reloadable:
-            actions.append(("refresh", "Refresh"))
+        actions.append(("refresh", "Refresh"))
         actions.append(("cancel", "Cancel"))
         return actions
 
@@ -201,6 +212,7 @@ class _Picker:
             )
             if isinstance(target, Offer):
                 self.selected, self.focus = target, "rows"
+                self.selected_row = None
                 return None
             event = target
         if event == "activate":
@@ -213,11 +225,13 @@ class _Picker:
             self.overlay.toggle()
         if event == "sort":
             self.sort = (self.sort + 1) % len(_SORTS)
+            self.selected_row = None
         if event == "toggle":
             self.expanded = not self.expanded
             if self.selected not in self.choices:
                 self.selected = self.recommended
             self.focus = "rows"
+            self.selected_row = None
         if event in {"next", "previous"}:
             step = 1 if event == "next" else -1
             actions = [
@@ -232,6 +246,7 @@ class _Picker:
                 (available.index(self.selected) + step) % len(available)
             ]
             self.focus = "rows"
+            self.selected_row = None
         return None
 
     def _location_label(self, code: str) -> Text:
@@ -353,16 +368,14 @@ class _Picker:
         return rows
 
     def _help(self, width: int) -> Text:
-        reload = " · R refresh" if self.reloadable else ""
-        short_reload = " R" if self.reloadable else ""
         for label in (
-            f"↑ ↓ browse · Enter · Tab focus · A offers · S sort{reload}"
+            "↑ ↓ browse · Enter · Tab focus · A offers · S sort · R refresh"
             " · L locate · Esc cancel",
-            f"↑ ↓ · Enter · A offers · S sort{reload} · L locate · Esc cancel",
-            f"↑ ↓ · Enter · Tab · A S{short_reload} · L locate · Esc",
-            f"↑↓ · Enter · A S{short_reload} · L locate · Esc",
-            f"↑↓ · Enter · A S{short_reload} L · Esc",
-            f"↑↓ · A S{short_reload} L · Esc",
+            "↑ ↓ · Enter · A offers · S sort · R refresh · L locate · Esc cancel",
+            "↑ ↓ · Enter · Tab · A S R · L locate · Esc",
+            "↑↓ · Enter · A S R · L locate · Esc",
+            "↑↓ · Enter · A S R L · Esc",
+            "↑↓ · A S R L · Esc",
         ):
             if len(label) + 2 <= width:
                 break
@@ -406,7 +419,13 @@ class _Picker:
         row_height = 2 if detail else 1
         limit = max(1, available_rows // row_height)
         selected_index = choices.index(self.selected) if self.selected in choices else 0
-        offset = min(max(0, selected_index - limit // 2), max(0, len(choices) - limit))
+        target_row = limit // 2 if self.selected_row is None else self.selected_row
+        offset = min(
+            max(0, selected_index - min(target_row, limit - 1)),
+            max(0, len(choices) - limit),
+        )
+        if self.selected is not None and self.selected_row is None:
+            self.selected_row = selected_index - offset
         for offer in choices[offset : offset + limit]:
             for line in self._offer_rows(offer, left, detail):
                 if offer.available:
@@ -437,42 +456,34 @@ class _Picker:
             self.focus = "rows"
         return lines[: max(1, height - 1)]
 
-
-def select_offer(
-    offers: list[Offer],
-    selected: Offer | None = None,
-    *,
-    reload_catalog: Callable[[], list[Offer]] | None = None,
-    notice: str = "",
-) -> Offer | None:
-    """Choose one available offer or cancel in a mouse-enabled POSIX terminal."""
-    picker = _Picker(
-        offers, selected, reloadable=reload_catalog is not None, notice=notice
-    )
-    console = Console(highlight=False, force_terminal=True)
-    try:
-        with interactive_screen() as fd:
-            while True:
-                size = output_size()
-                draw_frame(console, picker.frame(size.columns, size.lines), size)
-                while size == output_size() and not picker.overlay.update():
-                    timeout = 0.1 if picker.overlay.pending else 0.25
-                    if not select.select([fd], [], [], timeout)[0]:
-                        continue
-                    result = picker.handle(read_event(fd))
-                    if result == "cancel":
-                        return None
-                    if isinstance(result, Offer):
-                        return result
-                    if result == "refresh" and reload_catalog:
-                        picker.notice = "Refreshing prices and availability…"
-                        draw_frame(
-                            console, picker.frame(size.columns, size.lines), size
-                        )
-                        try:
-                            picker.refresh(reload_catalog())
-                        except MachineError as error:
-                            picker.notice = str(error)
-                    break
-    except KeyboardInterrupt:
-        return None
+    def pick(self) -> Offer | None:
+        """Choose one available offer or cancel in a mouse-enabled POSIX terminal."""
+        console = Console(highlight=False, force_terminal=True)
+        try:
+            with interactive_screen() as fd:
+                while True:
+                    self.overlay.update()
+                    size = output_size()
+                    draw_frame(console, self.frame(size.columns, size.lines), size)
+                    while size == output_size() and not self.overlay.update():
+                        timeout = 0.1 if self.overlay.pending else 0.25
+                        if not select.select([fd], [], [], timeout)[0]:
+                            continue
+                        result = self.handle(read_event(fd))
+                        if result == "cancel":
+                            return None
+                        if isinstance(result, Offer):
+                            self.notice = ""
+                            return result
+                        if result == "refresh":
+                            self.notice = "Refreshing prices and availability…"
+                            draw_frame(
+                                console, self.frame(size.columns, size.lines), size
+                            )
+                            try:
+                                self.refresh(self.reload_catalog())
+                            except MachineError as error:
+                                self.notice = str(error)
+                        break
+        except KeyboardInterrupt:
+            return None

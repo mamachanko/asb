@@ -1,6 +1,5 @@
 import re
 import select
-from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 from enum import StrEnum
@@ -21,7 +20,7 @@ from asb.hetzner import (
     recommend_offer,
 )
 from asb.hetzner_map import location_name
-from asb.hetzner_picker import select_offer as select_visual_offer
+from asb.hetzner_picker import OfferPicker
 from asb.hetzner_provision import (
     OfferChanged,
     OfferSoldOut,
@@ -64,17 +63,12 @@ def _location(offer: Offer) -> str:
     return f"{city} ({offer.location})" if city != offer.location else city
 
 
-def select_offer(
+def _select_text_offer(
     offers: list[Offer],
     selected: Offer | None,
     *,
-    reload_catalog: Callable[[], list[Offer]],
     notice: str,
 ) -> Offer | None:
-    if supports_interactive_screen():
-        return select_visual_offer(
-            offers, selected, reload_catalog=reload_catalog, notice=notice
-        )
     offer = (
         selected
         if selected is not None and selected.available
@@ -425,14 +419,22 @@ def create_hetzner(
     selected = None
     key = None
     notice = ""
-    while (
-        offer := select_offer(
+    picker = (
+        OfferPicker(
             offers,
-            selected,
             reload_catalog=lambda: refresh_catalog(explicit=True),
-            notice=notice,
         )
-    ) is not None:
+        if supports_interactive_screen()
+        else None
+    )
+    while True:
+        offer = (
+            picker.pick()
+            if picker is not None
+            else _select_text_offer(offers, selected, notice=notice)
+        )
+        if offer is None:
+            break
         notice = ""
         if key is None:
             _screen_status("Finding local SSH keys")
@@ -452,11 +454,20 @@ def create_hetzner(
         _screen_status("Checking the reviewed quote")
         refresh_catalog()
         selected = next(
-            (refreshed for refreshed in offers if refreshed.identity == offer.identity),
+            (
+                refreshed
+                for refreshed in offers
+                if refreshed.available and refreshed.identity == offer.identity
+            ),
             None,
         )
         if selected != offer:
-            notice = "Offer changed. Select and review a current offer to continue."
+            reason = (
+                "Previous offer unavailable." if selected is None else "Offer changed."
+            )
+            notice = f"{reason} Select and review a current offer to continue."
+            if picker is not None:
+                picker.refresh(offers, notice=notice)
             continue
         try:
             with setup_display(verbose) as progress:
@@ -476,6 +487,8 @@ def create_hetzner(
                 ),
                 None,
             )
+            if picker is not None:
+                picker.refresh(offers, notice=notice)
     if screen_fd is None:
         typer.echo("Cancelled.")
 

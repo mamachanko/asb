@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+from time import monotonic, sleep
 from urllib import request
 
 from asb.cli import app
@@ -41,8 +42,17 @@ def server(name, cores, memory, disk, prices, *, architecture="x86"):
 def simulated_urlopen(req, *, timeout):
     url = req.full_url if isinstance(req, request.Request) else req
     if url.startswith("https://ipwho.is/"):
-        Path("ip-lookup").touch()
-        if os.environ["ASB_TEST_IP_OVERLAY"] == "success":
+        with Path("ip-lookup").open("a") as reads:
+            reads.write("lookup\n")
+        mode = os.environ["ASB_TEST_IP_OVERLAY"]
+        if mode == "pending":
+            deadline = monotonic() + 8
+            while not Path("ip-release").exists():
+                if monotonic() >= deadline:
+                    raise OSError("Simulated IP service timeout")
+                sleep(0.01)
+            Path("ip-finished").touch()
+        if mode in {"pending", "success"}:
             return io.BytesIO(
                 b'{"success": true, "city": "Berlin", "latitude": 52.52, '
                 b'"longitude": 13.405}'
@@ -58,7 +68,7 @@ def simulated_urlopen(req, *, timeout):
     if mode == "unreachable":
         raise OSError("Simulated temporary cloud failure")
     if "/pricing" in url:
-        ipv4 = "0.60" if mode == "initial" else "0.90"
+        ipv4 = {"initial": "0.60", "repriced-again": "1.20"}.get(mode, "0.90")
         response = {
             "pricing": {
                 "currency": "EUR",
@@ -82,7 +92,9 @@ def simulated_urlopen(req, *, timeout):
                 server("cx33", 4, 8, 80, {
                     "fsn1": ("7.20", True), "hel1": ("8.20", True),
                 }),
-                server("ccx13", 2, 8, 80, {"fsn1": ("9.20", True)}),
+                server("ccx13", 2, 8, 80, {
+                    "fsn1": ("9.20", mode != "ccx13-sold-out"),
+                }),
                 server(
                     "cax21", 8, 16, 160, {"ash": ("9.95", mode != "sold-out")},
                     architecture="arm",
@@ -204,11 +216,18 @@ def test_lookup_failure_keeps_the_offer_selectable(terminal, tmp_path):
     start = len(terminal.output)
     terminal.send(b"\r")
     terminal.wait_for(
+        "Change offer",
         "Falkenstein (fsn1)",
         "Estimated total",
         "8.00 EUR",
         from_byte=start,
+        frame=True,
     )
+
+    start = len(terminal.output)
+    terminal.click("Change offer")
+    terminal.wait_for("IP lookup unavailable", from_byte=start, frame=True)
+    assert (tmp_path / "ip-lookup").read_text().splitlines() == ["lookup"]
 
 
 def test_arrow_keys_skip_an_unavailable_offer(terminal):
@@ -263,28 +282,130 @@ def test_mouse_browses_the_full_catalog_and_carries_offer_into_review(terminal):
     )
 
 
-def test_back_keeps_the_highlight_and_cancel_closes_the_picker(terminal):
-    terminal.wait_for("Esc cancel")
+@pytest.mark.parametrize(
+    "terminal", [{"ip_overlay": "success", "size": (118, 16)}], indirect=True
+)
+def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
+    terminal.wait_for("Your location is off", frame=True)
     start = len(terminal.output)
-    terminal.send(b"\t\t\r")
-    terminal.wait_for("cax21", "Show preferred offers", "Esc cancel", from_byte=start)
+    terminal.send(b"l")
+    terminal.wait_for("Berlin · IP estimate", from_byte=start, frame=True)
 
     start = len(terminal.output)
-    terminal.click("cax21")
-    terminal.wait_for("▸ cax21", "Esc cancel", from_byte=start)
+    terminal.send(b"\t\t\r")
+    terminal.wait_for("cax21", "Show preferred offers", from_byte=start, frame=True)
+
+    start = len(terminal.output)
+    terminal.click("Sort:")
+    terminal.wait_for("Sort: CPU ↓", from_byte=start, frame=True)
+
+    start = len(terminal.output)
+    terminal.click("ccx13")
+    before_review = terminal.wait_for("▸ ccx13", from_byte=start, frame=True)
+    selected_row = next(
+        row for row, line in enumerate(before_review.splitlines()) if "▸ ccx13" in line
+    )
 
     start = len(terminal.output)
     terminal.send(b"\r")
-    terminal.wait_for("Review machine", "Change offer", from_byte=start, frame=True)
+    terminal.wait_for(
+        "Review machine", "Change offer", "File · test.pub", from_byte=start, frame=True
+    )
 
     start = len(terminal.output)
     terminal.click("Change offer")
-    terminal.wait_for("▸ cax21", "◆ Ashburn · ash", "Esc cancel", from_byte=start)
+    returned = terminal.wait_for(
+        "▸ ccx13",
+        "◆ Falkenstein · fsn1",
+        "Berlin · IP estimate",
+        "Show preferred offers",
+        "Sort: CPU ↓",
+        from_byte=start,
+        frame=True,
+    )
+    assert "▸ ccx13" in returned.splitlines()[selected_row]
+
+    mode = tmp_path / "catalog-mode"
+    mode.write_text("repriced")
+    start = len(terminal.output)
+    terminal.click("Refresh")
+    refreshed = terminal.wait_for(
+        "▸ ccx13",
+        "10.30 EUR",
+        "Prices and availability refreshed",
+        "Berlin · IP estimate",
+        "Show preferred offers",
+        "Sort: CPU ↓",
+        from_byte=start,
+        frame=True,
+    )
+    assert "▸ ccx13" in refreshed.splitlines()[selected_row]
+
+    start = len(terminal.output)
+    terminal.send(b"\r")
+    terminal.wait_for(
+        "Review machine",
+        "ccx13 · Falkenstein (fsn1)",
+        "10.30 EUR",
+        "Enter or click select",
+        from_byte=start,
+        frame=True,
+    )
+    mode.write_text("repriced-again")
+    start = len(terminal.output)
+    terminal.click("> Create machine")
+    repriced = terminal.wait_for(
+        "▸ ccx13",
+        "10.60 EUR",
+        "Offer changed. Select and review a current offer",
+        "Berlin · IP estimate",
+        "Show preferred offers",
+        "Sort: CPU ↓",
+        from_byte=start,
+        frame=True,
+    )
+    assert "▸ ccx13" in repriced.splitlines()[selected_row]
+
+    start = len(terminal.output)
+    terminal.send(b"\r")
+    terminal.wait_for(
+        "Review machine",
+        "ccx13 · Falkenstein (fsn1)",
+        "10.60 EUR",
+        "Enter or click select",
+        from_byte=start,
+        frame=True,
+    )
+    mode.write_text("ccx13-sold-out")
+    start = len(terminal.output)
+    terminal.click("> Create machine")
+    terminal.wait_for(
+        "Previous offer unavailable",
+        "▸ cx33",
+        "Berlin · IP estimate",
+        "Show preferred offers",
+        "Sort: CPU ↓",
+        from_byte=start,
+        frame=True,
+    )
+
+    # A fresh review uses the same key even after its source file is removed.
+    (tmp_path / "test.pub").unlink()
+    start = len(terminal.output)
+    terminal.send(b"\r")
+    terminal.wait_for(
+        "Review machine",
+        "cx33 · Falkenstein (fsn1)",
+        "File · test.pub",
+        from_byte=start,
+        frame=True,
+    )
 
     start = len(terminal.output)
     terminal.click("Cancel")
     terminal.wait_for("Cancelled.", from_byte=start)
     assert terminal.process.wait(timeout=3) == 0
+    assert (tmp_path / "ip-lookup").read_text().splitlines() == ["lookup"]
 
 
 @pytest.mark.parametrize("terminal", [{"ip_overlay": "success"}], indirect=True)
@@ -304,6 +425,49 @@ def test_ip_overlay_can_be_hidden(terminal):
     terminal.send(b"\x1b")
     terminal.wait_for("Cancelled.", from_byte=start)
     assert terminal.process.wait(timeout=3) == 0
+
+
+@pytest.mark.parametrize("terminal", [{"ip_overlay": "pending"}], indirect=True)
+@pytest.mark.parametrize("opt_out", [False, True])
+def test_pending_location_lookup_can_finish_or_be_hidden_after_review(
+    terminal, tmp_path, opt_out
+):
+    terminal.wait_for("Your location is off", frame=True)
+    start = len(terminal.output)
+    terminal.send(b"l")
+    terminal.wait_for("Looking up IP", from_byte=start, frame=True)
+
+    start = len(terminal.output)
+    terminal.send(b"\r")
+    terminal.wait_for("Review machine", "Change offer", from_byte=start, frame=True)
+    start = len(terminal.output)
+    terminal.click("Change offer")
+    terminal.wait_for("Looking up IP", from_byte=start, frame=True)
+
+    if opt_out:
+        start = len(terminal.output)
+        terminal.send(b"l")
+        terminal.wait_for("Your location is off", from_byte=start, frame=True)
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        (tmp_path / "ip-release").touch()
+        terminal.wait_for(
+            "Review machine", "Enter or click select", from_byte=start, frame=True
+        )
+        assert (tmp_path / "ip-finished").exists()
+        start = len(terminal.output)
+        terminal.click("Change offer")
+        terminal.wait_for("Your location is off", from_byte=start, frame=True)
+    else:
+        start = len(terminal.output)
+        (tmp_path / "ip-release").touch()
+        terminal.wait_for("Berlin · IP estimate", from_byte=start, frame=True)
+
+    start = len(terminal.output)
+    terminal.send(b"\x1b")
+    terminal.wait_for("Cancelled.", from_byte=start)
+    assert terminal.process.wait(timeout=3) == 0
+    assert (tmp_path / "ip-lookup").read_text().splitlines() == ["lookup"]
 
 
 def _meters(picker, offer):
