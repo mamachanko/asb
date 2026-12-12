@@ -436,7 +436,6 @@ def _reconcile(
             "before taking further action."
         )
     firewall_id, address = verify_hetzner_network(record, server, token)
-    primary_ip_ids = assigned_primary_ips(server)
     if allocation.address is not None and address != allocation.address:
         raise MachineError("The SSH address differs from the recorded allocation.")
     if initialize:
@@ -446,11 +445,12 @@ def _reconcile(
     record.provider_id = server_id
     if record.step == "intent":
         record.step = "allocated"
+    # Legacy records rely on their original OpenTofu addresses during deletion.
+    if allocation.purchase_state == "applying" and not allocation.primary_ip_ids:
+        allocation.primary_ip_ids = assigned_primary_ips(server)
     allocation.purchase_state = "allocated"
     allocation.purchase_token_digest = None
     allocation.project_token_digest = _token_digest(record.id, token)
-    if not allocation.primary_ip_ids:
-        allocation.primary_ip_ids = primary_ip_ids
     allocation.firewall_id = firewall_id
     allocation.address = address
     _save(record)
