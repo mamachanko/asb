@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
@@ -287,9 +288,9 @@ class GuestSSH:
             )
         return result
 
-    def agent_shell(self, *, terminal: bool) -> int:
-        """Stream a shell on the pinned endpoint without forwarding credentials."""
-        command = "exec /bin/bash -l" if terminal else "exec /bin/bash"
+    def agent_command(self, argv: tuple[str, ...], *, terminal: bool) -> int:
+        """Stream a command as agent on the pinned endpoint."""
+        command = "exec " + shlex.join(argv)
         with self._command("agent", "-tt" if terminal else "-T", command) as (
             argv,
             env,

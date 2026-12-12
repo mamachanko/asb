@@ -945,3 +945,26 @@ def test_streamed_command_emits_output_before_completion(tmp_path):
     )
     assert stdout == "container-id"
     assert lines == ["downloading", "container-id"]
+
+
+def test_docker_codex_login_runs_in_recorded_guest_home(inventory, docker, monkeypatch):
+    from typer.testing import CliRunner
+
+    from asb.cli import app
+
+    record = machine.create_machine(inventory, "device-test", TARGET)
+    calls = []
+
+    def sign_in(args, **kwargs):
+        calls.append(args)
+        return 9
+
+    monkeypatch.setattr(subprocess, "call", sign_in)
+    result = CliRunner().invoke(
+        app, ["machine", "--project", str(inventory.root), "codex-login", record.name]
+    )
+    assert result.exit_code == 9
+    (args,) = calls
+    assert args[-4:] == [record.provider_id, "codex", "login", "--device-auth"]
+    assert args[args.index("--user") + 1] == record.shell_user
+    assert args[args.index("--workdir") + 1] == record.shell_home

@@ -1115,11 +1115,18 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
 
 
 def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
+    argv = ("/bin/bash", "-l") if terminal else ("/bin/bash",)
+    return run_machine_command(record, argv, start=start, terminal=terminal)
+
+
+def run_machine_command(
+    record: MachineRecord, argv: tuple[str, ...], *, start: bool, terminal: bool
+) -> int:
     if record.backend == "hetzner":
-        from asb.hetzner_visit import open_hetzner_shell
+        from asb.hetzner_visit import run_hetzner_command
 
         record = Inventory(record.root).resolve(record.id)
-        return open_hetzner_shell(record, terminal=terminal)
+        return run_hetzner_command(record, argv, terminal=terminal)
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id)
         info = _inspect(record)
@@ -1146,11 +1153,9 @@ def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
             "--workdir",
             record.shell_home,
             record.provider_id,
-            "/bin/bash",
+            *argv,
         ]
     )
-    if terminal:
-        args.append("-l")
     env = os.environ.copy()
     for name in (
         "DOCKER_HOST",

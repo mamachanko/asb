@@ -45,6 +45,10 @@ The allocation output shows the server ID, firewall ID, and OpenTofu directory. 
 
 For approved cleanup, use the original project token and the recorded OpenTofu directory. Run `tofu -chdir=PATH plan -destroy -out=cleanup.tfplan`. Inspect the plan and match its server and firewall IDs to the record. To perform the deletion, apply that plan with `tofu -chdir=PATH apply cleanup.tfplan`. In the Hetzner Console, verify that the server, firewall, and assigned Primary IPs are gone.
 
+## Sign in to Codex on a machine
+
+After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its sandbox account and stores the login there.
+
 ## Install the OpenClaw gateway
 
 After ASB verifies the Hetzner host, run the workload commands from the same project directory. Use the machine name or its ASB ID.

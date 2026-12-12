@@ -149,6 +149,10 @@ else:
                 }
             )
         )
+    elif command == "exec /home/agent/.local/bin/codex login --device-auth":
+        assert role == "agent"
+        print("Follow the device sign-in instructions")
+        sys.exit(state.get("login_exit", 0))
     elif command in {"exec /bin/bash", "exec /bin/bash -l"}:
         assert role == "agent"
         assert ("-tt" in sys.argv) == command.endswith("-l")

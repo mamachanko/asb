@@ -184,7 +184,9 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
     return MachineDiagnosis(checks, passed, tuple(recovery))
 
 
-def open_hetzner_shell(record: MachineRecord, *, terminal: bool) -> int:
+def run_hetzner_command(
+    record: MachineRecord, argv: tuple[str, ...], *, terminal: bool
+) -> int:
     ssh = running_guest_session(record)
     verify_agent_login(ssh, record.name)
-    return ssh.agent_shell(terminal=terminal)
+    return ssh.agent_command(argv, terminal=terminal)

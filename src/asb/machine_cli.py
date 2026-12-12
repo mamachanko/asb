@@ -44,6 +44,7 @@ from asb.machine import (
     observe_machine,
     plan_deletion,
     resume_machine,
+    run_machine_command,
     status_machine,
     validate_name,
 )
@@ -690,6 +691,32 @@ def shell(
                 return
         try:
             code = machine_shell(record, start=start, terminal=terminal)
+        except GuestSSHError as error:
+            raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
+    raise typer.Exit(code)
+
+
+@machine_app.command("codex-login")
+def codex_login(
+    ctx: typer.Context,
+    selector: Annotated[str, typer.Argument(help="Machine name or stable ASB ID.")],
+) -> None:
+    """Sign in to Codex on a furnished machine using the device flow."""
+    with _report_error():
+        record = Inventory.discover(ctx.obj).resolve(selector)
+        if not record.setup_complete:
+            command = _command(ctx, "create", "--resume", record.id)
+            raise MachineError(f"Finish furnishing {record.name} first. Run: {command}")
+        codex = (
+            "/home/agent/.local/bin/codex" if record.backend == "hetzner" else "codex"
+        )
+        try:
+            code = run_machine_command(
+                record,
+                (codex, "login", "--device-auth"),
+                start=False,
+                terminal=_terminal(),
+            )
         except GuestSSHError as error:
             raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
     raise typer.Exit(code)
