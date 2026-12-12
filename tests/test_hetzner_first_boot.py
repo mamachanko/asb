@@ -1,0 +1,159 @@
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+
+from asb.hetzner_first_boot import first_boot_cloud_config, observe_first_boot
+
+
+def test_observation_reports_completed_updates_with_pending_reboot():
+    def run(user, command, *, timeout):
+        assert user == "admin"
+        return CompletedProcess(
+            command,
+            0,
+            json.dumps(
+                {
+                    "state": "completed",
+                    "detail": "Initial security updates completed",
+                    "reboot_pending": True,
+                }
+            ),
+            "",
+        )
+
+    result = observe_first_boot(run)
+
+    assert result.state == "completed"
+    assert result.reboot_pending is True
+
+
+def stub_command(directory, name, body):
+    script = directory / name
+    script.write_text("#!/bin/sh\n" + body + "\n")
+    script.chmod(0o755)
+
+
+def guest_ssh(tmp_path):
+    """Run the actual guest probe with a disposable copy of the guest's state."""
+
+    def run(user, command, *, timeout):
+        assert user == "admin"
+        sudo, mode, python, *args, state_path = shlex.split(command)
+        assert [sudo, mode, python] == ["sudo", "-n", "/usr/bin/python3"]
+        return subprocess.run(
+            [sys.executable, *args, str(tmp_path / Path(state_path).name)],
+            env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    return run
+
+
+def test_observation_surfaces_cloud_init_failure_without_a_package_record(tmp_path):
+    stub_command(
+        tmp_path,
+        "cloud-init",
+        """echo '{"status":"error","errors":["network configuration failed"]}'"""
+        "\n"
+        "exit 1",
+    )
+
+    result = observe_first_boot(guest_ssh(tmp_path))
+
+    assert result.state == "failed"
+    assert "network configuration failed" in result.detail
+    assert result.reboot_pending is None
+
+
+def cloud_init_worker(tmp_path):
+    cloud_config = first_boot_cloud_config()
+    boot_file = cloud_config["write_files"][0]
+    *_, worker, mode, state_path = cloud_config["runcmd"][0]
+    assert worker == boot_file["path"]
+    script = tmp_path / Path(worker).name
+    script.write_text(boot_file["content"])
+    return [sys.executable, str(script), mode, str(tmp_path / Path(state_path).name)]
+
+
+def test_cloud_init_starts_one_transaction_and_ssh_only_observes_it(tmp_path):
+    stub_command(tmp_path, "apt-get", "exit 0")
+    stub_command(tmp_path, "dpkg", "exit 0")
+    stub_command(tmp_path, "cloud-init", """echo '{"status":"done"}'""")
+    transactions = tmp_path / "transactions"
+    stub_command(
+        tmp_path,
+        "unattended-upgrade",
+        f"echo started >> {shlex.quote(str(transactions))}",
+    )
+    command = cloud_init_worker(tmp_path)
+    for _ in range(2):
+        subprocess.run(
+            command,
+            env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+            check=True,
+        )
+        result = observe_first_boot(guest_ssh(tmp_path))
+        assert result.state == "completed"
+
+    assert transactions.read_text() == "started\n"
+
+
+def test_ssh_observes_cloud_init_running_before_package_updates_start(tmp_path):
+    stub_command(tmp_path, "cloud-init", """echo '{"status":"running"}'""")
+
+    result = observe_first_boot(guest_ssh(tmp_path))
+
+    assert result.state == "active"
+    assert result.reboot_pending is None
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_detail"),
+    [
+        ("dpkg audit found an unpacked package", "unpacked package"),
+        ("", "apt-get --simulate check exited 100"),
+    ],
+)
+def test_completed_initial_update_requires_a_fresh_package_audit(
+    tmp_path, response, expected_detail
+):
+    stub_command(tmp_path, "cloud-init", """echo '{"status":"done"}'""")
+    stub_command(tmp_path, "dpkg", f"echo {shlex.quote(response)}")
+    stub_command(tmp_path, "apt-get", "exit 100")
+    state = tmp_path / "first-boot"
+    state.mkdir()
+    (state / "result.json").write_text(
+        '{"state":"completed","detail":"Updates completed","reboot_pending":true}'
+    )
+
+    result = observe_first_boot(guest_ssh(tmp_path))
+
+    assert result.state == "failed"
+    assert expected_detail in result.detail
+
+
+def test_failed_index_refresh_is_persisted_and_does_not_start_the_upgrade(tmp_path):
+    stub_command(tmp_path, "apt-get", "echo archive unavailable >&2; exit 100")
+    stub_command(tmp_path, "cloud-init", """echo '{"status":"done"}'""")
+    stub_command(tmp_path, "unattended-upgrade", f"touch {tmp_path}/upgrade-started")
+
+    boot = subprocess.run(
+        cloud_init_worker(tmp_path),
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        check=False,
+    )
+    result = observe_first_boot(guest_ssh(tmp_path))
+
+    assert boot.returncode == 1
+    assert result.state == "failed"
+    assert "archive unavailable" in result.detail
+    assert not (tmp_path / "upgrade-started").exists()

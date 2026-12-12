@@ -1,0 +1,153 @@
+"""Standalone program for the Ubuntu guest. Uses only Ubuntu's system Python."""
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+APT_POLICY = """
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Allowed-Origins {
+    "Ubuntu:${distro_codename}-security";
+    "UbuntuESMApps:${distro_codename}-apps-security";
+    "UbuntuESM:${distro_codename}-infra-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+"""
+
+REBOOT_MARKER = Path("/run/reboot-required")
+
+
+def run_command(*args, env=None):
+    return subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+
+
+def command_error(command, result):
+    tail = (result.stderr.strip() or result.stdout.strip()).splitlines()[-4:]
+    detail = "\n".join(tail)
+    return f"{command} exited {result.returncode}" + (f": {detail}" if detail else "")
+
+
+def outcome(state, detail, reboot_pending=None):
+    return {"state": state, "detail": detail, "reboot_pending": reboot_pending}
+
+
+def record_result(path, state, detail):
+    print(detail, flush=True)
+    reboot_pending = REBOOT_MARKER.exists() if state != "active" else None
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w") as stream:
+        json.dump(outcome(state, detail, reboot_pending), stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
+def upgrade_security_packages():
+    with tempfile.TemporaryDirectory(prefix="asb-first-boot-") as directory:
+        config = Path(directory) / "apt.conf"
+        main = Path(directory) / "main.conf"
+        config.write_text(f'Dir::Etc::main "{main}";\n')
+        existing_main = Path("/etc/apt/apt.conf")
+        inherited = '#include "/etc/apt/apt.conf";\n' if existing_main.exists() else ""
+        main.write_text(inherited + APT_POLICY)
+        env = {
+            **os.environ,
+            "APT_CONFIG": str(config),
+            "DEBIAN_FRONTEND": "noninteractive",
+        }
+        for args in (
+            ("apt-get", "--error-on=any", "update"),
+            ("unattended-upgrade", "--verbose"),
+        ):
+            result = run_command(*args, env=env)
+            print(result.stdout, end="", flush=True)
+            print(result.stderr, end="", file=sys.stderr, flush=True)
+            if result.returncode:
+                return command_error(" ".join(args), result)
+    return None
+
+
+def audit_packages():
+    audit = run_command("dpkg", "--audit")
+    if audit.returncode:
+        return command_error("dpkg --audit", audit)
+    if audit.stdout.strip() or audit.stderr.strip():
+        return f"dpkg --audit: {(audit.stdout or audit.stderr).strip()}"
+    dependencies = run_command("apt-get", "--simulate", "check")
+    if dependencies.returncode:
+        return command_error("apt-get --simulate check", dependencies)
+    return None
+
+
+def update(state_dir):
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record = state_dir / "result.json"
+    with (state_dir / "update.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if record.exists():
+            return 0 if json.loads(record.read_text())["state"] == "completed" else 1
+        record_result(record, "active", "Applying initial Ubuntu security updates")
+        try:
+            error = upgrade_security_packages() or audit_packages()
+        except OSError as exc:
+            error = str(exc)
+        if error:
+            record_result(record, "failed", error)
+            return 1
+        record_result(record, "completed", "Initial Ubuntu security updates completed")
+        return 0
+
+
+def observe(state_dir):
+    status = run_command("cloud-init", "status", "--format", "json")
+    try:
+        boot = json.loads(status.stdout)
+        phase = boot["status"]
+    except (ValueError, KeyError, TypeError):
+        detail = status.stderr.strip() or "Invalid cloud-init status"
+        return outcome("unverified", detail)
+    record = state_dir / "result.json"
+    try:
+        package_result = json.loads(record.read_text())
+    except FileNotFoundError:
+        package_result = None
+    except (OSError, ValueError):
+        return outcome("unverified", "Could not read the initial update record")
+    reboot_pending = REBOOT_MARKER.exists() if package_result else None
+    reported_errors = boot.get("errors") or boot.get("recoverable_errors")
+    extended_status = boot.get("extended_status", phase)
+    if status.returncode or phase == "error" or reported_errors:
+        cloud_detail = reported_errors or extended_status
+        detail = f"cloud-init: {cloud_detail}"
+        if package_result and package_result["state"] == "failed":
+            detail += f". Initial security updates: {package_result['detail']}"
+        return outcome("failed", detail, reboot_pending)
+    if package_result and package_result["state"] == "failed":
+        return outcome("failed", package_result["detail"], reboot_pending)
+    if phase == "running":
+        detail = "Waiting for cloud-init"
+        if package_result and package_result["state"] == "active":
+            detail = package_result["detail"]
+        return outcome("active", detail)
+    if phase != "done" or not package_result:
+        return outcome("unverified", f"cloud-init: {phase}; no verified update result")
+    if package_result["state"] != "completed":
+        return outcome(
+            "failed", "Initial security updates were interrupted", reboot_pending
+        )
+    error = audit_packages()
+    if error:
+        return outcome("failed", error, reboot_pending)
+    return outcome("completed", package_result["detail"], reboot_pending)
+
+
+if __name__ == "__main__":
+    state_dir = Path(sys.argv[2])
+    if sys.argv[1] == "update":
+        sys.exit(update(state_dir))
+    print(json.dumps(observe(state_dir)))
