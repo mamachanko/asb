@@ -1175,7 +1175,10 @@ def run_machine_command(
             )
         if _state(info) != "running":
             if not start:
-                raise MachineError("Container is stopped; use --start to start it.")
+                raise MachineError(
+                    "Container is stopped. Start it with "
+                    f"'asb machine shell {record.name} --start'."
+                )
             _docker(record, "container", "start", record.provider_id)
     _verify_target(record.target)
     args = ["docker", "--context", record.context, "exec", "--interactive"]
