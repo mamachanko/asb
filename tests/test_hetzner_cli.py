@@ -567,6 +567,15 @@ def ready_hetzner(tmp_path, subprocess_cloud):
     return asb, cloud_file, guest, machine_id
 
 
+def test_codex_device_login_streams_guest_output_and_exit_status(ready_hetzner):
+    asb, _, guest, machine_id = ready_hetzner
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "login_exit": 7}))
+    code, stdout, stderr = asb("codex-login", machine_id)
+    assert code == 7, stderr
+    assert "Follow the device sign-in instructions" in stdout
+
+
 def test_hetzner_selector_opens_the_saved_agent_login_in_a_fresh_process(ready_hetzner):
     asb, _, _, machine_id = ready_hetzner
     for selector in ("sandbox", machine_id):
@@ -1219,12 +1228,3 @@ def test_delete_guides_hetzner_operator_to_exact_cleanup_plan(ready_hetzner):
     assert f"server {cloud['servers'][0]['id']}" in stderr
     assert f"firewall {cloud['firewalls'][0]['id']}" in stderr
     assert cloud_file.read_bytes() == before
-
-
-def test_codex_device_login_streams_guest_output_and_exit_status(ready_hetzner):
-    asb, _, guest, machine_id = ready_hetzner
-    state = json.loads(guest.read_text())
-    guest.write_text(json.dumps({**state, "login_exit": 7}))
-    code, stdout, stderr = asb("codex-login", machine_id)
-    assert code == 7, stderr
-    assert "Follow the device sign-in instructions" in stdout
