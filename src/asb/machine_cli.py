@@ -3,9 +3,9 @@ import os
 import shlex
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict
-from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -13,8 +13,16 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from asb.create_runtime import (
+    Backend,
+    HetznerPreparation,
+    choose_backend,
+    choose_menu,
+    preflight_hetzner,
+    prompt_value,
+)
 from asb.hetzner import PublicNetwork
-from asb.hetzner_cli import create_hetzner, show_allocation
+from asb.hetzner_cli import allocation_result, create_hetzner, show_allocation
 from asb.hetzner_guest import GuestSSHError
 from asb.hetzner_setup import last_verified_hetzner_step
 from asb.hetzner_visit import SSH_RECOVERY
@@ -40,7 +48,7 @@ from asb.machine import (
     validate_name,
 )
 from asb.setup_display import setup_display
-from asb.terminal_ui import supports_interactive_screen
+from asb.terminal_ui import interactive_screen, supports_interactive_screen
 
 machine_app = typer.Typer(
     help="Create, find, enter, and delete sandboxes.",
@@ -109,11 +117,6 @@ def _name_choices(ctx: typer.Context, incomplete: str) -> list[str]:
     )
 
 
-class Backend(StrEnum):
-    docker = "docker"
-    hetzner = "hetzner"
-
-
 def _terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
@@ -139,43 +142,148 @@ def _ready(ctx: typer.Context, record: MachineRecord) -> None:
     typer.echo(f"Enter it with: {_command(ctx, 'shell', record.name)}")
 
 
-def _new_name(name: str) -> str:
+def _new_name(name: str, backend: Backend | None = None) -> str:
     try:
         validate_name(name)
     except MachineError as error:
         raise typer.BadParameter(str(error)) from error
+    if backend == Backend.hetzner and name.endswith("-"):
+        raise typer.BadParameter(
+            "A Hetzner machine name must end with a letter or digit."
+        )
     return name
 
 
-def _choose_backend() -> Backend:
-    def parse_backend(value: str) -> Backend:
-        try:
-            return Backend(value.strip().lower())
-        except ValueError as error:
-            raise typer.BadParameter("Choose docker or hetzner.") from error
-
-    typer.echo("  docker    Container on the selected Docker engine")
-    typer.echo("  hetzner   Hetzner Cloud · billable VPS")
-    return typer.prompt(
-        "Where should this machine run?",
-        default=Backend.docker.value,
-        value_proc=parse_backend,
-    )
-
-
-def _confirm_docker(inventory: Inventory, target: DockerTarget, name: str) -> bool:
-    typer.echo(f"\n  Machine     {name}")
-    typer.echo(f"  Runs on     Docker · {target.context} · {target.endpoint}")
-    typer.echo("  Baseline    Ubuntu 24.04 · Codex · Vim")
-    typer.echo(
+def _confirm_docker(
+    inventory: Inventory, target: DockerTarget, name: str, *, visual: bool
+) -> bool:
+    detail = (
+        f"  Machine     {name}",
+        f"  Runs on     Docker · {target.context} · {target.endpoint}",
+        "  Baseline    Ubuntu 24.04 · Codex · Vim",
         f"  Access      {DEFAULT_SHELL_USER} in {DEFAULT_SHELL_HOME}"
-        " · non-root shell · no published ports"
+        " · non-root shell · no published ports",
+        "  Files       Sandbox files survive a stop and are removed on deletion.",
+        f"  Inventory   {inventory.root / '.asb'}",
     )
-    typer.echo(
-        "  Files       Sandbox files survive a stop and are removed on deletion."
-    )
-    typer.echo(f"  Inventory   {inventory.root / '.asb'}\n")
+    if visual:
+        choice = choose_menu(
+            "Create this sandbox?", ("Create sandbox", "Cancel"), detail=detail
+        )
+        return choice == 0
+    typer.echo("\n" + "\n".join(detail) + "\n")
     return typer.confirm("Create this sandbox?", default=True)
+
+
+def _choose_creation(
+    inventory: Inventory,
+    backend: Backend | None,
+    name: str | None,
+    *,
+    terminal: bool,
+    visual: bool,
+) -> tuple[Backend, str, HetznerPreparation | None] | None:
+    while True:
+        runtime = backend or choose_backend(visual=visual)
+        if runtime is None:
+            return None
+        preparation = None
+        if runtime == Backend.hetzner and terminal:
+            preparation = preflight_hetzner(
+                visual=visual, return_to_runtime=backend is None
+            )
+            if preparation is None:
+                if backend is not None:
+                    return None
+                continue
+        if name is not None:
+            return runtime, name, preparation
+        default = inventory.suggest_name()
+
+        validate = partial(_new_name, backend=runtime)
+        entered = (
+            prompt_value("Machine name", default=default, validate=validate)
+            if visual
+            else typer.prompt("Name", default=default, value_proc=validate)
+        )
+        if entered is not None:
+            return runtime, entered, preparation
+        if backend is not None:
+            return None
+
+
+def _resume_allocation_command(ctx: typer.Context, record: MachineRecord) -> str:
+    return _command(
+        ctx, "create", "--resume", record.id, "--host-key-console", "host-key.txt"
+    )
+
+
+def _create_new(
+    ctx: typer.Context,
+    inventory: Inventory,
+    backend: Backend | None,
+    name: str | None,
+    *,
+    guided: bool,
+    terminal: bool,
+    ssh_key: Path | None,
+    network: PublicNetwork,
+    verbose: bool,
+) -> MachineRecord | None:
+    visual = (
+        terminal
+        and (guided or backend == Backend.hetzner)
+        and supports_interactive_screen()
+    )
+    record = None
+    target = None
+    try:
+        with interactive_screen() if visual else nullcontext():
+            selection = _choose_creation(
+                inventory, backend, name, terminal=terminal, visual=visual
+            )
+            if selection is not None:
+                runtime, name, preparation = selection
+                if runtime == Backend.hetzner:
+                    record = create_hetzner(
+                        inventory,
+                        name,
+                        terminal=terminal,
+                        ssh_key=ssh_key,
+                        network=network,
+                        verbose=verbose,
+                        token=preparation.token if preparation else None,
+                        initial_catalog=preparation.offers if preparation else None,
+                    )
+                    if visual and record is not None:
+                        allocation_result(
+                            record, _resume_allocation_command(ctx, record)
+                        )
+                else:
+                    docker = docker_target()
+                    if not guided or _confirm_docker(
+                        inventory, docker, name, visual=visual
+                    ):
+                        target = docker
+    except KeyboardInterrupt:
+        if not visual:
+            raise
+        typer.echo("Cancelled.")
+        return None
+
+    if selection is None:
+        typer.echo("Cancelled.")
+        return None
+    if runtime == Backend.hetzner:
+        if visual and record is None:
+            typer.echo("Cancelled.")
+        return record
+    if target is None:
+        typer.echo("Cancelled.")
+        return None
+    typer.echo(f"Setting up {name} on Docker context {target.context}.", err=True)
+    with setup_display(verbose) as progress:
+        return create_machine(inventory, name, target, progress)
 
 
 @machine_app.command("create")
@@ -211,7 +319,8 @@ def create(
     if host_key_console is not None and resume is None:
         raise typer.BadParameter("Use --host-key-console with --resume.")
     incomplete = name is None or backend is None
-    guided = resume is None and incomplete and _terminal()
+    terminal = _terminal()
+    guided = resume is None and incomplete and terminal
     if resume is not None:
         if name is not None or backend is not None:
             raise typer.BadParameter("Use --resume by itself to resume setup.")
@@ -236,42 +345,19 @@ def create(
                         inventory, resume, progress, host_key_console=host_key_console
                     )
             else:
-                if backend is None:
-                    backend = _choose_backend()
-                if name is None:
-                    name = typer.prompt(
-                        "Name", default=inventory.suggest_name(), value_proc=_new_name
-                    )
-                if backend == Backend.hetzner:
-                    record = create_hetzner(
-                        inventory,
-                        name,
-                        terminal=guided or _terminal(),
-                        ssh_key=ssh_key,
-                        network=PublicNetwork(public_ipv4, public_ipv6),
-                        verbose=verbose,
-                    )
-                    if record is not None:
-                        show_allocation(record)
-                        command = _command(
-                            ctx,
-                            "create",
-                            "--resume",
-                            record.id,
-                            "--host-key-console",
-                            "host-key.txt",
-                        )
-                        typer.echo(f"Resume with: {command}")
-                    return
-                target = docker_target()
-                if guided and not _confirm_docker(inventory, target, name):
-                    typer.echo("Cancelled.")
-                    return
-                typer.echo(
-                    f"Setting up {name} on Docker context {target.context}.", err=True
+                record = _create_new(
+                    ctx,
+                    inventory,
+                    backend,
+                    name,
+                    guided=guided,
+                    terminal=terminal,
+                    ssh_key=ssh_key,
+                    network=PublicNetwork(public_ipv4, public_ipv6),
+                    verbose=verbose,
                 )
-                with setup_display(verbose) as progress:
-                    record = create_machine(inventory, name, target, progress)
+                if record is None:
+                    return
         except ProvisionError as error:
             typer.echo(f"Setup failed for {error.record.name}: {error}", err=True)
             typer.echo(f"Record: {error.record.path}", err=True)
@@ -301,6 +387,8 @@ def create(
             raise typer.Exit(1) from error
     if record.backend == "hetzner":
         show_allocation(record)
+        if resume is None:
+            typer.echo(f"Resume with: {_resume_allocation_command(ctx, record)}")
     else:
         _ready(ctx, record)
 

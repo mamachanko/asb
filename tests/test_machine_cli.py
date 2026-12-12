@@ -57,7 +57,7 @@ def test_missing_noninteractive_create_choices(options: list[str]) -> None:
     assert "machine create --backend docker --name sandbox" in result.stderr
 
 
-def test_named_terminal_create_defaults_to_docker_and_keeps_name(monkeypatch, tmp_path):
+def test_named_terminal_create_can_choose_docker_and_keeps_name(monkeypatch, tmp_path):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     monkeypatch.delenv("HCLOUD_TOKEN", raising=False)
     monkeypatch.setattr(
@@ -69,7 +69,7 @@ def test_named_terminal_create_defaults_to_docker_and_keeps_name(monkeypatch, tm
     result = runner.invoke(
         app,
         ["machine", "--project", str(tmp_path), "create", "--name", "sandbox"],
-        input="\nn\n",
+        input="docker\nn\n",
     )
 
     assert result.exit_code == 0, result.output
@@ -434,7 +434,7 @@ def test_guide_cancels_before_create(
         lambda: SimpleNamespace(context="default", endpoint="local"),
     )
 
-    result = runner.invoke(app, ["machine", "create"], input="\n\nn\n")
+    result = runner.invoke(app, ["machine", "create"], input="docker\n\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "agent in /home/agent · non-root shell" in result.stdout
@@ -643,7 +643,7 @@ def test_guided_create_accepts_enter_and_reports_failure(
     monkeypatch.setattr(machine_cli, "create_machine", fail)
     command = ["machine", "--project", str(tmp_path), "create"]
     result = runner.invoke(
-        app, command + (["--verbose"] if verbose else []), input="\n\n\n"
+        app, command + (["--verbose"] if verbose else []), input="docker\n\n\n"
     )
     assert result.exit_code == 1, result.exception
     assert "Upgrading Ubuntu packages" in result.stderr.splitlines()
