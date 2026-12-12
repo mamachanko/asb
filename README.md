@@ -45,10 +45,6 @@ The allocation output shows the server ID, firewall ID, and OpenTofu directory. 
 
 For approved cleanup, use the original project token and the recorded OpenTofu directory. Run `tofu -chdir=PATH plan -destroy -out=cleanup.tfplan`. Inspect the plan and match its server and firewall IDs to the record. To perform the deletion, apply that plan with `tofu -chdir=PATH apply cleanup.tfplan`. In the Hetzner Console, verify that the server, firewall, and assigned Primary IPs are gone.
 
-## Sign in to Codex on a machine
-
-After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its sandbox account and stores the login there.
-
 ## Install the OpenClaw gateway
 
 After ASB verifies the Hetzner host, run the workload commands from the same project directory. Use the machine name or its ASB ID.
@@ -62,6 +58,10 @@ asb openclaw status sandbox --json
 ASB installs OpenClaw 2026.11.12 with its private Node 24.22.1 and npm under `/home/agent/.local/share/asb/openclaw`. The user service `asb-openclaw.service` starts at boot and listens on guest loopback port 18789. OpenClaw configuration lives in `state/openclaw.json` under that directory. ASB generates the initial local gateway token on the guest.
 
 Run `asb openclaw install sandbox` again to recover the gateway. The command keeps its existing configuration. To inspect startup output, run `journalctl --user -u asb-openclaw.service` from the agent shell. Gateway status reports this workload independently of host and agent setup.
+
+## Sign in to Codex on a machine
+
+After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its sandbox account and stores the login there.
 
 ## Inspect a sandbox
 
