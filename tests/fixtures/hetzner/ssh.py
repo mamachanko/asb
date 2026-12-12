@@ -41,6 +41,8 @@ def record(command):
 
 if binary == "ssh-keyscan":
     assert "ed25519" in sys.argv
+    if "address" in state:
+        assert sys.argv[-1] == state["address"]
     record("keyscan")
     if state["mode"] == "scan-timeout" or commands.count("keyscan") <= state.get(
         "unavailable_scans", 0
@@ -62,6 +64,10 @@ else:
         assert identity.read_text() == f"{expected_identity}\n"
     else:
         assert "IdentityAgent=SSH_AUTH_SOCK" not in sys.argv
+        if "identity_path" in state:
+            assert sys.argv[sys.argv.index("-i") + 1] == state["identity_path"]
+    if "address" in state:
+        assert sys.argv[-2] == state["address"]
     host_alias = next(
         arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("HostKeyAlias=")
     )
@@ -103,7 +109,7 @@ else:
                 )
             )
             sys.exit(0)
-        active = state["mode"] == "disconnect"
+        active = state["mode"] in {"boot-active", "disconnect"}
         print(
             json.dumps(
                 {
