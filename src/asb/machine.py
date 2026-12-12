@@ -30,6 +30,11 @@ MACHINE_LABEL = "dev.asb.machine"
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 ID_PATTERN = re.compile(r"[0-9a-f]{32}\Z")
 STEPS = ("intent", "allocated", "packages", "baseline", "ready")
+_LEGACY_HOST_KEY_REQUIRED = (
+    "Open this server in the authenticated Hetzner Console. Save the two "
+    "login banner lines beginning 'ASB machine' and 'ASB host key' in a file "
+    "and pass it with --host-key-console. Wait for the banner on first boot."
+)
 _SETUP_STAGES = {
     "intent": "Allocation",
     "allocated": "Package setup",
@@ -248,7 +253,7 @@ class MachineRecord:
                         detail.startswith(
                             "Timed out waiting for an Ed25519 guest SSH host key"
                         )
-                        or issue == "ssh"
+                        or detail == _LEGACY_HOST_KEY_REQUIRED
                     )
                 ):
                     return "First SSH connection pending. Guest health is unknown."

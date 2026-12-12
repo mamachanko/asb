@@ -241,8 +241,10 @@ def subprocess_cloud(tmp_path, catalog):
         "SSH_AUTH_SOCK": str(tmp_path / "ambient agent.sock"),
     }
 
-    def asb(*args, answers=None, input=None, token=None, project_label=None):
+    def asb(*args, answers=None, input=None, token=None, project_label=None, path=None):
         command_env = env.copy()
+        if path is not None:
+            command_env["PATH"] = str(path)
         if project_label is not None:
             command_env["HCLOUD_PROJECT"] = project_label
         if token is not None:
@@ -867,7 +869,12 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
     legacy = json.loads(record.read_text())
     legacy["context"] = "old-local-project-label"
     legacy["hetzner"].pop("project_token_digest")
-    legacy["error"] = None
+    legacy["hetzner"].pop("setup_issue")
+    legacy["error"] = (
+        "Open this server in the authenticated Hetzner Console. Save the two "
+        "login banner lines beginning 'ASB machine' and 'ASB host key' in a file "
+        "and pass it with --host-key-console. Wait for the banner on first boot."
+    )
     record.write_text(json.dumps(legacy))
     allocated = cloud_file.read_bytes()
 
@@ -912,6 +919,24 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
     assert "Host ready" in stdout
     assert "Agent environment ready" in stdout
     assert cloud_file.read_bytes() == allocated
+
+
+def test_missing_ssh_keyscan_explains_how_to_continue(unpinned_hetzner):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    cloud = cloud_file.read_bytes()
+    (guest.parent / "ssh-keyscan").unlink()
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox", path=guest.parent)
+    assert code == 1, stdout + stderr
+    action = "Install the OpenSSH client and put ssh-keyscan on PATH."
+    assert action in stderr
+    assert "create --resume sandbox" in stderr
+
+    code, stdout, stderr = asb("status", machine_id, "--json", path=guest.parent)
+    assert code == 0, stdout + stderr
+    assert action in json.loads(stdout)["setup_detail"]
+    assert json.loads(guest.read_text())["commands"] == []
+    assert cloud_file.read_bytes() == cloud
 
 
 def test_resume_action_uses_the_stable_id_and_explicit_inventory(unpinned_hetzner):

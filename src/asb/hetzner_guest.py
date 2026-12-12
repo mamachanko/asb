@@ -212,6 +212,10 @@ def _scan_host_key(address: str, port: int, timeout: float) -> str | None:
     except GuestSSHError as error:
         if isinstance(error.__cause__, subprocess.TimeoutExpired):
             return None
+        if isinstance(error.__cause__, FileNotFoundError):
+            raise MachineError(
+                "Install the OpenSSH client and put ssh-keyscan on PATH."
+            ) from error
         raise
     if result.returncode == 0:
         for line in result.stdout.splitlines():
