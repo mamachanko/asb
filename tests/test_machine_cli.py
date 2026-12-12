@@ -46,11 +46,74 @@ def test_missing_command_shows_next_step(args: list[str]) -> None:
     assert result.stdout == ""
 
 
-def test_missing_noninteractive_create_choices() -> None:
-    result = runner.invoke(app, ["machine", "create"])
+@pytest.mark.parametrize(
+    "options", [[], ["--name", "sandbox"], ["--backend", "docker"]]
+)
+def test_missing_noninteractive_create_choices(options: list[str]) -> None:
+    result = runner.invoke(app, ["machine", "create", *options])
 
     assert result.exit_code == 2
+    assert result.stdout == ""
     assert "machine create --backend docker --name sandbox" in result.stderr
+
+
+def test_named_terminal_create_defaults_to_docker_and_keeps_name(monkeypatch, tmp_path):
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    monkeypatch.delenv("HCLOUD_TOKEN", raising=False)
+    monkeypatch.setattr(
+        machine_cli,
+        "docker_target",
+        lambda: machine.DockerTarget("local", "daemon", "unix:///docker.sock"),
+    )
+
+    result = runner.invoke(
+        app,
+        ["machine", "--project", str(tmp_path), "create", "--name", "sandbox"],
+        input="\nn\n",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Where should this machine run?" in result.stdout
+    assert "Machine     sandbox" in result.stdout
+    assert "Name [" not in result.stdout
+    assert "Docker · local" in result.stdout
+    assert "Cancelled." in result.stdout
+    assert not (tmp_path / ".asb").exists()
+
+
+@pytest.mark.parametrize("explicit_backend", [False, True])
+def test_hetzner_explains_token_before_docker_resolution(
+    monkeypatch, tmp_path, explicit_backend
+):
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    monkeypatch.delenv("HCLOUD_TOKEN", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "unix:///unreachable-docker.sock")
+    options = ["--backend", "hetzner"] if explicit_backend else []
+
+    result = runner.invoke(
+        app,
+        [
+            "machine",
+            "--project",
+            str(tmp_path),
+            "create",
+            "--name",
+            "sandbox",
+            *options,
+        ],
+        input="" if explicit_backend else "hetzner\n",
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ("Where should this machine run?" in result.stdout) != explicit_backend
+    if not explicit_backend:
+        assert "Hetzner Cloud" in result.stdout
+        assert "billable VPS" in result.stdout
+    assert "HCLOUD_TOKEN" in result.stderr
+    assert "API Tokens" in result.stderr
+    assert "DOCKER_HOST" not in result.stderr
+    assert not (tmp_path / ".asb").exists()
 
 
 @pytest.fixture()
@@ -366,7 +429,7 @@ def test_guide_cancels_before_create(
         lambda: SimpleNamespace(context="default", endpoint="local"),
     )
 
-    result = runner.invoke(app, ["machine", "create"], input="\nn\n")
+    result = runner.invoke(app, ["machine", "create"], input="\n\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "agent in /home/agent · non-root shell" in result.stdout
@@ -553,7 +616,7 @@ def test_guided_create_accepts_enter_and_reports_failure(
     monkeypatch.setattr(machine_cli, "create_machine", fail)
     command = ["machine", "--project", str(tmp_path), "create"]
     result = runner.invoke(
-        app, command + (["--verbose"] if verbose else []), input="\n\n"
+        app, command + (["--verbose"] if verbose else []), input="\n\n\n"
     )
     assert result.exit_code == 1, result.exception
     assert "Upgrading Ubuntu packages" in result.stderr.splitlines()
