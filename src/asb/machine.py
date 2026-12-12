@@ -112,6 +112,8 @@ class HetznerAllocation:
     address: str | None = None
     purchase_state: str = "confirmed"
     host_public_key: str | None = None
+    host_verified_at: str | None = None
+    reboot_pending: bool | None = None
 
 
 @dataclass
@@ -365,6 +367,13 @@ def _valid_provider_record(record: MachineRecord) -> bool:
         and (allocation.ipv4_enabled or allocation.ipv6_enabled)
         and allocation.purchase_state
         in ("confirmed", "applying", "rejected", "allocated")
+        and all(
+            value is None or isinstance(value, str)
+            for value in (allocation.host_public_key, allocation.host_verified_at)
+        )
+        and (
+            allocation.reboot_pending is None or type(allocation.reboot_pending) is bool
+        )
         and all(
             native_id is None or re.fullmatch(r"[1-9][0-9]*", native_id)
             for native_id in (record.provider_id, allocation.firewall_id)
@@ -822,14 +831,24 @@ touch /var/lib/asb/{record.baseline}
 
 
 def resume_machine(
-    inventory: Inventory, selector: str, progress: SetupProgress | None = None
+    inventory: Inventory,
+    selector: str,
+    progress: SetupProgress | None = None,
+    *,
+    host_key_console: Path | None = None,
 ) -> MachineRecord:
     initial = inventory.resolve(selector)
     if initial.backend == "hetzner":
         from asb.hetzner import cloud_token
         from asb.hetzner_provision import resume_hetzner
 
-        return resume_hetzner(inventory, initial.id, cloud_token(), progress)
+        try:
+            token = cloud_token()
+        except MachineError as error:
+            raise ProvisionError(initial, str(error)) from error
+        return resume_hetzner(inventory, initial.id, token, progress, host_key_console)
+    if host_key_console is not None:
+        raise MachineError("--host-key-console applies to Hetzner machines.")
     with _machine_lock(initial, "resume"):
         record = inventory.resolve(initial.id)
         return _complete_provision(record, progress)

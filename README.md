@@ -27,13 +27,15 @@ Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses 
 
 In the Hetzner Console, open the target project and create a read-write token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell. Set `HCLOUD_PROJECT` to the project name or enter the name when ASB prompts. The token determines which project Hetzner charges.
 
-Install OpenTofu. Put `tofu` and `ssh-keygen` on your `PATH`. ASB uses `~/.ssh/id_ed25519.pub` by default. Pass `--ssh-key PATH` to choose another OpenSSH public key.
+Install OpenTofu and OpenSSH. Put `tofu`, `ssh`, `ssh-keyscan`, and `ssh-keygen` on your `PATH`. ASB uses `~/.ssh/id_ed25519.pub` by default. Pass `--ssh-key PATH` to choose another OpenSSH public key. Keep the matching private key beside the `.pub` file or load it in your SSH agent.
 
 In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the project, name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
 
 Enter `y` at **Purchase this VPS?** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
 
-If provisioning stops during allocation, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. ASB checks ownership by name, stable labels, and any recorded provider ID. The command can recover OpenTofu state when the provider allocated the resources before the connection dropped.
+After allocation, verify the host key using the two login banner lines from the authenticated Hetzner Console. Save the lines in `host-key.txt` and run `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`. ASB saves the verified host key and waits for cloud-init and package verification. [Verify the Ubuntu guest](docs/hetzner-guest.md).
+
+If setup stops, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. ASB recovers the OpenTofu binding when a purchase response is lost. After the host key is pinned, resume uses the saved key and reads the current outcome from the guest.
 
 ### Find the resources for cleanup
 

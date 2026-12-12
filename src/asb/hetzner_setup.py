@@ -1,0 +1,152 @@
+"""Verify first boot using the pinned SSH identity of an owned Hetzner guest."""
+
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from asb.hetzner import load_operator_key
+from asb.hetzner_first_boot import FirstBootObservation, observe_first_boot
+from asb.hetzner_guest import (
+    GuestIdentity,
+    GuestSSH,
+    GuestSSHError,
+    verify_guest_access,
+)
+from asb.machine import (
+    HetznerAllocation,
+    MachineError,
+    MachineRecord,
+    ReadinessCheck,
+    SetupProgress,
+    _save,
+)
+
+
+class HostKeyRequired(MachineError):
+    """The operator needs to obtain the fingerprint from the provider console."""
+
+
+def _guest_endpoint(record: MachineRecord) -> tuple[HetznerAllocation, str, Path]:
+    allocation = record.hetzner
+    if allocation is None or allocation.address is None or record.provider_id is None:
+        raise MachineError("No verified Hetzner allocation is recorded.")
+    public_key = Path(allocation.ssh_public_key_path)
+    private_key = public_key.with_suffix("") if public_key.suffix == ".pub" else None
+    identity = private_key if private_key and private_key.is_file() else public_key
+    return allocation, allocation.address, identity
+
+
+def guest_session(record: MachineRecord) -> GuestSSH:
+    """Construct the pinned session for a machine with verified provider identity."""
+    allocation, address, identity_file = _guest_endpoint(record)
+    if allocation.host_public_key is None:
+        raise HostKeyRequired(
+            "Open this server in the authenticated Hetzner Console. Save the two "
+            "login banner lines beginning 'ASB machine' and 'ASB host key' in a file "
+            "and pass it with --host-key-console. Wait for the banner on first boot."
+        )
+    return GuestSSH(record.id, address, identity_file, allocation.host_public_key)
+
+
+def _pin_guest(record: MachineRecord, console_path: Path | None) -> GuestSSH:
+    allocation, address, identity_file = _guest_endpoint(record)
+    if allocation.host_public_key is not None or console_path is None:
+        return guest_session(record)
+    try:
+        banner = console_path.expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise MachineError(
+            f"Cannot read the host key console lines at {console_path}."
+        ) from error
+    ssh = GuestSSH.from_console(record.id, address, identity_file, banner)
+    allocation.host_public_key = ssh.host_public_key
+    _save(record)
+    return ssh
+
+
+def _verify_access(record: MachineRecord, ssh: GuestSSH) -> None:
+    allocation = record.hetzner
+    assert allocation is not None
+    key = load_operator_key(Path(allocation.ssh_public_key_path))
+    if key.fingerprint != allocation.ssh_key_fingerprint:
+        raise MachineError(
+            "Restore the operator SSH public key from the purchase review."
+        )
+    verify_guest_access(ssh, GuestIdentity(record.name, key.public_key, record.id))
+
+
+def _boot_detail(boot: FirstBootObservation) -> str:
+    return f"{boot.detail}. Reboot pending." if boot.reboot_pending else boot.detail
+
+
+def observe_host(record: MachineRecord, ssh: GuestSSH) -> ReadinessCheck:
+    """Read guest health and propagate SSH transport failures."""
+    if ssh.machine_id != record.id:
+        return ReadinessCheck("Host", False, "The SSH pin belongs to another machine.")
+    boot = observe_first_boot(ssh.run)
+    if boot.state != "completed":
+        return ReadinessCheck(
+            "Host", False if boot.state == "failed" else None, _boot_detail(boot)
+        )
+    try:
+        _verify_access(record, ssh)
+    except GuestSSHError:
+        raise
+    except MachineError as error:
+        return ReadinessCheck("Host", False, str(error))
+    return ReadinessCheck("Host", True, _boot_detail(boot))
+
+
+def last_verified_hetzner_step(record: MachineRecord) -> str | None:
+    allocation = record.hetzner
+    assert allocation is not None
+    if allocation.host_verified_at:
+        return f"Host ready · {allocation.host_verified_at}"
+    if record.step == "packages":
+        return "Cloud-init and Ubuntu security updates"
+    if allocation.host_public_key:
+        return "SSH host key"
+    return "Hetzner allocation" if record.provider_id else None
+
+
+def complete_hetzner_host(
+    record: MachineRecord,
+    progress: SetupProgress | None,
+    console_path: Path | None,
+) -> GuestSSH:
+    """Continue by observing cloud-init. Neither this run nor resume starts updates."""
+    if progress:
+        progress.step("Verifying the recorded SSH host key")
+    ssh = _pin_guest(record, console_path)
+
+    if progress:
+        progress.step(
+            "Waiting for cloud-init and checking security updates", polling=True
+        )
+    while True:
+        boot = observe_first_boot(ssh.run)
+        detail = _boot_detail(boot)
+        if progress:
+            progress.checked(detail)
+        if boot.state == "completed":
+            break
+        if boot.state != "active":
+            raise MachineError(f"Guest first boot {boot.state}: {detail}")
+        time.sleep(2)
+
+    if record.step == "allocated":
+        record.step = "packages"
+        _save(record)
+    if progress:
+        progress.step("Verifying guest accounts, SSH policy and fresh logins")
+    _verify_access(record, ssh)
+    allocation = record.hetzner
+    assert allocation is not None
+    allocation.host_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
+    allocation.reboot_pending = boot.reboot_pending
+    if record.step != "ready":
+        record.step = "baseline"
+    record.checked_at = allocation.host_verified_at
+    record.error = None
+    _save(record)
+    return ssh

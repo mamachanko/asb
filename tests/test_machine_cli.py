@@ -619,7 +619,7 @@ def test_guided_create_accepts_enter_and_reports_failure(
         lambda: SimpleNamespace(context="local", endpoint="socket"),
     )
     record = SimpleNamespace(
-        name="sandbox", id="m-one", path=tmp_path, provider_id=None
+        name="sandbox", id="m-one", backend="docker", path=tmp_path, provider_id=None
     )
 
     def fail(inventory, name, target, progress):

@@ -112,10 +112,10 @@ def test_resume_preserves_failed_poll_tail_and_recovery(
 ):
     clock, frame, screen = terminal
     record = SimpleNamespace(
-        name="sandbox", id="m-one", provider_id=None, path=tmp_path
+        name="sandbox", id="m-one", backend="docker", provider_id=None, path=tmp_path
     )
 
-    def resume(inventory, selector, progress):
+    def resume(inventory, selector, progress, *, host_key_console=None):
         progress.step("Waiting for SSH", polling=True)
         assert "No new output" not in frame(31)
         progress.checked("Connection refused")
@@ -160,7 +160,7 @@ def test_plain_resume_output(monkeypatch, tmp_path, verbose, ci):
     else:
         monkeypatch.delenv("CI", raising=False)
 
-    def resume(inventory, selector, progress):
+    def resume(inventory, selector, progress, *, host_key_console=None):
         progress.step("Installing tools")
         for i in range(7):
             progress.output(f"line {i}")

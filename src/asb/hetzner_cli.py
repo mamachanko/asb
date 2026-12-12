@@ -213,4 +213,13 @@ def show_allocation(record: MachineRecord) -> None:
     typer.echo(f"  Address     {allocation.address}")
     typer.echo(f"  Record      {record.path}")
     typer.echo(f"  OpenTofu    {tofu_directory(record)}")
-    typer.echo("Guest readiness is pending.")
+    if allocation.host_verified_at:
+        typer.echo(f"Host ready · verified at {allocation.host_verified_at}")
+        if allocation.reboot_pending:
+            typer.echo("Reboot pending after security updates.")
+    else:
+        typer.echo(
+            "In the authenticated Hetzner Console, open this server and wait for its "
+            "login banner. Save the 'ASB machine' and 'ASB host key' lines in "
+            "host-key.txt."
+        )

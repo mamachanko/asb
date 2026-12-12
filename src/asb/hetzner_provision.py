@@ -20,6 +20,7 @@ from asb.hetzner import (
 )
 from asb.hetzner_first_boot import first_boot_cloud_config
 from asb.hetzner_guest import GuestIdentity, render_guest_cloud_config
+from asb.hetzner_setup import complete_hetzner_host
 from asb.machine import (
     HETZNER_IMAGE,
     HetznerAllocation,
@@ -326,6 +327,8 @@ def _reconcile(
             "before taking further action."
         )
     firewall_id, address = verify_hetzner_network(record, server, token)
+    if allocation.address is not None and address != allocation.address:
+        raise MachineError("The SSH address differs from the recorded allocation.")
     if initialize:
         tofu.init()
     server_id = str(server["id"])
@@ -336,9 +339,18 @@ def _reconcile(
     allocation.purchase_state = "allocated"
     allocation.firewall_id = firewall_id
     allocation.address = address
-    record.error = None
     _save(record)
     return record
+
+
+def _setup_failure(record: MachineRecord, error: BaseException) -> ProvisionError:
+    detail = str(error) or "Setup monitoring interrupted."
+    record.error = detail
+    try:
+        _save(record)
+    except MachineError as save_error:
+        detail = f"{detail} Could not record failure: {save_error}"
+    return ProvisionError(record, detail)
 
 
 def purchase_hetzner(
@@ -419,6 +431,7 @@ def purchase_hetzner(
             ):
                 raise OfferChanged("Offer changed while preparing the OpenTofu plan.")
             record.hetzner = allocation
+            record.error = None
             allocation.purchase_state = "applying"
             _save(record)
             if progress:
@@ -435,10 +448,8 @@ def purchase_hetzner(
             return _reconcile(record, token, tofu, initialize=False)
         except (OfferSoldOut, OfferChanged):
             raise
-        except (OSError, MachineError) as error:
-            record.error = str(error)
-            _save(record)
-            raise ProvisionError(record, str(error)) from error
+        except (KeyboardInterrupt, OSError, MachineError) as error:
+            raise _setup_failure(record, error) from error
 
 
 def resume_hetzner(
@@ -446,11 +457,14 @@ def resume_hetzner(
     selector: str,
     token: str,
     progress: SetupProgress | None = None,
+    host_key_console: Path | None = None,
 ) -> MachineRecord:
     with inventory.locked_record(selector, "resume") as record:
         try:
             if progress:
                 progress.step("Reconciling the recorded Hetzner purchase")
-            return _reconcile(record, token, _OpenTofu(record, token), initialize=True)
-        except MachineError as error:
-            raise ProvisionError(record, str(error)) from error
+            _reconcile(record, token, _OpenTofu(record, token), initialize=True)
+            complete_hetzner_host(record, progress, host_key_console)
+        except (KeyboardInterrupt, MachineError) as error:
+            raise _setup_failure(record, error) from error
+    return record

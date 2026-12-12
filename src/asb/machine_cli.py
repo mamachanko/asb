@@ -15,6 +15,7 @@ from rich.table import Table
 
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import create_hetzner, show_allocation
+from asb.hetzner_setup import last_verified_hetzner_step
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -176,6 +177,10 @@ def create(
         Path | None,
         typer.Option(help="Hetzner SSH public key (default ~/.ssh/id_ed25519.pub)."),
     ] = None,
+    host_key_console: Annotated[
+        Path | None,
+        typer.Option(help="File with the two trusted Hetzner console host key lines."),
+    ] = None,
     public_ipv4: Annotated[
         bool,
         typer.Option("--public-ipv4/--no-public-ipv4", help="Hetzner public IPv4."),
@@ -190,6 +195,8 @@ def create(
     ] = None,
 ) -> None:
     """Create and verify a sandbox, or resume its setup."""
+    if host_key_console is not None and resume is None:
+        raise typer.BadParameter("Use --host-key-console with --resume.")
     incomplete = name is None or backend is None
     guided = resume is None and incomplete and _terminal()
     if resume is not None:
@@ -212,7 +219,9 @@ def create(
             if resume is not None:
                 typer.echo(f"Resuming setup for {resume}.", err=True)
                 with setup_display(verbose) as progress:
-                    record = resume_machine(inventory, resume, progress)
+                    record = resume_machine(
+                        inventory, resume, progress, host_key_console=host_key_console
+                    )
             else:
                 if backend is None:
                     backend = _choose_backend()
@@ -231,6 +240,15 @@ def create(
                     )
                     if record is not None:
                         show_allocation(record)
+                        command = _command(
+                            ctx,
+                            "create",
+                            "--resume",
+                            record.id,
+                            "--host-key-console",
+                            "host-key.txt",
+                        )
+                        typer.echo(f"Resume with: {command}")
                     return
                 target = docker_target()
                 if guided and not _confirm_docker(inventory, target, name):
@@ -251,10 +269,22 @@ def create(
                     else "Docker container"
                 )
                 typer.echo(f"{label}: {error.record.provider_id}", err=True)
-            typer.echo(
-                f"Resume with: {_command(ctx, 'create', '--resume', error.record.id)}",
-                err=True,
-            )
+            resume_args = ("create", "--resume", error.record.id)
+            if error.record.backend == "hetzner":
+                verified = last_verified_hetzner_step(error.record)
+                if verified:
+                    typer.echo(f"Last verified: {verified}", err=True)
+                allocation = error.record.hetzner
+                if (
+                    error.record.provider_id
+                    and allocation
+                    and not allocation.host_public_key
+                ):
+                    resume_args += (
+                        "--host-key-console",
+                        str(host_key_console or "host-key.txt"),
+                    )
+            typer.echo(f"Resume with: {_command(ctx, *resume_args)}", err=True)
             raise typer.Exit(1) from error
     if record.backend == "hetzner":
         show_allocation(record)

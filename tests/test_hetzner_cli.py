@@ -166,9 +166,12 @@ def test_changed_price_reopens_offer_selection_and_requires_new_confirmation(
 @pytest.fixture
 def subprocess_cloud(tmp_path, catalog):
     fixture_files = Path(__file__).parent / "fixtures" / "hetzner"
-    tofu = tmp_path / "tofu"
-    tofu.write_text(f"#!{sys.executable}\n" + (fixture_files / "tofu.py").read_text())
-    tofu.chmod(0o700)
+    for binary, fixture in (("tofu", "tofu"), ("ssh", "ssh"), ("ssh-keyscan", "ssh")):
+        executable = tmp_path / binary
+        executable.write_text(
+            f"#!{sys.executable}\n" + (fixture_files / f"{fixture}.py").read_text()
+        )
+        executable.chmod(0o700)
     cloud_file = tmp_path / "cloud.json"
     cloud_file.write_text(
         json.dumps(
@@ -252,18 +255,50 @@ def test_purchase_resume_recovers_the_same_server_across_processes(
         {"direction": "in", "protocol": "tcp", "port": "22", "source_ips": ["::/0"]}
     ]
 
+    machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
+    console = tmp_path / "host-key.txt"
+    console.write_text(
+        f"ASB machine {machine_id}\n"
+        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
+    )
+    guest = tmp_path / "guest.json"
+    guest.write_text(json.dumps({"mode": "disconnect", "commands": []}))
+    code, stdout, stderr = asb(
+        "create", "--resume", "sandbox", "--host-key-console", str(console)
+    )
+    assert code == 1, stdout + stderr
+    assert "Connection closed during package verification" in stderr
+    assert "Last verified: SSH host key" in stderr
+    assert f"machine create --resume {machine_id}" in stderr
+
+    previous = json.loads(guest.read_text())
+    assert previous["commands"] == ["keyscan", "observe", "observe"]
+    guest.write_text(json.dumps({**previous, "mode": "completed"}))
     for _ in range(2):
         code, stdout, stderr = asb("create", "--resume", "sandbox")
         assert code == 0, stdout + stderr
         assert "914" in stdout
+        assert "Host ready" in stdout
+        assert "Reboot pending" in stdout
+    assert json.loads(guest.read_text())["commands"] == [
+        "keyscan",
+        "observe",
+        "observe",
+        "observe",
+        "admin-policy",
+        "agent-policy",
+        "observe",
+        "admin-policy",
+        "agent-policy",
+    ]
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
     status = json.loads(stdout)
     assert status["backend"] == "hetzner"
     assert status["provider_id"] == "914"
     assert status["state"] == "running"
-    assert status["setup_step"] == "allocated"
-    assert status["readiness"] == "unknown"
+    assert status["setup_step"] in {"baseline", "ready"}
+    assert status["checked_at"] is not None
     assert json.loads(cloud_file.read_text()) == cloud
     for path in (tmp_path / ".asb").rglob("*"):
         if path.is_file():
@@ -357,4 +392,51 @@ def test_price_change_during_opentofu_plan_requires_another_confirmation(
     assert "12.80 USD" in transcript
     assert transcript.count("Purchase this VPS?") == 2
     assert "Cancelled." in transcript
+    assert json.loads(cloud_file.read_text()) == cloud
+
+
+def test_first_boot_failure_preserves_the_pinned_allocation(tmp_path, subprocess_cloud):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud["mode"] = "success"
+    cloud_file.write_text(json.dumps(cloud))
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+    assert code == 0, transcript
+    assert "--host-key-console host-key.txt" in transcript
+    cloud = json.loads(cloud_file.read_text())
+    machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
+    code, stdout, stderr = asb("create", "--resume", machine_id)
+    assert code == 1, stdout + stderr
+    assert "--host-key-console host-key.txt" in stderr
+    guest = tmp_path / "guest.json"
+    guest.write_text(json.dumps({"mode": "failed", "commands": []}))
+    console = tmp_path / "host-key.txt"
+    console.write_text(
+        f"ASB machine {machine_id}\n"
+        "ASB host key SHA256:ZHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
+    )
+    code, stdout, stderr = asb(
+        "create", "--resume", machine_id, "--host-key-console", str(console)
+    )
+    assert code == 1, stdout + stderr
+    assert "host key fingerprint mismatch" in stderr
+    assert f"--host-key-console {console}" in stderr
+    assert json.loads(guest.read_text())["commands"] == ["keyscan"]
+
+    console.write_text(console.read_text().replace("SHA256:Z", "SHA256:y"))
+    for args in (("--host-key-console", str(console)), ()):
+        code, stdout, stderr = asb("create", "--resume", machine_id, *args)
+        assert code == 1, stdout + stderr
+        assert "Guest first boot failed" in stderr
+        assert "Unable to refresh the Ubuntu security package index" in stderr
+        assert "Last verified: SSH host key" in stderr
+        assert "Host ready" not in stdout
+    assert json.loads(guest.read_text())["commands"] == [
+        "keyscan",
+        "keyscan",
+        "observe",
+        "observe",
+    ]
     assert json.loads(cloud_file.read_text()) == cloud

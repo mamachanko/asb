@@ -13,15 +13,13 @@ their own machine. The provider API token stays with the provider client.
 2. Read the `ASB machine` and `ASB host key` lines from the login screen. The
    first line must contain the stable asb ID from the record. The second line
    contains the SHA256 fingerprint of the guest's Ed25519 host public key.
-3. Pass the two lines to `GuestSSH.from_console` with the recorded asb ID and the
-   address obtained from the provider. The SSH probe retrieves a candidate public
-   key without logging in. asb compares its fingerprint with the one from the
-   console before saving or using the key. If the ID or key differs, recheck the
-   selected provider server and its console before trying again.
-4. Save the verified `host_public_key` with the machine record. Each connection
-   uses this key in an isolated OpenSSH host file with strict checking and
-   overrides disabled. A changed key stops the connection before login. Review
-   the provider record and console before approving any replacement.
+3. Save both lines in `host-key.txt`. From the same project directory, run
+   `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`.
+   ASB compares the console fingerprint to the candidate key from the SSH probe.
+   If the ID or key differs, recheck the selected server and its console.
+4. If monitoring is interrupted after the key is verified, run
+   `asb machine create --resume NAME_OR_ID`. This uses the verified key and
+   checks cloud-init and the package outcome. A changed key stops SSH before login.
 
 The host key is public. Read it through the provider or hypervisor console,
 whose connection you already trust. SSH output is only a network-key candidate.
