@@ -171,7 +171,7 @@ class _OpenTofu:
                 event_type == "change_summary"
                 and event["changes"]["operation"] == "plan"
             ):
-                self.progress.output("OpenTofu generated the purchase plan.")
+                self.progress.output("OpenTofu prepared the machine creation plan.")
                 return
             hook = event["hook"]
             resource = {
@@ -242,7 +242,7 @@ class _OpenTofu:
         firewall_state = {_FIREWALL: firewall_id} if firewall_id else {}
         if self.state() != firewall_state:
             raise MachineError(
-                "Existing OpenTofu state differs from the purchase intent."
+                "Existing OpenTofu state differs from the recorded machine configuration."
             )
         self._checked("plan", "-input=false", "-json", f"-out={_PLAN}")
         try:
@@ -259,7 +259,7 @@ class _OpenTofu:
                 raise ValueError
         except (ValueError, KeyError, TypeError) as error:
             raise MachineError(
-                "OpenTofu plan differs from the confirmed purchase."
+                "OpenTofu plan differs from the machine you reviewed."
             ) from error
 
     def apply(self) -> bool:
@@ -286,7 +286,7 @@ class _OpenTofu:
                 return False
         raise MachineError(
             f"OpenTofu apply exited with status {result.returncode}. "
-            "Resume to reconcile the purchase in the original Hetzner project."
+            "Resume to locate the machine in the original Hetzner project."
         )
 
     def bind(self, server_id: str, firewall_id: str) -> None:
@@ -320,7 +320,7 @@ def _verified_firewall(
                 return str(firewall["id"])
         except (KeyError, TypeError, ValueError):
             pass
-    raise MachineError("Hetzner SSH ingress firewall differs from the purchase intent.")
+    raise MachineError("Hetzner SSH ingress firewall differs from the reviewed network settings.")
 
 
 def _ssh_address(server: dict, allocation: HetznerAllocation, firewall_id: str) -> str:
@@ -566,7 +566,7 @@ def resume_hetzner(
     with inventory.locked_record(selector, "resume") as record:
         try:
             if progress:
-                progress.step("Reconciling the recorded Hetzner purchase")
+                progress.step("Checking the recorded Hetzner machine")
             _reconcile(
                 record, token, _OpenTofu(record, token, progress), initialize=True
             )

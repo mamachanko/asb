@@ -1,5 +1,7 @@
 # Verify the Ubuntu guest before setup
 
+When ASB reports a Hetzner server ID, the VPS has been created and billing has started. Cloud-init runs on the VPS even if you close your terminal. ASB waits for you to verify the server’s identity before it signs in to check the updates or furnish the agent environment. Resume the recorded machine by name or ID.
+
 Ubuntu generates a new Ed25519 SSH host key on first boot. The cloud-init seed
 contains the machine name and stable asb ID, one operator public key, and the
 rules for two separate login accounts. The operator keeps the private key on
@@ -10,7 +12,7 @@ their own machine. The provider API token stays with the provider client.
 1. Match the project, server ID and current SSH address to the machine record.
    Open the VNC console of that server in the authenticated Hetzner Cloud
    Console. In a disposable VM, use the hypervisor console for the VM you booted.
-2. Read the `ASB machine` and `ASB host key` lines from the login screen. The
+2. Read the `ASB machine` and `ASB host key` lines from the login screen. You can read these public lines before logging in. The host key identifies the server. The SSH key you chose during creation identifies you to that server. The
    first line must contain the stable asb ID from the record. The second line
    contains the SHA256 fingerprint of the guest's Ed25519 host public key.
 3. Save both lines in `host-key.txt`. From the same project directory, run

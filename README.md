@@ -1,10 +1,10 @@
 # asb
 
-`asb` is short for **agent sandboxes**. Use it to create and return to a furnished Ubuntu sandbox on Docker.
+`asb` is short for **agent sandboxes**. Use it to create and return to an Ubuntu machine on Hetzner Cloud or Docker.
 
 ## Create and enter a sandbox
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and start a Linux Docker engine. From the checkout, run:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the checkout. For Docker, start a Linux Docker engine first.
 
 ```sh
 uv sync --locked
@@ -15,7 +15,7 @@ uv run asb machine shell sandbox
 uv run asb machine doctor sandbox
 ```
 
-At **Where should this machine run?**, press Enter to choose Docker. Pass `--backend docker` to skip this prompt. If you already passed `--name`, the guide uses that name.
+At **Where should this machine run?**, Enter selects Hetzner Cloud. Select Docker to use a container. Pass `--backend docker` or `--backend hetzner` to skip runtime selection. If you already passed `--name`, the guide uses that name.
 
 The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 
@@ -25,15 +25,15 @@ Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses 
 
 ## Create a Hetzner Cloud machine
 
-In the Hetzner Console, open the target project and create a read-write token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell. Set `HCLOUD_PROJECT` to the project name or enter the name when ASB prompts. The token determines which project Hetzner charges.
+In the Hetzner Console, open the target project and create a read-write token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell. The token determines which project Hetzner charges. Choose a known project label in the guide, supply one with `HCLOUD_PROJECT`, or enter the name from the Console on first use.
 
-Install OpenTofu and OpenSSH. Put `tofu`, `ssh`, `ssh-add`, `ssh-keyscan`, and `ssh-keygen` on your `PATH`.
+The interactive guide checks for the Hetzner token and OpenTofu when you choose Hetzner. On a Mac with Homebrew, install OpenTofu with `brew install opentofu`. ASB also needs OpenSSH. Put `tofu`, `ssh`, `ssh-add`, `ssh-keyscan`, and `ssh-keygen` on your `PATH`.
 
 ASB uses the `IdentityAgent` that OpenSSH resolves for the machine name, including a configured 1Password SSH agent. If OpenSSH leaves `IdentityAgent` unset, ASB uses the current `SSH_AUTH_SOCK`. When the agent offers several keys, use the arrow keys and Enter or click a row to select one by its label and fingerprint. If no agent key is available, ASB uses `~/.ssh/id_ed25519.pub`. Pass `--ssh-key PATH` to use a specific public key file with its matching private key beside it or loaded in your default SSH agent.
 
 In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the project, name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
 
-Confirm in the Hetzner Console that the project issued the token you loaded for this review. The review shows the public identifier prefix for tokens in Hetzner's documented format. The Cloud API does not expose the project name. Enter `y` at **Purchase this VPS?** to attest to that check and authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
+Confirm in the Hetzner Console that the project issued the token you loaded for this review. The review shows the public identifier prefix for tokens in Hetzner's documented format. The Cloud API does not expose the project name. On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
 
 After allocation, verify the host key using the two login banner lines from the authenticated Hetzner Console. Save the lines in `host-key.txt` and run `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`. ASB saves the verified host key, verifies cloud-init and package setup, then furnishes the agent login. For an agent key, ASB saves the selected public key after purchase confirmation. Keep that key available in your configured agent for resume and shell access. The SSH agent stays on your computer. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
 
