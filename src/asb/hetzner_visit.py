@@ -124,46 +124,36 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
 
     try:
         verify_agent_login(ssh, record.name)
-    except GuestSSHIdentityError as error:
-        return replace(
+        visit = replace(
             visit,
-            ssh=ReadinessCheck(_SSH, False, str(error)),
-            ssh_identity_conflict=True,
+            ssh=ReadinessCheck(
+                _SSH, True, f"Verified agent at /home/agent on {record.name}"
+            ),
         )
+        visit = replace(visit, host=observe_host(record, ssh))
+        visit = replace(visit, agent=observe_agent(ssh.run))
+        gateway = observe_openclaw(ssh)
     except GuestSSHError as error:
+        identity_conflict = isinstance(error, GuestSSHIdentityError)
+        detail = str(error) if identity_conflict else f"Unreachable · {error}"
         return replace(
             visit,
-            ssh=ReadinessCheck(_SSH, False, f"Unreachable · {error}"),
-            ssh_unreachable=True,
+            ssh=ReadinessCheck(_SSH, False, detail),
+            ssh_identity_conflict=identity_conflict,
+            ssh_unreachable=not identity_conflict,
+            checked_at=_current_time(),
         )
     except MachineError as error:
         return replace(visit, ssh=ReadinessCheck(_SSH, False, str(error)))
-    login = ReadinessCheck(
-        _SSH, True, f"Verified agent at /home/agent on {record.name}"
-    )
 
-    try:
-        host = observe_host(record, ssh)
-    except GuestSSHError as error:
-        host = ReadinessCheck(_HOST, None, str(error))
-    agent = observe_agent(ssh.run)
-    gateway_absent = False
-    try:
-        gateway = observe_openclaw(ssh)
-        gateway_absent = gateway.passed is None
-    except GuestSSHError as error:
-        gateway = ReadinessCheck(GATEWAY, None, str(error))
     checked_at = _current_time()
     visit = replace(
         visit,
-        ssh=login,
-        host=host,
-        agent=agent,
         gateway=gateway,
-        gateway_absent=gateway_absent,
+        gateway_absent=gateway.passed is None,
         checked_at=checked_at,
     )
-    if host.passed:
+    if visit.host.passed:
         try:
             return replace(visit, last_success_at=_save_success(record, checked_at))
         except MachineError as error:

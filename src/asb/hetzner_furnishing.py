@@ -164,10 +164,7 @@ def observe_agent(run: AdminSSH) -> ReadinessCheck:
     command = shlex.join(
         ["/bin/bash", "--login", "-ic", _resource("verify.sh"), "asb", lock_digest]
     )
-    try:
-        result = run("agent", command, timeout=30)
-    except GuestSSHError as error:
-        return ReadinessCheck(_NAME, None, str(error))
+    result = run("agent", command, timeout=30)
     if result.returncode:
         return ReadinessCheck(_NAME, False, _detail(result))
     return ReadinessCheck(_NAME, True, "Verified in a fresh agent login.")
@@ -182,13 +179,20 @@ def _agent_progress_messages() -> set[str]:
     return messages
 
 
+def _observe_furnishing(run: AdminSSH) -> ReadinessCheck:
+    try:
+        return observe_agent(run)
+    except GuestSSHError as error:
+        return ReadinessCheck(_NAME, None, str(error))
+
+
 def furnish_agent(
     run: AdminSSH, progress: SetupProgress | None = None
 ) -> ReadinessCheck:
     """Furnish an independently verified host. Completed steps can be reused."""
     if progress is not None:
         progress.step("Checking agent login")
-    current = observe_agent(run)
+    current = _observe_furnishing(run)
     if current.passed is not False:
         return current
 
@@ -217,4 +221,4 @@ def furnish_agent(
 
     if progress is not None:
         progress.step("Verify fresh agent login")
-    return observe_agent(run)
+    return _observe_furnishing(run)
