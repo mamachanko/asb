@@ -414,6 +414,11 @@ def list_machines(ctx: typer.Context) -> None:
     Console(highlight=False, markup=False).print(table)
 
 
+def _machine_choice_label(record: MachineRecord) -> str:
+    context = f" · {record.context}" if record.backend == "docker" else ""
+    return f"{record.name} · {record.backend.capitalize()}{context}"
+
+
 def _choose_machine(
     ctx: typer.Context, command: str, candidates: list[MachineRecord]
 ) -> MachineRecord:
@@ -425,8 +430,7 @@ def _choose_machine(
         raise typer.Exit(2)
 
     for index, record in enumerate(candidates, 1):
-        context = f" · {record.context}" if record.backend == "docker" else ""
-        typer.echo(f"  {index}. {record.name} · {record.backend.capitalize()}{context}")
+        typer.echo(f"  {index}. {_machine_choice_label(record)}")
     while True:
         choice = typer.prompt("Sandbox", type=int)
         if 1 <= choice <= len(candidates):
@@ -635,20 +639,53 @@ def delete(
     typer.echo(f"{result} {deletion.name} ({deletion.machine_id}).")
 
 
+def _choose_status(
+    ctx: typer.Context, records: list[MachineRecord]
+) -> MachineRecord | None:
+    if len(records) > 1 and supports_interactive_screen():
+        choice = choose_menu(
+            "Inspect a sandbox",
+            [_machine_choice_label(record) for record in records],
+            footer="↑ ↓ move · Enter or click select · Esc cancel",
+        )
+        return records[choice] if choice is not None else None
+    try:
+        return _choose_machine(ctx, "status", records)
+    except (typer.Abort, KeyboardInterrupt):
+        return None
+
+
 @machine_app.command()
 def status(
     ctx: typer.Context,
-    selector: Annotated[
-        str,
-        typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices),
-    ],
+    selector: Selector = None,
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine status as JSON.")
     ] = False,
 ) -> None:
-    """Show live provider state, setup progress, and last readiness result."""
+    """Show live provider state, setup progress, and last readiness result.
+
+    Omit the name or ID in a terminal to select from the inventory.
+    """
+    picked = selector is None
     with _report_error():
-        result = status_machine(Inventory.discover(ctx.obj), selector)
+        with redirect_stdout(sys.stderr) if picked and json_output else nullcontext():
+            if picked and not _terminal():
+                raise typer.BadParameter(
+                    "Provide a sandbox name or ID outside a terminal."
+                )
+            inventory = Inventory.discover(ctx.obj)
+            if selector is None:
+                records = inventory.records()
+                if not records:
+                    _empty_inventory(ctx, inventory)
+                    return
+                record = _choose_status(ctx, records)
+                if record is None:
+                    typer.echo("Cancelled.")
+                    return
+                selector = record.id
+        result = status_machine(inventory, selector, stable_id_only=picked)
     if json_output:
         typer.echo(json.dumps(asdict(result), indent=2))
         return

@@ -71,9 +71,11 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
+In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal.
+
 Incomplete setup shows its stage or the saved failure and a command to resume setup. For Docker, `baseline` means setup completed and readiness verification can be retried. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
 
-Use `--json` for a single JSON object on stdout.
+Use `--json` for a single JSON object on stdout. Interactive prompts and guidance go to stderr.
 
 ```sh
 asb machine status sandbox --json

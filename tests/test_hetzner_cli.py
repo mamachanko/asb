@@ -13,6 +13,7 @@ import subprocess
 import sys
 import termios
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from time import sleep
 from urllib import request
@@ -21,7 +22,7 @@ import pytest
 from pty_terminal import Terminal
 from typer.testing import CliRunner
 
-from asb import machine_cli
+from asb import machine, machine_cli
 from asb.cli import app
 
 runner = CliRunner()
@@ -290,7 +291,9 @@ def subprocess_cloud(tmp_path, catalog):
                     process.kill()
 
     @contextmanager
-    def interactive(*args, width=118, height=25, term="xterm-256color"):
+    def interactive(
+        *args, width=118, height=25, term="xterm-256color", capture_stdout=False
+    ):
         master, child = pty.openpty()
         fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         with subprocess.Popen(
@@ -298,7 +301,7 @@ def subprocess_cloud(tmp_path, catalog):
             cwd=tmp_path,
             env={**env, "TERM": term},
             stdin=child,
-            stdout=child,
+            stdout=subprocess.PIPE if capture_stdout else child,
             stderr=child,
         ) as process:
             os.close(child)
@@ -311,6 +314,173 @@ def subprocess_cloud(tmp_path, catalog):
 
     asb.dashboard = interactive
     return asb, cloud_file
+
+
+@pytest.fixture
+def status_inventory(tmp_path, subprocess_cloud):
+    asb, cloud_file = subprocess_cloud
+    project = tmp_path / "chosen inventory"
+    docker = machine.MachineRecord(
+        id="b" * 32,
+        name="stopped",
+        context="recorded",
+        daemon_id="fixture-engine",
+        endpoint="unix:///fixture.sock",
+        inventory_id="c" * 32,
+        root=project,
+        provider_id="d" * 64,
+        step="ready",
+    )
+    hetzner = machine.MachineRecord(
+        id="a" * 32,
+        name=docker.id,
+        context="hetzner",
+        daemon_id=None,
+        endpoint=None,
+        inventory_id=docker.inventory_id,
+        root=project,
+        backend="hetzner",
+        image=machine.HETZNER_IMAGE,
+        hetzner=machine.HetznerAllocation(
+            location="fsn1",
+            server_type="cx33",
+            architecture="x86",
+            currency="USD",
+            server_monthly="11.20",
+            ipv4_monthly="0.60",
+            ipv6_monthly="0",
+            ipv4_enabled=True,
+            ipv6_enabled=True,
+            ssh_public_key_path="/fixture/id_ed25519.pub",
+            ssh_key_fingerprint="fixture",
+        ),
+    )
+    docker.path.parent.mkdir(parents=True)
+    for record in (docker, hetzner):
+        persisted = asdict(record)
+        del persisted["root"]
+        record.path.write_text(json.dumps(persisted))
+    docker_bin = tmp_path / "docker"
+    fixture = Path(__file__).parent / "fixtures" / "docker_status.py"
+    docker_bin.write_text(f"#!{sys.executable}\n" + fixture.read_text())
+    docker_bin.chmod(0o700)
+    docker_state = {
+        "Id": docker.provider_id,
+        "Config": {
+            "Labels": {
+                "dev.asb.inventory": docker.inventory_id,
+                "dev.asb.machine": docker.id,
+            }
+        },
+        "State": {"Status": "exited"},
+    }
+    (tmp_path / "docker-status.json").write_text(json.dumps(docker_state))
+    (tmp_path / "provider-requests").touch()
+    return asb, cloud_file, docker, hetzner
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_terminal_status_picks_exact_record_in_explicit_project(
+    tmp_path, status_inventory, json_output
+):
+    asb, cloud_file, docker, hetzner = status_inventory
+    before = [path.read_bytes() for path in (cloud_file, docker.path, hetzner.path)]
+    args = ("--project", str(docker.root), "status")
+    if json_output:
+        args += ("--json",)
+    provider_requests = tmp_path / "provider-requests"
+    with asb.dashboard(*args, capture_stdout=json_output) as terminal:
+        terminal.wait_for(
+            "Inspect a sandbox",
+            "stopped · Docker",
+            f"{hetzner.name} · Hetzner",
+            frame=True,
+        )
+        assert provider_requests.read_text() == ""
+        if json_output:
+            terminal.click(f"{hetzner.name} · Hetzner")
+            stdout, _ = terminal.process.communicate(timeout=5)
+            assert json.loads(stdout) == {
+                "name": hetzner.name,
+                "id": hetzner.id,
+                "backend": "hetzner",
+                "context": "hetzner",
+                "provider_id": None,
+                "state": "pending",
+                "setup_step": "intent",
+                "setup_detail": "Allocation has not completed.",
+                "readiness": "unknown",
+                "checked_at": None,
+            }
+            assert "/servers?" in provider_requests.read_text()
+            assert "docker " not in provider_requests.read_text()
+        else:
+            terminal.send(b"\x1b[B\r")
+            terminal.wait_for("Stopped", docker.provider_id)
+            assert (
+                f"docker --context recorded container inspect {docker.provider_id}"
+                in (provider_requests.read_text())
+            )
+            assert "/servers?" not in provider_requests.read_text()
+        assert terminal.process.wait(timeout=5) == 0
+    assert [
+        path.read_bytes() for path in (cloud_file, docker.path, hetzner.path)
+    ] == before
+
+
+@pytest.mark.parametrize("backend", ["docker", "hetzner"])
+def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
+    status_inventory, backend
+):
+    asb, _, docker, hetzner = status_inventory
+    if backend == "docker":
+        hetzner.path.unlink()
+        expected = ("Stopped", docker.id)
+    else:
+        docker.path.unlink()
+        expected = ("Incomplete (intent)", f"create --resume {hetzner.id}")
+    with asb.dashboard("--project", str(docker.root), "status") as terminal:
+        transcript = terminal.wait_for(*expected)
+        assert terminal.process.wait(timeout=5) == 0
+    assert "Inspect a sandbox" not in transcript
+    assert "Sandbox:" not in transcript
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_terminal_status_without_selection_leaves_json_stdout_empty(
+    tmp_path, status_inventory, empty
+):
+    asb, _, docker, _ = status_inventory
+    project = docker.root
+    if empty:
+        project = tmp_path / "empty project"
+        project.mkdir()
+    with asb.dashboard(
+        "--project", str(project), "status", "--json", capture_stdout=True
+    ) as terminal:
+        if empty:
+            terminal.wait_for(f"No sandboxes in {project / '.asb'}.", "Create one with")
+        else:
+            terminal.wait_for("Esc cancel", frame=True)
+            terminal.send(b"\x1b")
+            terminal.wait_for("Cancelled.")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 0
+    assert stdout == b""
+    assert (tmp_path / "provider-requests").read_text() == ""
+
+
+def test_status_still_rejects_an_explicit_ambiguous_selector(
+    tmp_path, status_inventory
+):
+    asb, _, docker, _ = status_inventory
+    code, stdout, stderr = asb(
+        "--project", str(docker.root), "status", docker.id, "--json"
+    )
+    assert code == 1
+    assert stdout == ""
+    assert "No unique recorded machine matches" in stderr
+    assert (tmp_path / "provider-requests").read_text() == ""
 
 
 @pytest.mark.parametrize("project_label", [None, "misleading-billing-project"])

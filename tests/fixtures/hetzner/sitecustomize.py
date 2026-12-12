@@ -24,6 +24,10 @@ def simulate_provider(req, *, timeout):
     }
     url = urlsplit(req.full_url)
     assert (url.scheme, url.netloc) == ("https", "api.hetzner.cloud")
+    trace = root / "provider-requests"
+    if trace.exists():
+        with trace.open("a") as stream:
+            print(req.full_url, file=stream)
     path = url.path.removeprefix("/v1/")
     resources_path, _, native_id = path.partition("/")
     if resources_path in {"servers", "firewalls", "primary_ips"}:
