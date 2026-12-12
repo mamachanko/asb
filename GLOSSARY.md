@@ -1,0 +1,17 @@
+# ASB machines
+
+ASB creates and manages machines for running agents.
+
+## Language
+
+**Machine**
+
+A named environment managed by ASB. A **Machine** can be a Docker container or a cloud server.
+
+**Host verification**
+
+The check that a returning server presents the identity remembered for this **Machine**. It is separate from checking who may sign in.
+
+**Hetzner project**
+
+The billing and resource boundary selected by the active Hetzner API token when creating a **Machine**. A locally entered name cannot select or verify the project.

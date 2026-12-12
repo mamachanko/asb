@@ -23,10 +23,6 @@ from asb.machine import (
 from asb.ssh_identity import AgentIdentity, load_operator_key, saved_agent_identity
 
 
-class HostKeyRequired(MachineError):
-    """The operator needs to obtain the fingerprint from the provider console."""
-
-
 def _guest_endpoint(record: MachineRecord) -> tuple[HetznerAllocation, str]:
     allocation = record.hetzner
     if allocation is None or allocation.address is None or record.provider_id is None:
@@ -51,10 +47,8 @@ def guest_session(record: MachineRecord) -> GuestSSH:
     """Construct the pinned session for a machine with verified provider identity."""
     allocation, address = _guest_endpoint(record)
     if allocation.host_public_key is None:
-        raise HostKeyRequired(
-            "Open this server in the authenticated Hetzner Console. Save the two "
-            "login banner lines beginning 'ASB machine' and 'ASB host key' in a file "
-            "and pass it with --host-key-console. Wait for the banner on first boot."
+        raise MachineError(
+            f"Run asb machine create --resume {record.id} to verify access."
         )
     identity = _login_identity(record, allocation)
     return GuestSSH(record.id, address, identity, allocation.host_public_key)
@@ -62,8 +56,6 @@ def guest_session(record: MachineRecord) -> GuestSSH:
 
 def _pin_guest(record: MachineRecord, host_key_console: Path | str | None) -> GuestSSH:
     allocation, address = _guest_endpoint(record)
-    if allocation.host_public_key is not None or host_key_console is None:
-        return guest_session(record)
     banner = host_key_console
     if isinstance(host_key_console, Path):
         try:
@@ -72,8 +64,17 @@ def _pin_guest(record: MachineRecord, host_key_console: Path | str | None) -> Gu
             raise MachineError(
                 f"Cannot read the host key console lines at {host_key_console}."
             ) from error
+    if allocation.host_public_key is not None:
+        ssh = guest_session(record)
+        if banner is not None:
+            ssh.verify_console(banner)
+        return ssh
     identity = _login_identity(record, allocation)
-    ssh = GuestSSH.from_console(record.id, address, identity, banner)
+    ssh = (
+        GuestSSH.discover(record.id, address, identity)
+        if banner is None
+        else GuestSSH.from_console(record.id, address, identity, banner)
+    )
     allocation.host_public_key = ssh.host_public_key
     _save(record)
     return ssh
@@ -134,8 +135,13 @@ def _complete_host(
     host_key_console: Path | str | None,
 ) -> GuestSSH:
     """Continue by observing cloud-init. Neither this run nor resume starts updates."""
+    allocation, _ = _guest_endpoint(record)
     if progress:
-        progress.step("Verifying the recorded SSH host key")
+        progress.step(
+            "Using the recorded SSH host key"
+            if allocation.host_public_key is not None
+            else "Waiting for the first SSH host key"
+        )
     ssh = _pin_guest(record, host_key_console)
 
     if progress:
@@ -164,8 +170,6 @@ def _complete_host(
     if progress:
         progress.step("Verifying guest accounts, SSH policy and fresh logins")
     _verify_access(record, ssh)
-    allocation = record.hetzner
-    assert allocation is not None
     allocation.host_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
     allocation.reboot_pending = boot.reboot_pending
     record.step = "baseline"
@@ -181,7 +185,7 @@ def complete_hetzner_setup(
     progress: SetupProgress | None,
     host_key_console: Path | str | None,
 ) -> None:
-    """Verify setup with the pinned key or trusted banner text or file."""
+    """Pin and verify the checked allocation while holding its machine lock."""
     ssh = _complete_host(record, progress, host_key_console)
     try:
         agent = furnish_agent(ssh.run, progress)

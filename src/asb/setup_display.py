@@ -138,7 +138,7 @@ class _Display:
 
 @contextmanager
 def setup_display(
-    verbose: bool, *, screen_title: str = "Allocating on Hetzner Cloud"
+    verbose: bool, *, screen_title: str = "Setting up Hetzner machine"
 ) -> Iterator[SetupProgress]:
     screen = current_screen_fd() is not None
     display = _Display(

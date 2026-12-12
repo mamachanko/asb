@@ -1,6 +1,6 @@
 # Verify the Ubuntu guest before setup
 
-When ASB reports a Hetzner server ID, the VPS has been created and billing has started. Cloud-init runs on the VPS even if you close your terminal. ASB waits for you to verify the server’s identity before it signs in to check the updates or furnish the agent environment. Resume the recorded machine by name or ID.
+When ASB reports a Hetzner server ID, the VPS has been created and billing has started. Cloud-init runs on the VPS even if you close your terminal. ASB verifies the allocation and records the guest’s first SSH host key before it signs in to check updates and furnish the agent environment. Resume the recorded machine by name or ID.
 
 Ubuntu generates a new Ed25519 SSH host key on first boot. The cloud-init seed
 contains the machine name and stable asb ID, one operator public key, and the
@@ -9,28 +9,23 @@ their own machine. The provider API token stays with the provider client.
 
 ## First connection
 
-1. Match the project, server ID and current SSH address to the machine record.
-   The guide links to the authenticated Hetzner Console. Choose **Set Console
-   project link** and enter the Console project URL or numeric ID to get a
-   direct link to the server overview. Open the VNC console using the Console
-   icon on that page. In a disposable VM, use the console for the VM you booted.
-2. Read the `ASB machine` and `ASB host key` lines from the login screen. You can read these public lines before logging in. The host key identifies the server. The SSH key you chose during creation identifies you to that server. The
-   first line must contain the stable asb ID from the record. The second line
-   contains the SHA256 fingerprint of the guest's Ed25519 host public key.
-3. Choose **Enter console banner** in the guide. Type or paste both lines and
-   choose **Verify host identity and continue**. To finish later, save both
-   lines in `host-key.txt` and run
-   `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`
-   from the same project directory.
-   ASB compares the console fingerprint to the candidate key from the SSH probe.
-   If the ID or key differs, recheck the selected server and its console.
-4. If monitoring is interrupted after the key is verified, run
-   `asb machine create --resume NAME_OR_ID`. This uses the verified key and
-   checks cloud-init and the package outcome. A changed key stops SSH before login.
+ASB checks that the Hetzner API reports the recorded server, ownership and SSH
+address and that the local OpenTofu state binds the expected resources. It waits
+up to one minute for an Ed25519 host key, then saves that key under the machine’s
+stable ASB ID before attempting any login. If discovery or setup is interrupted,
+run `asb machine create --resume NAME_OR_ID` from the project directory. SSH
+requires the saved key on every connection and stops if it changes.
 
-The host key is public. Read it through the provider or hypervisor console,
-whose connection you already trust. SSH output is only a network-key candidate.
-The provider-side identity and firewall checks are part of the allocation flow.
+The Hetzner API verifies the allocation. A party intercepting the initial SSH
+connection could present its own key and cause ASB to trust it. ASB accepts this
+risk for personal, disposable machines to allow unattended setup. See the
+[host key decision](adr/0001-first-contact.md).
+
+To check the first key against the console, save the `ASB machine` and
+`ASB host key` lines from the authenticated Hetzner Console login screen in
+`host-key.txt`. Then run
+`asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`.
+ASB checks the stable ASB ID and the Ed25519 fingerprint before login.
 
 ## Verify both roles
 

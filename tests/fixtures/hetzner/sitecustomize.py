@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+from itertools import count
 from pathlib import Path
 from urllib import request
 from urllib.error import HTTPError
@@ -91,3 +92,12 @@ def simulate_lost_destroy_response(command, *args, **kwargs):
 
 
 subprocess.run = simulate_lost_destroy_response
+
+
+guest = root / "guest.json"
+if guest.is_file() and json.loads(guest.read_text())["mode"] == "scan-timeout":
+    from asb import hetzner_guest
+
+    ticks = count(step=8)
+    hetzner_guest.monotonic = lambda: next(ticks)
+    hetzner_guest.sleep = lambda seconds: None

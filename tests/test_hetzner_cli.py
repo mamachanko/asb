@@ -221,6 +221,9 @@ def subprocess_cloud(tmp_path, catalog):
             {"servers": [], "firewalls": [], "applies": 0, "mode": "lose-response"}
         )
     )
+    (tmp_path / "guest.json").write_text(
+        json.dumps({"mode": "completed", "commands": []})
+    )
     (tmp_path / "catalog.json").write_text(json.dumps(catalog))
     env = {
         **os.environ,
@@ -387,6 +390,17 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert not (tmp_path / ".asb").exists()
     assert json.loads(cloud_file.read_text())["applies"] == 0
 
+    guest = tmp_path / "guest.json"
+    guest.write_text(
+        json.dumps(
+            {
+                "mode": "completed",
+                "commands": [],
+                "identity": chosen,
+                "socket": str(socket),
+            }
+        )
+    )
     with asb.dashboard(*args) as terminal:
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.send(b"\r")
@@ -424,24 +438,12 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         else:
             terminal.send(b"\r")
         terminal.wait_for(
-            "Allocating on Hetzner Cloud", "Creating Hetzner SSH firewall."
+            "Setting up Hetzner machine", "Creating Hetzner SSH firewall."
         )
         assert b"\x1b[?1049l" not in terminal.output
         (tmp_path / "allow-apply").touch()
         terminal.wait_for(
-            "sandbox allocated on Hetzner Cloud.",
-            "Waiting for host identity",
-            "console.hetzner.com",
-            "ASB verification is pending",
-            "--host-key-console host-key.txt",
-            "Finish later",
-            frame=True,
-        )
-        assert b"\x1b[?1049l" not in terminal.output
-        start = len(terminal.output)
-        terminal.click("Finish later")
-        terminal.wait_for(
-            "Resume with:", "--host-key-console host-key.txt", from_byte=start
+            "sandbox allocated on Hetzner Cloud.", "Agent environment ready"
         )
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
@@ -455,29 +457,12 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert saved["hetzner"]["ssh_key_fingerprint"] == fingerprint
     assert str(socket) not in record.read_text()
     machine_id = saved["id"]
-    console = tmp_path / "host-key.txt"
-    console.write_text(
-        f"ASB machine {machine_id}\n"
-        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
-    )
-
     new_socket = tmp_path / "new agent.sock"
     socket.rename(new_socket)
     configure_agent(new_socket)
-    guest = tmp_path / "guest.json"
-    guest.write_text(
-        json.dumps(
-            {
-                "mode": "completed",
-                "commands": [],
-                "identity": chosen,
-                "socket": str(new_socket),
-            }
-        )
-    )
-    code, stdout, stderr = asb(
-        "create", "--resume", machine_id, "--host-key-console", str(console)
-    )
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "socket": str(new_socket)}))
+    code, stdout, stderr = asb("create", "--resume", machine_id)
     assert code == 0, stdout + stderr
     assert "Agent environment ready" in stdout
     code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
@@ -486,7 +471,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     commands = json.loads(guest.read_text())["commands"]
     assert {"admin-policy", "agent-policy", "agent-shell"} <= set(commands)
     queries = (tmp_path / "agent-queries").read_text().splitlines()
-    assert queries == [str(socket), str(socket), str(new_socket), str(new_socket)]
+    assert queries == [str(socket)] * 3 + [str(new_socket)] * 2
 
     new_socket.write_text(f"{first} First key\n")
     code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
@@ -497,14 +482,18 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert json.loads(guest.read_text())["commands"] == commands
 
 
-def test_guided_hetzner_create_can_verify_the_console_banner_without_a_file(
+def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
     tmp_path, subprocess_cloud
 ):
     asb, cloud_file = subprocess_cloud
     cloud = json.loads(cloud_file.read_text())
     cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
     guest = tmp_path / "guest.json"
-    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
+    guest.write_text(
+        json.dumps({"mode": "completed", "commands": [], "unavailable_scans": 1})
+    )
+    known_hosts = tmp_path / ".ssh" / "known_hosts"
+    known_hosts.write_text("operator known hosts\n")
     key = tmp_path / ".ssh" / "id_ed25519.pub"
 
     with asb.dashboard(
@@ -524,69 +513,127 @@ def test_guided_hetzner_create_can_verify_the_console_banner_without_a_file(
             "Review machine", "> Create machine", "Enter or click select", frame=True
         )
         terminal.click("> Create machine")
-        terminal.wait_for(
-            "Waiting for host identity",
-            "https://console.hetzner.com/projects",
-            "Set Console project link",
-            "--host-key-console host-key.txt",
-            frame=True,
-        )
-        cloud = json.loads(cloud_file.read_text())
-        [server] = cloud["servers"]
-        machine_id = server["labels"]["dev.asb.machine"]
-        record = tmp_path / ".asb" / "machines" / f"{machine_id}.json"
-        terminal.click("Set Console project link")
-        terminal.wait_for("Hetzner Console project URL or ID", frame=True)
-        impostor_url = b"https://console.hetzner.com.evil.example/projects/123"
-        terminal.send(impostor_url + b"\r")
-        terminal.wait_for("Enter the numeric project ID", frame=True)
-        terminal.send(
-            b"\x7f" * len(impostor_url)
-            + b"https://console.hetzner.com/projects/123/servers\r"
-        )
-        terminal.wait_for(
-            f"https://console.hetzner.com/projects/123/servers/{server['id']}/overview",
-            "Enter console banner",
-            frame=True,
-        )
-
-        terminal.click("Enter console banner")
-        terminal.wait_for("Enter the ASB machine line", frame=True)
-        terminal.send(b"\x1b")
-        terminal.wait_for("Waiting for host identity", frame=True)
-        assert json.loads(guest.read_text())["commands"] == []
-
-        for fingerprint in ("Z", "y"):
-            terminal.click("Enter console banner")
-            terminal.wait_for("Enter the ASB machine line", frame=True)
-            terminal.send(
-                f"ASB machine {machine_id}\rASB host key "
-                f"SHA256:{fingerprint}Hw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\r".encode()
-            )
-            terminal.wait_for(
-                "Trust this Hetzner Console banner?",
-                "Verify host identity and continue",
-                frame=True,
-            )
-            assert not json.loads(record.read_text())["hetzner"]["host_public_key"]
-            terminal.click("Verify host identity and continue")
-            if fingerprint == "Z":
-                terminal.wait_for("Guest SSH host key fingerprint mismatch", frame=True)
-                assert json.loads(guest.read_text())["commands"] == ["keyscan"]
-                assert not json.loads(record.read_text())["hetzner"]["host_public_key"]
-
         terminal.wait_for("Host ready", "Agent environment ready")
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
         assert terminal.output.count(b"\x1b[?1049l") == 1
-    assert not (tmp_path / "host-key.txt").exists()
-    assert json.loads(record.read_text())["hetzner"]["host_public_key"]
-    assert json.loads(cloud_file.read_text()) == cloud
+
+    cloud = json.loads(cloud_file.read_text())
+    [server] = cloud["servers"]
+    machine_id = server["labels"]["dev.asb.machine"]
+    record = tmp_path / ".asb" / "machines" / f"{machine_id}.json"
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"].startswith(
+        "ssh-ed25519 "
+    )
+    assert known_hosts.read_text() == "operator known hosts\n"
     assert cloud["applies"] == 1
+    assert json.loads(guest.read_text())["commands"][:5] == [
+        "keyscan",
+        "keyscan",
+        "observe",
+        "admin-policy",
+        "agent-policy",
+    ]
     code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
     assert code == 0, stdout + stderr
     assert stdout == "agent /home/agent sandbox\n"
-    assert json.loads(guest.read_text())["commands"].count("keyscan") == 2
+
+
+@pytest.fixture
+def unpinned_hetzner(tmp_path, subprocess_cloud):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    guest = tmp_path / "guest.json"
+    guest.write_text(json.dumps({"mode": "scan-timeout", "commands": []}))
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+    assert code == 1, transcript
+    assert "Timed out waiting for an Ed25519 guest SSH host key" in transcript
+    [record] = (tmp_path / ".asb" / "machines").glob("*.json")
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"] is None
+    assert f"create --resume {record.stem}" in transcript
+    assert "--host-key-console" not in transcript
+    commands = json.loads(guest.read_text())["commands"]
+    assert len(commands) > 1 and set(commands) == {"keyscan"}
+    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
+    return asb, cloud_file, guest, record.stem
+
+
+def test_hetzner_resume_requires_an_existing_opentofu_binding(unpinned_hetzner):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    state = tofu / "terraform.tfstate"
+    state.unlink()
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "OpenTofu state differs from the recorded allocation" in stderr
+    assert not state.exists()
+    assert json.loads(guest.read_text())["commands"] == []
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"] is None
+    assert json.loads(cloud_file.read_text())["applies"] == 1
+
+
+@pytest.mark.parametrize(
+    ("changed_field", "message"),
+    [("labels", "ownership is ambiguous"), ("address", "SSH address differs")],
+)
+def test_hetzner_resume_verifies_provider_ownership_and_address_before_ssh(
+    unpinned_hetzner, changed_field, message
+):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    original_cloud = cloud_file.read_text()
+    cloud = json.loads(original_cloud)
+    [server] = cloud["servers"]
+    if changed_field == "labels":
+        server["labels"]["dev.asb.machine"] = "0" * 32
+    else:
+        server["public_net"]["ipv4"]["ip"] = "192.0.2.90"
+    cloud_file.write_text(json.dumps(cloud))
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert message in stderr
+    assert json.loads(guest.read_text())["commands"] == []
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"] is None
+
+    cloud_file.write_text(original_cloud)
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 0, stdout + stderr
+    assert "Agent environment ready" in stdout
+    assert cloud_file.read_text() == original_cloud
+
+
+def test_hetzner_key_swap_after_discovery_rejects_the_first_login(unpinned_hetzner):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
+    other_key = " ".join(
+        (guest.parent / ".ssh" / "id_ed25519.pub").read_text().split()[:2]
+    )
+    guest.write_text(
+        json.dumps({"mode": "completed", "commands": [], "host_key": other_key})
+    )
+    record, _ = _deletion_paths(cloud_file, machine_id)
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "Host key verification failed" in stderr
+    original_pin = json.loads(record.read_text())["hetzner"]["host_public_key"]
+    assert original_pin and original_pin != other_key
+    assert json.loads(guest.read_text())["commands"] == ["keyscan", "host-key-rejected"]
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "Host key verification failed" in stderr
+    assert json.loads(guest.read_text())["commands"] == [
+        "keyscan",
+        "host-key-rejected",
+        "host-key-rejected",
+    ]
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"] == original_pin
+    assert json.loads(cloud_file.read_text())["applies"] == 1
 
 
 def test_review_changes_offer_and_cancels_with_one_compact_screen(
@@ -674,18 +721,43 @@ def ready_hetzner(tmp_path, subprocess_cloud):
     assert code == 0, transcript
     cloud = json.loads(cloud_file.read_text())
     machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
-    console = tmp_path / "host-key.txt"
-    console.write_text(
-        f"ASB machine {machine_id}\n"
-        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
-    )
-    guest = tmp_path / "guest.json"
-    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
-    code, stdout, stderr = asb(
-        "create", "--resume", machine_id, "--host-key-console", str(console)
-    )
+    assert "Agent environment ready" in transcript
+    return asb, cloud_file, tmp_path / "guest.json", machine_id
+
+
+def test_reused_hetzner_name_and_address_get_a_new_pin(ready_hetzner):
+    asb, cloud_file, guest, old_id = ready_hetzner
+    old_record, _ = _deletion_paths(cloud_file, old_id)
+    old = json.loads(old_record.read_text())["hetzner"]
+    code, stdout, stderr = asb("delete", old_id, "--yes")
     assert code == 0, stdout + stderr
-    return asb, cloud_file, guest, machine_id
+    other_key = " ".join(
+        (guest.parent / ".ssh" / "id_ed25519.pub").read_text().split()[:2]
+    )
+    guest.write_text(
+        json.dumps(
+            {
+                "mode": "completed",
+                "commands": [],
+                "scan_key": other_key,
+                "host_key": other_key,
+            }
+        )
+    )
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+    assert code == 0, transcript
+    assert "Agent environment ready" in transcript
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["applies"] == 2
+    [server] = cloud["servers"]
+    new_id = server["labels"]["dev.asb.machine"]
+    assert new_id != old_id
+    new_record, _ = _deletion_paths(cloud_file, new_id)
+    new = json.loads(new_record.read_text())["hetzner"]
+    assert new["address"] == old["address"]
+    assert new["host_public_key"] == other_key != old["host_public_key"]
 
 
 def test_codex_device_login_streams_guest_output_and_exit_status(ready_hetzner):
@@ -973,27 +1045,6 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
     asb, cloud_file = subprocess_cloud
     cloud = json.loads(cloud_file.read_text())
     cloud_file.write_text(json.dumps({**cloud, "mode": "progress"}))
-    with asb.dashboard(
-        "create", "--backend", "hetzner", "--name", "sandbox", "--verbose", term="dumb"
-    ) as terminal:
-        terminal.wait_for("Review this offer?")
-        terminal.send(b"\n")
-        terminal.wait_for("Create machine?")
-        terminal.send(b"y\n")
-        terminal.wait_for("Creating Hetzner SSH firewall")
-        assert terminal.process.poll() is None
-        (tmp_path / "allow-apply").touch()
-        terminal.wait_for("sandbox allocated on Hetzner Cloud.")
-        assert terminal.process.wait(timeout=5) == 0
-        assert b"fixture-token" not in terminal.output
-
-    server = json.loads(cloud_file.read_text())["servers"][0]
-    machine_id = server["labels"]["dev.asb.machine"]
-    console = tmp_path / "host-key.txt"
-    console.write_text(
-        f"ASB machine {machine_id}\n"
-        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
-    )
     guest = tmp_path / "guest.json"
     guest.write_text(
         json.dumps(
@@ -1006,16 +1057,20 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
         )
     )
     with asb.dashboard(
-        "create",
-        "--resume",
-        "sandbox",
-        "--host-key-console",
-        str(console),
-        "--verbose",
-        term="dumb",
+        "create", "--backend", "hetzner", "--name", "sandbox", "--verbose", term="dumb"
     ) as terminal:
+        terminal.wait_for("Review this offer?")
+        terminal.send(b"\n")
+        terminal.wait_for("Create machine?")
+        terminal.send(b"y\n")
+        terminal.wait_for("Creating Hetzner SSH firewall")
+        assert terminal.process.poll() is None
+        (tmp_path / "allow-apply").touch()
         terminal.wait_for("Installing yq 4.52.2.")
         assert terminal.process.poll() is None
+        code, stdout, stderr = asb("create", "--resume", "sandbox")
+        assert code == 1, stdout + stderr
+        assert "Machine inventory is busy" in stderr
         code, stdout, stderr = asb("status", "sandbox", "--json")
         assert code == 0, stdout + stderr
         status = json.loads(stdout)
@@ -1029,6 +1084,7 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
         terminal.wait_for("yq 4.52.2 installed.", "Agent environment ready")
         assert terminal.process.wait(timeout=5) == 0
         assert b"guest-private-secret" not in terminal.output
+        assert b"fixture-token" not in terminal.output
 
 
 def test_uncertain_purchase_can_reconcile_owned_resources_with_a_rotated_token(
@@ -1056,12 +1112,12 @@ def test_uncertain_purchase_can_reconcile_owned_resources_with_a_rotated_token(
     assert legacy_label not in stdout + stderr
 
     code, stdout, stderr = asb("create", "--resume", "sandbox", token="rotated-token")
-    assert code == 1, stdout + stderr
-    assert "Open this server in the authenticated Hetzner Console" in stderr
+    assert code == 0, stdout + stderr
+    assert "Agent environment ready" in stdout
     code, stdout, stderr = asb("status", "sandbox", "--json", token="rotated-token")
     assert code == 0, stdout + stderr
     status = json.loads(stdout)
-    assert (status["provider_id"], status["setup_step"]) == ("914", "allocated")
+    assert (status["provider_id"], status["setup_step"]) == ("914", "ready")
     assert status["context"] == legacy_label
 
     code, stdout, stderr = asb("status", "sandbox", token="rotated-token")
@@ -1350,23 +1406,11 @@ def test_price_change_during_opentofu_plan_requires_another_confirmation(
     assert json.loads(cloud_file.read_text()) == cloud
 
 
-def test_first_boot_failure_preserves_the_pinned_allocation(tmp_path, subprocess_cloud):
-    asb, cloud_file = subprocess_cloud
+def test_first_boot_failure_preserves_the_console_verified_pin(unpinned_hetzner):
+    asb, cloud_file, guest, machine_id = unpinned_hetzner
     cloud = json.loads(cloud_file.read_text())
-    cloud["mode"] = "success"
-    cloud_file.write_text(json.dumps(cloud))
-    code, transcript, _ = asb(
-        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
-    )
-    assert code == 0, transcript
-    assert "--host-key-console host-key.txt" in transcript
-    cloud = json.loads(cloud_file.read_text())
-    machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
-    code, stdout, stderr = asb("create", "--resume", machine_id)
-    assert code == 1, stdout + stderr
-    assert "--host-key-console host-key.txt" in stderr
-    guest = tmp_path / "guest.json"
     guest.write_text(json.dumps({"mode": "failed", "commands": []}))
+    tmp_path = cloud_file.parent
     console = tmp_path / "host-key.txt"
     console.write_text(
         f"ASB machine {machine_id}\n"

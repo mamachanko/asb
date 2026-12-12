@@ -1,4 +1,3 @@
-import re
 import select
 from dataclasses import replace
 from decimal import Decimal
@@ -11,7 +10,6 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from asb.create_runtime import choose_menu, prompt_value
 from asb.hetzner import (
     Offer,
     PublicNetwork,
@@ -25,7 +23,6 @@ from asb.hetzner_provision import (
     OfferChanged,
     OfferSoldOut,
     purchase_hetzner,
-    resume_hetzner,
     tofu_directory,
 )
 from asb.machine import (
@@ -33,7 +30,6 @@ from asb.machine import (
     Inventory,
     MachineError,
     MachineRecord,
-    ProvisionError,
 )
 from asb.setup_display import setup_display
 from asb.ssh_identity import (
@@ -53,7 +49,6 @@ from asb.terminal_ui import (
 )
 
 _CONSOLE_HOST = "console.hetzner.com"
-_CONSOLE_PROJECTS = f"https://{_CONSOLE_HOST}/projects"
 _REVIEW_QUIET_SECONDS = 1.0
 _BILLING_NOTICE = "Hetzner bills the project that issued HCLOUD_TOKEN."
 
@@ -493,99 +488,6 @@ def create_hetzner(
         typer.echo("Cancelled.")
 
 
-def _console_project_id(value: str) -> str:
-    value = value.strip()
-    if re.fullmatch(r"[1-9][0-9]*", value):
-        return value
-    url = re.fullmatch(
-        r"https://console\.hetzner\.(?:com|cloud)/projects/([1-9][0-9]*)(?:/[^?#]*)?",
-        value,
-    )
-    if url is not None:
-        return url[1]
-    raise MachineError("Enter the numeric project ID or its Hetzner Console URL.")
-
-
-def _read_console_banner() -> str | None:
-    lines = []
-    for prefix in ("ASB machine", "ASB host key"):
-        value = prompt_value(
-            f"Enter the {prefix} line",
-            detail=("Use the login banner in the authenticated Hetzner Console.",),
-        )
-        if value is None:
-            return None
-        lines.append(f"{prefix} {value.strip().removeprefix(prefix + ' ')}")
-    confirmed = choose_menu(
-        "Trust this Hetzner Console banner?",
-        ("Back", "Verify host identity and continue"),
-        detail=lines,
-    )
-    return "\n".join(lines) if confirmed == 1 else None
-
-
-def verify_allocation(
-    inventory: Inventory,
-    record: MachineRecord,
-    token: str,
-    resume_command: str,
-    *,
-    verbose: bool,
-) -> MachineRecord:
-    allocation = record.hetzner
-    assert allocation is not None and record.provider_id is not None
-    console_url = _CONSOLE_PROJECTS
-    notice = ""
-    while True:
-        choice = choose_menu(
-            "Waiting for host identity",
-            ("Enter console banner", "Set Console project link", "Finish later"),
-            detail=(
-                f"{record.name} allocated on Hetzner Cloud.",
-                f"Server {record.provider_id} · {allocation.address}",
-                Text(console_url, f"link {console_url}"),
-                "Find the server in the project that issued your token.",
-                "Cloud-init runs on the server. ASB verification is pending.",
-                notice or "Wait for the login banner to show both ASB lines.",
-                "To resume from a file, save both lines as host-key.txt.",
-                resume_command,
-            ),
-            footer="↑ ↓ move · Enter or click select · Esc finish later",
-        )
-        if choice in (None, 2):
-            return record
-        if choice == 1:
-            project_id = prompt_value(
-                "Hetzner Console project URL or ID",
-                detail=(
-                    "Use the project that issued your token.",
-                    f"{_CONSOLE_PROJECTS}/<project-id>/servers",
-                ),
-                validate=_console_project_id,
-            )
-            if project_id is not None:
-                console_url = (
-                    f"{_CONSOLE_PROJECTS}/{project_id}"
-                    f"/servers/{record.provider_id}/overview"
-                )
-            continue
-        banner = _read_console_banner()
-        if banner is None:
-            continue
-        try:
-            with setup_display(
-                verbose, screen_title="Verifying Hetzner setup"
-            ) as progress:
-                return resume_hetzner(inventory, record.id, token, progress, banner)
-        except ProvisionError as error:
-            allocation = error.record.hetzner
-            assert allocation is not None
-            if allocation.host_public_key is not None:
-                raise
-            record = error.record
-            notice = str(error)
-
-
 def show_allocation(record: MachineRecord) -> None:
     allocation = record.hetzner
     assert allocation is not None
@@ -603,12 +505,3 @@ def show_allocation(record: MachineRecord) -> None:
             typer.echo(
                 f"Agent environment ready · verified at {allocation.agent_verified_at}"
             )
-    else:
-        typer.echo("Waiting for host identity.")
-        typer.echo(
-            f"Go to {_CONSOLE_PROJECTS}, open the project that issued your token, "
-            f"and select server {record.provider_id}. Open its Console icon "
-            "and wait for the banner."
-        )
-        typer.echo("Save the 'ASB machine' and 'ASB host key' lines in host-key.txt.")
-        typer.echo("Cloud-init runs on the server. ASB verification is pending.")
