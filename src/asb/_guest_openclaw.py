@@ -1,5 +1,6 @@
 """Install and inspect the OpenClaw workload on an Ubuntu ASB guest."""
 
+import fcntl
 import json
 import os
 import re
@@ -84,10 +85,20 @@ class Workload:
 
     def install(self) -> None:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.directory / "install.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise WorkloadError(
+                    "An OpenClaw installation is still running. Retry after it exits."
+                ) from error
+            self._install(lock.fileno())
+
+    def _install(self, lock_fd: int) -> None:
         try:
             self._runtime_versions()
         except (OSError, WorkloadError, subprocess.TimeoutExpired):
-            self._install_runtime()
+            self._install_runtime(lock_fd)
             self._runtime_versions()
 
         self.state.mkdir(mode=0o700, exist_ok=True)
@@ -105,7 +116,7 @@ class Workload:
         self.unit.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _write_private(self.unit, self._unit_content())
 
-    def _install_runtime(self) -> None:
+    def _install_runtime(self, lock_fd: int) -> None:
         # Keep the official versioned installer and its shared policy together.
         with tempfile.TemporaryDirectory(prefix="asb-openclaw-") as directory:
             for filename, expected in _INSTALLER_CHECKSUMS.items():
@@ -165,6 +176,7 @@ class Workload:
                 text=True,
                 check=False,
                 timeout=840,
+                pass_fds=(lock_fd,),
             )
             if result.returncode:
                 raise WorkloadError(
