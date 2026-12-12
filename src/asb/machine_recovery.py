@@ -13,6 +13,25 @@ def asb_command(*args: str) -> str:
     return shlex.join((*prefix, *args))
 
 
+def _available_selectors(
+    inventory: Inventory, record: MachineRecord
+) -> tuple[str | None, str | None]:
+    others = [other for other in inventory.records() if other.id != record.id]
+    name = None if any(other.id == record.name for other in others) else record.name
+    machine_id = None if any(other.name == record.id for other in others) else record.id
+    return name, machine_id
+
+
+def shell_command(
+    inventory: Inventory, record: MachineRecord, *, explicit_project: bool
+) -> str:
+    name, machine_id = _available_selectors(inventory, record)
+    selector = name or machine_id
+    project = ("--project", str(inventory.root)) if explicit_project else ()
+    target = (selector,) if selector is not None else ()
+    return asb_command("machine", *project, "shell", *target)
+
+
 def resume_command(
     inventory: Inventory,
     record: MachineRecord,
@@ -20,27 +39,18 @@ def resume_command(
     explicit_project: bool,
     host_key_console: Path | None = None,
 ) -> str:
-    records = inventory.records()
-    if record.backend == "docker" or any(
-        other.id == record.name and other.id != record.id for other in records
-    ):
-        option = (
-            "--resume-id"
-            if any(
-                other.name == record.id and other.id != record.id for other in records
-            )
-            else "--resume"
-        )
-        selector = record.id
-    else:
-        option, selector = "--resume", record.name
+    name, machine_id = _available_selectors(inventory, record)
+    selector = machine_id if record.backend == "docker" else name or machine_id
+    option = "--resume" if selector is not None else "--resume-id"
     project = ("--project", str(inventory.root)) if explicit_project else ()
     evidence = (
         ("--host-key-console", str(host_key_console))
         if host_key_console is not None
         else ()
     )
-    return asb_command("machine", *project, "create", option, selector, *evidence)
+    return asb_command(
+        "machine", *project, "create", option, selector or record.id, *evidence
+    )
 
 
 def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | None:

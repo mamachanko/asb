@@ -52,7 +52,12 @@ from asb.machine import (
     run_machine_command,
     validate_name,
 )
-from asb.machine_recovery import asb_command, resume_command, setup_diagnostic
+from asb.machine_recovery import (
+    asb_command,
+    resume_command,
+    setup_diagnostic,
+    shell_command,
+)
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
     clear_screen_input,
@@ -490,7 +495,10 @@ def create(
             else:
                 show_allocation(record)
                 if terminal:
-                    typer.echo(f"Enter it with: {_command(ctx, 'shell', record.name)}")
+                    command = shell_command(
+                        inventory, record, explicit_project=ctx.obj is not None
+                    )
+                    typer.echo(f"Enter it with: {command}")
         else:
             _ready(ctx, record)
 
@@ -821,6 +829,8 @@ def status(
                 if record is None:
                     typer.echo("Cancelled.")
                     return
+                if len(records) > 1:
+                    record = inventory.resolve(record.id, stable_id_only=True)
         else:
             record = inventory.resolve(selector)
         result = observe_status(record)
