@@ -721,7 +721,10 @@ def observe_machine(record: MachineRecord) -> str:
 def status_machine(
     inventory: Inventory, selector: str, *, stable_id_only: bool = False
 ) -> MachineStatus:
-    record = inventory.resolve(selector, stable_id_only=stable_id_only)
+    return observe_status(inventory.resolve(selector, stable_id_only=stable_id_only))
+
+
+def observe_status(record: MachineRecord) -> MachineStatus:
     if record.backend == "hetzner":
         state = observe_machine(record)
         return MachineStatus(

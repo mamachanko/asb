@@ -71,7 +71,7 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
-In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal.
+In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal. When using `--json` without a selector in a terminal, the picker for multiple machines requires stderr to be attached to a terminal. The result is written to stdout.
 
 `asb machine ls` and `asb machine status` report recorded Hetzner setup progress without opening an SSH connection. A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
 
