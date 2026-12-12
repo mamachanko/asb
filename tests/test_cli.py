@@ -52,11 +52,23 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert result.returncode == 0, result.stderr
     assert "Agent sandboxes" in result.stdout
     assert "machine" in result.stdout
+    assert "openclaw" not in result.stdout
     assert "--version" in result.stdout
     assert "--install-completion" in result.stdout
     assert "--show-completion" in result.stdout
     assert result.stderr == ""
     assert "\x1b" not in result.stdout
+
+
+def test_missing_root_command_shows_machine_help_on_stderr() -> None:
+    result = run_cli(())
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "Usage:" in result.stderr
+    assert "machine" in result.stderr
+    assert "machine create" in result.stderr
+    assert "openclaw" not in result.stderr
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
@@ -154,6 +166,22 @@ def test_completion_script() -> None:
     assert result.returncode == 0, result.stderr
     assert "#compdef asb" in result.stdout
     assert "_ASB_COMPLETE=complete_zsh asb" in result.stdout
+    assert result.stderr == ""
+
+
+def test_root_completion_omits_openclaw() -> None:
+    result = run_cli(
+        (),
+        extra_env={
+            "_ASB_COMPLETE": "complete_bash",
+            "COMP_WORDS": "asb ",
+            "COMP_CWORD": "1",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "machine" in result.stdout.splitlines()
+    assert "openclaw" not in result.stdout.splitlines()
     assert result.stderr == ""
 
 
