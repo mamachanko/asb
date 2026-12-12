@@ -15,11 +15,21 @@ uv run asb machine shell sandbox
 uv run asb machine doctor sandbox
 ```
 
-The create guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
+At **Where should this machine run?**, press Enter to choose Docker. Pass `--backend docker` to skip this prompt. If you already passed `--name`, the guide uses that name.
+
+The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 
 Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
 
 `ls` shows live Docker state and the last recorded readiness result. Run `doctor` to check a sandbox again.
+
+## Preview a Hetzner Cloud offer
+
+In the Hetzner Console, open the target project and create a read-only token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell.
+
+Choose `hetzner` in the create guide or run `asb machine create --backend hetzner --name sandbox`. When prompted, enter the project name from the Console. You can also set `HCLOUD_PROJECT` in your shell. For redirected input or output, supply both flags and both environment variables.
+
+Hetzner prices and capacity come from the project scoped to the token. Check that the project name you entered matches the project that issued the token. The read-only preview shows an available offer and the estimated monthly total with public IPv4, IPv6, and applicable VAT. Press Enter to close the preview.
 
 ## Inspect a sandbox
 
@@ -53,7 +63,7 @@ Status exits with `0` on success, including stopped containers, incomplete setup
 
 In guided creation, press Enter to accept the preview. Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Completed operations collapse to their names and durations. On failure, the terminal keeps the tail and prints the error and resume command. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream the full setup output.
 
-Specify the backend and name to create without prompts.
+Specify the Docker backend and name to create without prompts.
 
 ```sh
 uv run asb machine create --backend docker --name sandbox

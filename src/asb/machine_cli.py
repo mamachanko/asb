@@ -13,6 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from asb.hetzner_cli import preview_offer
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -95,6 +96,7 @@ def _name_choices(ctx: typer.Context, incomplete: str) -> list[str]:
 
 class Backend(StrEnum):
     docker = "docker"
+    hetzner = "hetzner"
 
 
 def _terminal() -> bool:
@@ -130,9 +132,23 @@ def _new_name(name: str) -> str:
     return name
 
 
-def _guide(inventory: Inventory, target: DockerTarget) -> str | None:
-    typer.echo("Docker runs a sandbox on your Docker engine.")
-    name = typer.prompt("Name", default=inventory.suggest_name(), value_proc=_new_name)
+def _choose_backend() -> Backend:
+    def parse_backend(value: str) -> Backend:
+        try:
+            return Backend(value.strip().lower())
+        except ValueError as error:
+            raise typer.BadParameter("Choose docker or hetzner.") from error
+
+    typer.echo("  docker    Container on the selected Docker engine")
+    typer.echo("  hetzner   Hetzner Cloud · billable VPS")
+    return typer.prompt(
+        "Where should this machine run?",
+        default=Backend.docker.value,
+        value_proc=parse_backend,
+    )
+
+
+def _confirm_docker(inventory: Inventory, target: DockerTarget, name: str) -> bool:
     typer.echo(f"\n  Machine     {name}")
     typer.echo(f"  Runs on     Docker · {target.context} · {target.endpoint}")
     typer.echo("  Baseline    Ubuntu 24.04 · Codex · Vim")
@@ -144,10 +160,7 @@ def _guide(inventory: Inventory, target: DockerTarget) -> str | None:
         "  Files       Sandbox files survive a stop and are removed on deletion."
     )
     typer.echo(f"  Inventory   {inventory.root / '.asb'}\n")
-    if typer.confirm("Create this sandbox?", default=True):
-        return name
-    typer.echo("Cancelled.")
-    return None
+    return typer.confirm("Create this sandbox?", default=True)
 
 
 @machine_app.command("create")
@@ -164,11 +177,12 @@ def create(
     ] = None,
 ) -> None:
     """Create and verify a sandbox, or resume its setup."""
-    guided = name is None and backend is None and resume is None and _terminal()
+    incomplete = name is None or backend is None
+    guided = resume is None and incomplete and _terminal()
     if resume is not None:
         if name is not None or backend is not None:
             raise typer.BadParameter("Use --resume by itself to resume setup.")
-    elif not guided and (name is None or backend is None):
+    elif incomplete and not guided:
         typer.echo(
             "Provide --name and --backend to create a sandbox in a script.", err=True
         )
@@ -187,11 +201,19 @@ def create(
                 with setup_display(verbose) as progress:
                     record = resume_machine(inventory, resume, progress)
             else:
+                if backend is None:
+                    backend = _choose_backend()
+                if name is None:
+                    name = typer.prompt(
+                        "Name", default=inventory.suggest_name(), value_proc=_new_name
+                    )
+                if backend == Backend.hetzner:
+                    preview_offer(inventory, name, terminal=guided or _terminal())
+                    return
                 target = docker_target()
-                if guided:
-                    name = _guide(inventory, target)
-                    if name is None:
-                        return
+                if guided and not _confirm_docker(inventory, target, name):
+                    typer.echo("Cancelled.")
+                    return
                 typer.echo(
                     f"Setting up {name} on Docker context {target.context}.", err=True
                 )
