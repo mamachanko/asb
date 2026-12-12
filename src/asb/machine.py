@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Protocol
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
+HETZNER_IMAGE = "ubuntu-24.04"
 CODEX_VERSION = "0.172.0"
 LEGACY_BASELINE = "ubuntu24-operator-v1"
 BASELINE = "ubuntu24-agent-v2"
@@ -86,7 +87,7 @@ class MachineStatus:
     id: str
     backend: str
     context: str
-    provider_id: str
+    provider_id: str | None
     state: str
     setup_step: str
     setup_detail: str | None
@@ -95,12 +96,31 @@ class MachineStatus:
 
 
 @dataclass
+class HetznerAllocation:
+    location: str
+    server_type: str
+    architecture: str
+    currency: str
+    server_monthly: str
+    ipv4_monthly: str
+    ipv6_monthly: str
+    ipv4_enabled: bool
+    ipv6_enabled: bool
+    ssh_public_key_path: str
+    ssh_key_fingerprint: str
+    firewall_id: str | None = None
+    address: str | None = None
+    purchase_state: str = "confirmed"
+    host_public_key: str | None = None
+
+
+@dataclass
 class MachineRecord:
     id: str
     name: str
     context: str
-    daemon_id: str
-    endpoint: str
+    daemon_id: str | None
+    endpoint: str | None
     inventory_id: str
     root: Path = field(repr=False)
     provider_id: str | None = None
@@ -114,9 +134,12 @@ class MachineRecord:
     checks: list[dict] = field(default_factory=list)
     checked_at: str | None = None
     error: str | None = None
+    hetzner: HetznerAllocation | None = None
 
     @property
     def target(self) -> DockerTarget:
+        if self.backend != "docker" or self.daemon_id is None or self.endpoint is None:
+            raise MachineError(f"{self.name} is a Hetzner machine.")
         return DockerTarget(self.context, self.daemon_id, self.endpoint)
 
     @property
@@ -176,6 +199,8 @@ def _atomic_json(path: Path, value: dict) -> None:
 def _save(record: MachineRecord) -> None:
     value = asdict(record)
     value.pop("root")
+    if record.hetzner is None:
+        value.pop("hetzner")
     _atomic_json(record.path, value)
 
 
@@ -236,31 +261,21 @@ class Inventory:
                 if not isinstance(value, dict) or value.get("version") != 1:
                     raise ValueError("unsupported record version")
                 value.setdefault("baseline", LEGACY_BASELINE)
+                if value.get("hetzner") is not None:
+                    value["hetzner"] = HetznerAllocation(**value["hetzner"])
                 record = MachineRecord(root=self.root, **value)
                 if (
                     not ID_PATTERN.fullmatch(record.id)
                     or path.stem != record.id
                     or not NAME_PATTERN.fullmatch(record.name)
-                    or record.backend != "docker"
                     or record.step not in STEPS
                     or record.readiness not in ("unknown", "ready", "failed")
                     or not ID_PATTERN.fullmatch(record.inventory_id)
-                    or (
-                        record.provider_id is not None
-                        and not re.fullmatch(r"[0-9a-f]{64}", record.provider_id)
-                    )
-                    or record.baseline not in _BASELINE_USERS
-                    or record.image != IMAGE
+                    or (record.baseline not in _BASELINE_USERS)
                     or record.codex_version != CODEX_VERSION
-                    or not all(
-                        isinstance(item, str) and item
-                        for item in (
-                            record.context,
-                            record.daemon_id,
-                            record.endpoint,
-                            record.inventory_id,
-                        )
-                    )
+                    or not isinstance(record.context, str)
+                    or not record.context
+                    or not _valid_provider_record(record)
                 ):
                     raise ValueError("invalid machine identity or state")
                 records.append(record)
@@ -269,6 +284,31 @@ class Inventory:
         if len({record.name for record in records}) != len(records):
             raise MachineError("Inventory contains duplicate machine names.")
         return records
+
+    @contextmanager
+    def reserve(self, name: str, make_record: Callable[[str, str], MachineRecord]):
+        with ExitStack() as machine_locks:
+            with _lock(self.root / ".asb" / "inventory.lock", "reserve machine name"):
+                if any(record.name == name for record in self.records()):
+                    raise MachineError(f"Machine name {name!r} is already recorded.")
+                path = self.root / ".asb" / "inventory.json"
+                if path.exists():
+                    identity = _read_inventory_identity(path)
+                else:
+                    identity = uuid.uuid4().hex
+                    _atomic_json(path, {"version": 1, "id": identity})
+                record = make_record(uuid.uuid4().hex, identity)
+                machine_locks.enter_context(_machine_lock(record, "create"))
+                _save(record)
+            yield record
+
+    @contextmanager
+    def locked_record(self, selector: str, operation: str):
+        initial = self.resolve(selector)
+        with _machine_lock(initial, operation):
+            record = self.resolve(initial.id)
+            _verify_inventory(self, record.inventory_id)
+            yield record
 
     def resolve(self, selector: str) -> MachineRecord:
         matches = [r for r in self.records() if selector in (r.name, r.id)]
@@ -283,6 +323,61 @@ class Inventory:
             if name not in names:
                 return name
         raise AssertionError("unreachable")
+
+
+def _valid_provider_record(record: MachineRecord) -> bool:
+    if record.backend == "docker":
+        return (
+            record.hetzner is None
+            and record.image == IMAGE
+            and all(
+                isinstance(item, str) and item
+                for item in (record.daemon_id, record.endpoint)
+            )
+            and (
+                record.provider_id is None
+                or bool(re.fullmatch(r"[0-9a-f]{64}", record.provider_id))
+            )
+        )
+    allocation = record.hetzner
+    return (
+        record.backend == "hetzner"
+        and allocation is not None
+        and record.image == HETZNER_IMAGE
+        and record.daemon_id is None
+        and record.endpoint is None
+        and all(
+            isinstance(value, str) and value
+            for value in (
+                allocation.location,
+                allocation.server_type,
+                allocation.architecture,
+                allocation.currency,
+                allocation.server_monthly,
+                allocation.ipv4_monthly,
+                allocation.ipv6_monthly,
+                allocation.ssh_public_key_path,
+                allocation.ssh_key_fingerprint,
+            )
+        )
+        and type(allocation.ipv4_enabled) is bool
+        and type(allocation.ipv6_enabled) is bool
+        and (allocation.ipv4_enabled or allocation.ipv6_enabled)
+        and allocation.purchase_state
+        in ("confirmed", "applying", "rejected", "allocated")
+        and all(
+            native_id is None or re.fullmatch(r"[1-9][0-9]*", native_id)
+            for native_id in (record.provider_id, allocation.firewall_id)
+        )
+        and (record.step == "intent") == (record.provider_id is None)
+        and (
+            record.provider_id is None
+            or (
+                allocation.firewall_id is not None
+                and isinstance(allocation.address, str)
+            )
+        )
+    )
 
 
 def _run(
@@ -455,6 +550,11 @@ def _inspect(record: MachineRecord, *, recover: bool = False) -> dict | None:
 
 
 def observe_machine(record: MachineRecord) -> str:
+    if record.backend == "hetzner":
+        from asb.hetzner import cloud_token, get_owned_server
+
+        server = get_owned_server(record, cloud_token())
+        return server["status"] if server else "missing"
     info = _inspect(record)
     if info is None:
         return "missing"
@@ -463,6 +563,22 @@ def observe_machine(record: MachineRecord) -> str:
 
 def status_machine(inventory: Inventory, selector: str) -> MachineStatus:
     record = inventory.resolve(selector)
+    if record.backend == "hetzner":
+        state = observe_machine(record)
+        return MachineStatus(
+            name=record.name,
+            id=record.id,
+            backend=record.backend,
+            context=record.context,
+            provider_id=record.provider_id,
+            state="pending"
+            if state == "missing" and record.step == "intent"
+            else state,
+            setup_step=record.step,
+            setup_detail=None if record.provisioned else record.setup_detail,
+            readiness=record.readiness,
+            checked_at=record.checked_at,
+        )
     info = _inspect(record)
     if info is None:
         raise MachineError(f"Recorded Docker container for {record.name!r} is missing.")
@@ -644,33 +760,20 @@ def create_machine(
 ) -> MachineRecord:
     validate_name(name)
     _verify_target(target)
-    with ExitStack() as machine_locks:
-        with _lock(inventory.root / ".asb" / "inventory.lock", "reserve machine name"):
-            record = _reserve_record(inventory, name, target, machine_locks)
+
+    def make_record(machine_id: str, inventory_id: str) -> MachineRecord:
+        return MachineRecord(
+            id=machine_id,
+            name=name,
+            context=target.context,
+            daemon_id=target.daemon_id,
+            endpoint=target.endpoint,
+            inventory_id=inventory_id,
+            root=inventory.root,
+        )
+
+    with inventory.reserve(name, make_record) as record:
         return _complete_provision(record, progress)
-
-
-def _reserve_record(inventory, name, target, machine_locks):
-    if any(record.name == name for record in inventory.records()):
-        raise MachineError(f"Machine name {name!r} is already recorded.")
-    identity_path = inventory.root / ".asb" / "inventory.json"
-    if identity_path.exists():
-        identity = _read_inventory_identity(identity_path)
-    else:
-        identity = uuid.uuid4().hex
-        _atomic_json(identity_path, {"version": 1, "id": identity})
-    record = MachineRecord(
-        id=uuid.uuid4().hex,
-        name=name,
-        context=target.context,
-        daemon_id=target.daemon_id,
-        endpoint=target.endpoint,
-        inventory_id=identity,
-        root=inventory.root,
-    )
-    machine_locks.enter_context(_machine_lock(record, "create"))
-    _save(record)
-    return record
 
 
 def _setup_commands(record: MachineRecord):
@@ -722,6 +825,11 @@ def resume_machine(
     inventory: Inventory, selector: str, progress: SetupProgress | None = None
 ) -> MachineRecord:
     initial = inventory.resolve(selector)
+    if initial.backend == "hetzner":
+        from asb.hetzner import cloud_token
+        from asb.hetzner_provision import resume_hetzner
+
+        return resume_hetzner(inventory, initial.id, cloud_token(), progress)
     with _machine_lock(initial, "resume"):
         record = inventory.resolve(initial.id)
         return _complete_provision(record, progress)

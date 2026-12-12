@@ -390,9 +390,14 @@ def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     deletion.candidates.extend(
         [
-            SimpleNamespace(id="b" * 32, name="first", context="other"),
             SimpleNamespace(
-                id=deletion.plan.machine_id, name="sandbox", context="recorded"
+                id="b" * 32, name="first", backend="docker", context="other"
+            ),
+            SimpleNamespace(
+                id=deletion.plan.machine_id,
+                name="sandbox",
+                backend="docker",
+                context="recorded",
             ),
         ]
     )
@@ -442,8 +447,20 @@ def test_guide_cancels_before_create(
 @pytest.fixture()
 def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
     records = [
-        SimpleNamespace(id="m-one", name="one", context="default", provisioned=True),
-        SimpleNamespace(id="m-two", name="two", context="default", provisioned=True),
+        SimpleNamespace(
+            id="m-one",
+            name="one",
+            backend="docker",
+            context="default",
+            provisioned=True,
+        ),
+        SimpleNamespace(
+            id="m-two",
+            name="two",
+            backend="docker",
+            context="default",
+            provisioned=True,
+        ),
     ]
     monkeypatch.setattr(
         machine_cli.Inventory,

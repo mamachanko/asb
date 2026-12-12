@@ -21,19 +21,29 @@ The Docker guide previews the engine, inventory, and Ubuntu baseline before it c
 
 Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
 
-`ls` shows live Docker state and the last recorded readiness result. Run `doctor` to check a sandbox again.
+`ls` shows live provider state and the last recorded readiness result. Run `doctor` to check a Docker sandbox again.
 
-## Preview a Hetzner Cloud offer
+## Create a Hetzner Cloud machine
 
-In the Hetzner Console, open the target project and create a read-only token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell.
+In the Hetzner Console, open the target project and create a read-write token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell. Set `HCLOUD_PROJECT` to the project name or enter the name when ASB prompts. The token determines which project Hetzner charges.
 
-Choose `hetzner` in the create guide or run `asb machine create --backend hetzner --name sandbox`. When prompted, enter the project name from the Console. You can also set `HCLOUD_PROJECT` in your shell. For redirected input or output, supply both flags and both environment variables.
+Install OpenTofu. Put `tofu` and `ssh-keygen` on your `PATH`. ASB uses `~/.ssh/id_ed25519.pub` by default. Pass `--ssh-key PATH` to choose another OpenSSH public key.
 
-Hetzner prices and capacity come from the project scoped to the token. Check that the project name you entered matches the project that issued the token. The read-only preview shows an available offer and the estimated monthly total with public IPv4, IPv6, and applicable VAT. Press Enter to close the preview.
+In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the project, name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
+
+Enter `y` at **Purchase this VPS?** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
+
+If provisioning stops during allocation, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. ASB checks ownership by name, stable labels, and any recorded provider ID. The command can recover OpenTofu state when the provider allocated the resources before the connection dropped.
+
+### Find the resources for cleanup
+
+The allocation output shows the server ID, firewall ID, and OpenTofu directory. The state lives in `.asb/hetzner/<ASB ID>`. OpenTofu manages `hcloud_server.machine` and `hcloud_firewall.ssh`. Hetzner assigns the requested Primary IPs to the server.
+
+For approved cleanup, use the original project token and the recorded OpenTofu directory. Run `tofu -chdir=PATH plan -destroy -out=cleanup.tfplan`. Inspect the plan and match its server and firewall IDs to the record. To perform the deletion, apply that plan with `tofu -chdir=PATH apply cleanup.tfplan`. In the Hetzner Console, verify that the server, firewall, and assigned Primary IPs are gone.
 
 ## Inspect a sandbox
 
-`asb machine status NAME_OR_ID` shows the recorded identity, live Docker state, setup progress, and last readiness result. The command reads the inventory and verifies the recorded Docker engine and container ownership. A stopped container can still show a passed last readiness check.
+`asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
 Incomplete setup shows its stage or the saved failure and a command to resume setup. The `baseline` checkpoint means setup completed, even if readiness verification failed afterward.
 
@@ -48,13 +58,13 @@ asb machine --project /path/to/project status sandbox --json
 | --- | --- |
 | `name` | Recorded ASB machine name. |
 | `id` | Stable ASB machine ID. |
-| `backend` | `docker`. |
-| `context` | Recorded Docker context. |
-| `provider_id` | Full container ID reported by Docker. |
-| `state` | Raw Docker status, such as `running`, `exited`, or `paused`. Text output calls `exited` "Stopped". |
+| `backend` | `docker` or `hetzner`. |
+| `context` | Recorded Docker context or Hetzner project label. |
+| `provider_id` | Full container ID or Hetzner server ID. `null` for pending Hetzner allocation. |
+| `state` | Live provider status. Text output calls Docker's `exited` state "Stopped". |
 | `setup_step` | Saved checkpoint: `intent`, `allocated`, `packages`, `baseline`, or `ready`. |
 | `setup_detail` | Saved failure detail or pending setup stage. `null` when setup completed. |
-| `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live Docker state and later setup errors. |
+| `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live provider state and later setup errors. |
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
 
 Status exits with `0` on success, including stopped containers, incomplete setup, and failed last checks. Unknown or unmanaged selectors, missing containers, ownership mismatches, and other machine errors exit with `1`. Errors go to stderr and leave stdout empty, including with `--json`. Command usage errors exit with `2`.

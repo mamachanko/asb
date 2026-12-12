@@ -1,0 +1,456 @@
+"""Own each Hetzner allocation in a separate local OpenTofu state."""
+
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from asb.hetzner import (
+    Offer,
+    OperatorKey,
+    PublicNetwork,
+    firewall_name,
+    get_owned_firewall,
+    get_owned_server,
+    load_catalog,
+    ownership_labels,
+)
+from asb.hetzner_first_boot import first_boot_cloud_config
+from asb.hetzner_guest import GuestIdentity, render_guest_cloud_config
+from asb.machine import (
+    HETZNER_IMAGE,
+    HetznerAllocation,
+    Inventory,
+    MachineError,
+    MachineRecord,
+    ProvisionError,
+    SetupProgress,
+    _atomic_json,
+    _save,
+)
+
+_SERVER = "hcloud_server.machine"
+_FIREWALL = "hcloud_firewall.ssh"
+_PLAN = "purchase.tfplan"
+_PROVIDER_VERSION = "1.71.0"
+
+
+class OfferChanged(MachineError):
+    """The confirmed offer no longer matches the provider catalog."""
+
+
+class OfferSoldOut(MachineError):
+    """Hetzner rejected the purchase without allocating the server."""
+
+
+def tofu_directory(record: MachineRecord) -> Path:
+    return record.root / ".asb" / "hetzner" / record.id
+
+
+def _ingress(allocation: HetznerAllocation) -> list[str]:
+    return [
+        source
+        for enabled, source in (
+            (allocation.ipv4_enabled, "0.0.0.0/0"),
+            (allocation.ipv6_enabled, "::/0"),
+        )
+        if enabled
+    ]
+
+
+def _write_config(
+    record: MachineRecord, allocation: HetznerAllocation, key: OperatorKey
+):
+    identity = GuestIdentity(record.name, key.public_key, record.id)
+    user_data = render_guest_cloud_config(
+        identity, first_boot=first_boot_cloud_config()
+    )
+    user_data = user_data.replace("${", "$${").replace("%{", "%%{")
+    labels = ownership_labels(record)
+    _atomic_json(
+        tofu_directory(record) / "machine.tf.json",
+        {
+            "terraform": {
+                "required_providers": {
+                    "hcloud": {
+                        "source": "hetznercloud/hcloud",
+                        "version": _PROVIDER_VERSION,
+                    }
+                }
+            },
+            "resource": {
+                "hcloud_firewall": {
+                    "ssh": {
+                        "name": firewall_name(record),
+                        "labels": labels,
+                        "rule": [
+                            {
+                                "direction": "in",
+                                "protocol": "tcp",
+                                "port": "22",
+                                "source_ips": _ingress(allocation),
+                            }
+                        ],
+                    }
+                },
+                "hcloud_server": {
+                    "machine": {
+                        "name": record.name,
+                        "location": allocation.location,
+                        "server_type": allocation.server_type,
+                        "image": record.image,
+                        "labels": labels,
+                        "user_data": user_data,
+                        "firewall_ids": ["${hcloud_firewall.ssh.id}"],
+                        "public_net": {
+                            "ipv4_enabled": allocation.ipv4_enabled,
+                            "ipv6_enabled": allocation.ipv6_enabled,
+                        },
+                    }
+                },
+            },
+        },
+    )
+
+
+class _OpenTofu:
+    def __init__(self, record: MachineRecord, token: str):
+        self.directory = tofu_directory(record)
+        self.env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("TF_", "TOFU_", "HCLOUD_"))
+        }
+        self.env.update(HCLOUD_TOKEN=token, TF_IN_AUTOMATION="1", TF_INPUT="0")
+
+    def _run(self, *args: str, timeout: int = 180):
+        try:
+            return subprocess.run(
+                ["tofu", *args],
+                cwd=self.directory,
+                env=self.env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                errors="replace",
+            )
+        except subprocess.TimeoutExpired as error:
+            raise MachineError(f"OpenTofu {args[0]} timed out.") from error
+        except OSError as error:
+            raise MachineError(
+                f"Cannot run OpenTofu {args[0]} in {self.directory}."
+            ) from error
+
+    def _checked(self, *args: str) -> str:
+        result = self._run(*args)
+        if result.returncode:
+            raise MachineError(
+                f"OpenTofu {args[0]} failed (exit {result.returncode}) "
+                f"in {self.directory}. "
+                "Check OpenTofu, the provider connection and token permissions."
+            )
+        return result.stdout
+
+    def init(self) -> None:
+        if not (self.directory / "machine.tf.json").is_file():
+            raise MachineError(
+                f"Preserve and inspect the OpenTofu state at {self.directory}."
+            )
+        self._checked("init", "-input=false", "-no-color")
+
+    def state(self) -> dict[str, str]:
+        if not (self.directory / "terraform.tfstate").exists():
+            return {}
+        try:
+            state = json.loads(self._checked("show", "-json"))
+            module = (state.get("values") or {}).get("root_module") or {}
+            resources = module.get("resources", [])
+            identifiers = {
+                resource["address"]: str(resource["values"]["id"])
+                for resource in resources
+            }
+            if (
+                module.get("child_modules")
+                or len(identifiers) != len(resources)
+                or set(identifiers) - {_SERVER, _FIREWALL}
+                or not all(
+                    re.fullmatch(r"[1-9][0-9]*", value)
+                    for value in identifiers.values()
+                )
+            ):
+                raise ValueError
+            return identifiers
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise MachineError(
+                f"OpenTofu state is ambiguous in {self.directory}."
+            ) from error
+
+    def plan(self, firewall_id: str | None) -> None:
+        firewall_state = {_FIREWALL: firewall_id} if firewall_id else {}
+        if self.state() != firewall_state:
+            raise MachineError(
+                "Existing OpenTofu state differs from the purchase intent."
+            )
+        self._checked("plan", "-input=false", "-no-color", f"-out={_PLAN}")
+        try:
+            plan = json.loads(self._checked("show", "-json", _PLAN))
+            changes = plan["resource_changes"]
+            actions = {
+                change["address"]: change["change"]["actions"] for change in changes
+            }
+            desired = {
+                _SERVER: ["create"],
+                _FIREWALL: ["no-op"] if firewall_id else ["create"],
+            }
+            if len(actions) != len(changes) or actions != desired:
+                raise ValueError
+        except (ValueError, KeyError, TypeError) as error:
+            raise MachineError(
+                "OpenTofu plan differs from the confirmed purchase."
+            ) from error
+
+    def apply(self) -> bool:
+        result = self._run("apply", "-input=false", "-json", _PLAN, timeout=600)
+        if result.returncode == 0:
+            return True
+        for line in result.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "diagnostic":
+                continue
+            diagnostic = event.get("diagnostic", {})
+            if (
+                isinstance(diagnostic, dict)
+                and isinstance(diagnostic.get("summary"), str)
+                and diagnostic.get("severity") == "error"
+                and diagnostic.get("address") == _SERVER
+                and re.search(
+                    r"\(resource_unavailable(?:,|\))", diagnostic.get("summary", "")
+                )
+            ):
+                return False
+        raise MachineError(
+            f"OpenTofu apply exited with status {result.returncode}. "
+            "Resume to reconcile the purchase in the original Hetzner project."
+        )
+
+    def bind(self, server_id: str, firewall_id: str) -> None:
+        expected = {_FIREWALL: firewall_id, _SERVER: server_id}
+        state = self.state()
+        if any(expected[address] != native_id for address, native_id in state.items()):
+            raise MachineError(
+                "OpenTofu state conflicts with the owned Hetzner resources."
+            )
+        for address, native_id in expected.items():
+            if address not in state:
+                self._checked("import", "-input=false", "-no-color", address, native_id)
+        if self.state() != expected:
+            raise MachineError("OpenTofu could not verify the recovered state.")
+
+
+def _verified_firewall(
+    record: MachineRecord, allocation: HetznerAllocation, token: str
+) -> str:
+    firewall = get_owned_firewall(record, token)
+    if firewall is not None:
+        try:
+            (rule,) = firewall["rules"]
+            if (
+                rule["direction"] == "in"
+                and rule["protocol"] == "tcp"
+                and rule["port"] == "22"
+                and set(rule["source_ips"]) == set(_ingress(allocation))
+                and not rule.get("destination_ips")
+            ):
+                return str(firewall["id"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    raise MachineError("Hetzner SSH ingress firewall differs from the purchase intent.")
+
+
+def _ssh_address(server: dict, allocation: HetznerAllocation, firewall_id: str) -> str:
+    try:
+        network = server["public_net"]
+        firewalls = {(str(item["id"]), item["status"]) for item in network["firewalls"]}
+        if firewalls != {(firewall_id, "applied")}:
+            raise MachineError(
+                "Expected the ASB SSH firewall to be applied to the server."
+            )
+        ipv4 = ipaddress.IPv4Address((network["ipv4"] or {}).get("ip") or "0.0.0.0")
+        ipv6 = ipaddress.IPv6Network((network["ipv6"] or {}).get("ip") or "::/128")
+        if (
+            allocation.ipv4_enabled == ipv4.is_unspecified
+            or allocation.ipv6_enabled == ipv6.network_address.is_unspecified
+        ):
+            raise MachineError(
+                "Hetzner public IP allocation differs from the reviewed offer."
+            )
+        return str(ipv4 if allocation.ipv4_enabled else ipv6.network_address + 1)
+    except (KeyError, TypeError, ValueError) as error:
+        raise MachineError(
+            "Hetzner reported invalid networking for the owned server."
+        ) from error
+
+
+def verify_hetzner_network(
+    record: MachineRecord, server: dict, token: str
+) -> tuple[str, str]:
+    allocation = record.hetzner
+    assert allocation is not None
+    firewall_id = _verified_firewall(record, allocation, token)
+    return firewall_id, _ssh_address(server, allocation, firewall_id)
+
+
+def _reconcile(
+    record: MachineRecord, token: str, tofu: _OpenTofu, *, initialize: bool
+) -> MachineRecord:
+    allocation = record.hetzner
+    assert allocation is not None
+    server = get_owned_server(record, token)
+    if allocation.purchase_state in {"confirmed", "rejected"} and server is None:
+        raise MachineError(
+            "There is no allocated server. Run machine create in a terminal to "
+            "review and confirm a current offer."
+        )
+    if server is None or allocation.purchase_state not in {"applying", "allocated"}:
+        raise MachineError(
+            "Cannot establish ownership of an allocated server. Check the original "
+            f"Hetzner project {record.context!r} for {record.name!r} "
+            f"· ASB ID {record.id}. "
+            f"Inspect the OpenTofu state at {tofu.directory} "
+            "before taking further action."
+        )
+    firewall_id, address = verify_hetzner_network(record, server, token)
+    if initialize:
+        tofu.init()
+    server_id = str(server["id"])
+    tofu.bind(server_id, firewall_id)
+    record.provider_id = server_id
+    if record.step == "intent":
+        record.step = "allocated"
+    allocation.purchase_state = "allocated"
+    allocation.firewall_id = firewall_id
+    allocation.address = address
+    record.error = None
+    _save(record)
+    return record
+
+
+def purchase_hetzner(
+    inventory: Inventory,
+    name: str,
+    project: str,
+    token: str,
+    offer: Offer,
+    key: OperatorKey,
+    network: PublicNetwork,
+    progress: SetupProgress | None = None,
+) -> MachineRecord:
+    if shutil.which("tofu") is None:
+        raise MachineError("Install OpenTofu and put tofu on PATH to allocate a VPS.")
+    allocation = HetznerAllocation(
+        location=offer.location,
+        server_type=offer.server_type,
+        architecture=offer.architecture,
+        currency=offer.currency,
+        server_monthly=str(offer.server_monthly),
+        ipv4_monthly=str(offer.ipv4_monthly),
+        ipv6_monthly=str(offer.ipv6_monthly),
+        ipv4_enabled=network.ipv4,
+        ipv6_enabled=network.ipv6,
+        ssh_public_key_path=str(key.path),
+        ssh_key_fingerprint=key.fingerprint,
+    )
+
+    def make_record(machine_id: str, inventory_id: str) -> MachineRecord:
+        return MachineRecord(
+            id=machine_id,
+            name=name,
+            context=project,
+            daemon_id=None,
+            endpoint=None,
+            inventory_id=inventory_id,
+            root=inventory.root,
+            backend="hetzner",
+            image=HETZNER_IMAGE,
+            hetzner=allocation,
+        )
+
+    existing = next(
+        (record for record in inventory.records() if record.name == name), None
+    )
+    lock = (
+        inventory.reserve(name, make_record)
+        if existing is None
+        else inventory.locked_record(existing.id, "retry purchase")
+    )
+    with lock as record:
+        previous = record.hetzner
+        if (
+            previous is None
+            or record.context != project
+            or previous.purchase_state not in {"confirmed", "rejected"}
+        ):
+            raise ProvisionError(
+                record,
+                f"Machine name {name!r} is already recorded in {record.context!r}.",
+            )
+        tofu = _OpenTofu(record, token)
+        try:
+            if get_owned_server(record, token) is not None:
+                raise MachineError(
+                    "An owned server already exists. Resume to verify it."
+                )
+            if previous.firewall_id is not None:
+                allocation.firewall_id = _verified_firewall(record, allocation, token)
+            if progress:
+                progress.step("Preparing the Hetzner allocation")
+            tofu.directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            _write_config(record, allocation, key)
+            tofu.init()
+            tofu.plan(allocation.firewall_id)
+            if not any(
+                network.price(current) == offer for current in load_catalog(token)
+            ):
+                raise OfferChanged("Offer changed while preparing the OpenTofu plan.")
+            record.hetzner = allocation
+            allocation.purchase_state = "applying"
+            _save(record)
+            if progress:
+                progress.step("Allocating the reviewed Hetzner server")
+            if (
+                not tofu.apply()
+                and get_owned_server(record, token) is None
+                and _SERVER not in tofu.state()
+            ):
+                allocation.firewall_id = _verified_firewall(record, allocation, token)
+                allocation.purchase_state = "rejected"
+                _save(record)
+                raise OfferSoldOut("Hetzner reported that the reviewed offer sold out.")
+            return _reconcile(record, token, tofu, initialize=False)
+        except (OfferSoldOut, OfferChanged):
+            raise
+        except (OSError, MachineError) as error:
+            record.error = str(error)
+            _save(record)
+            raise ProvisionError(record, str(error)) from error
+
+
+def resume_hetzner(
+    inventory: Inventory,
+    selector: str,
+    token: str,
+    progress: SetupProgress | None = None,
+) -> MachineRecord:
+    with inventory.locked_record(selector, "resume") as record:
+        try:
+            if progress:
+                progress.step("Reconciling the recorded Hetzner purchase")
+            return _reconcile(record, token, _OpenTofu(record, token), initialize=True)
+        except MachineError as error:
+            raise ProvisionError(record, str(error)) from error

@@ -81,6 +81,7 @@ def test_create_shows_history_tail_and_command_silence(terminal, monkeypatch, tm
         clock.now += 2
         return SimpleNamespace(
             name=name,
+            backend="docker",
             context="local",
             shell_user="agent",
             shell_home="/home/agent",
@@ -166,6 +167,7 @@ def test_plain_resume_output(monkeypatch, tmp_path, verbose, ci):
         progress.step("Verifying tools")
         return SimpleNamespace(
             name="sandbox",
+            backend="docker",
             context="local",
             shell_user="agent",
             shell_home="/home/agent",

@@ -13,7 +13,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from asb.hetzner_cli import preview_offer
+from asb.hetzner import PublicNetwork
+from asb.hetzner_cli import create_hetzner, show_allocation
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -171,6 +172,18 @@ def create(
     verbose: Annotated[
         bool, typer.Option(help="Show full setup command output.")
     ] = False,
+    ssh_key: Annotated[
+        Path | None,
+        typer.Option(help="Hetzner SSH public key (default ~/.ssh/id_ed25519.pub)."),
+    ] = None,
+    public_ipv4: Annotated[
+        bool,
+        typer.Option("--public-ipv4/--no-public-ipv4", help="Hetzner public IPv4."),
+    ] = True,
+    public_ipv6: Annotated[
+        bool,
+        typer.Option("--public-ipv6/--no-public-ipv6", help="Hetzner public IPv6."),
+    ] = True,
     resume: Annotated[
         str | None,
         typer.Option(help="Resume setup by name or ID.", autocompletion=_name_choices),
@@ -208,7 +221,16 @@ def create(
                         "Name", default=inventory.suggest_name(), value_proc=_new_name
                     )
                 if backend == Backend.hetzner:
-                    preview_offer(inventory, name, terminal=guided or _terminal())
+                    record = create_hetzner(
+                        inventory,
+                        name,
+                        terminal=guided or _terminal(),
+                        ssh_key=ssh_key,
+                        network=PublicNetwork(public_ipv4, public_ipv6),
+                        verbose=verbose,
+                    )
+                    if record is not None:
+                        show_allocation(record)
                     return
                 target = docker_target()
                 if guided and not _confirm_docker(inventory, target, name):
@@ -223,13 +245,21 @@ def create(
             typer.echo(f"Setup failed for {error.record.name}: {error}", err=True)
             typer.echo(f"Record: {error.record.path}", err=True)
             if error.record.provider_id is not None:
-                typer.echo(f"Docker container: {error.record.provider_id}", err=True)
+                label = (
+                    "Hetzner server"
+                    if error.record.backend == "hetzner"
+                    else "Docker container"
+                )
+                typer.echo(f"{label}: {error.record.provider_id}", err=True)
             typer.echo(
                 f"Resume with: {_command(ctx, 'create', '--resume', error.record.id)}",
                 err=True,
             )
             raise typer.Exit(1) from error
-    _ready(ctx, record)
+    if record.backend == "hetzner":
+        show_allocation(record)
+    else:
+        _ready(ctx, record)
 
 
 _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
@@ -260,7 +290,11 @@ def list_machines(ctx: typer.Context) -> None:
             observed = "pending"
         state = _DOCKER_STATES.get(observed, observed.capitalize())
         table.add_row(
-            record.name, record.id, "Docker", state, _READINESS[record.readiness]
+            record.name,
+            record.id,
+            record.backend.capitalize(),
+            state,
+            _READINESS[record.readiness],
         )
     Console(highlight=False, markup=False).print(table)
 
@@ -276,7 +310,10 @@ def _choose_machine(
         raise typer.Exit(2)
 
     for index, record in enumerate(candidates, 1):
-        typer.echo(f"  {index}. {record.name} · Docker · {record.context}")
+        typer.echo(
+            f"  {index}. {record.name} · {record.backend.capitalize()}"
+            f" · {record.context}"
+        )
     while True:
         choice = typer.prompt("Sandbox", type=int)
         if 1 <= choice <= len(candidates):
@@ -439,7 +476,7 @@ def status(
         bool, typer.Option("--json", help="Print machine status as JSON.")
     ] = False,
 ) -> None:
-    """Show live Docker state, setup progress, and last readiness result."""
+    """Show live provider state, setup progress, and last readiness result."""
     with _report_error():
         result = status_machine(Inventory.discover(ctx.obj), selector)
     if json_output:
@@ -461,7 +498,12 @@ def status(
         ("Machine ID", result.id),
         ("Backend", result.backend.capitalize()),
         ("Context", result.context),
-        ("Docker container ID", result.provider_id),
+        (
+            "Hetzner server ID"
+            if result.backend == "hetzner"
+            else "Docker container ID",
+            result.provider_id,
+        ),
         ("State", state),
         ("Setup", setup),
         ("Last readiness check", readiness),
