@@ -692,7 +692,7 @@ def plan_deletion(
             ["tofu", directory, "plan", "-destroy", "-out=cleanup.tfplan"]
         )
         raise MachineError(
-            f"{record.name} is managed by OpenTofu in Hetzner project {record.context}. "
+            f"OpenTofu manages {record.name} in Hetzner project {record.context}. "
             "ASB's delete command currently supports Docker only.\n"
             f"Preview cleanup: {preview}\n"
             f"Match server {record.provider_id} and firewall {allocation.firewall_id} "

@@ -242,7 +242,7 @@ class _OpenTofu:
         firewall_state = {_FIREWALL: firewall_id} if firewall_id else {}
         if self.state() != firewall_state:
             raise MachineError(
-                "Existing OpenTofu state differs from the recorded machine configuration."
+                "OpenTofu state differs from the recorded machine configuration."
             )
         self._checked("plan", "-input=false", "-json", f"-out={_PLAN}")
         try:
@@ -320,7 +320,9 @@ def _verified_firewall(
                 return str(firewall["id"])
         except (KeyError, TypeError, ValueError):
             pass
-    raise MachineError("Hetzner SSH ingress firewall differs from the reviewed network settings.")
+    raise MachineError(
+        "SSH ingress firewall differs from the reviewed network settings."
+    )
 
 
 def _ssh_address(server: dict, allocation: HetznerAllocation, firewall_id: str) -> str:
