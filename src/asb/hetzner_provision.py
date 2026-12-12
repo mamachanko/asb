@@ -19,8 +19,8 @@ from asb.hetzner import (
     ownership_labels,
 )
 from asb.hetzner_first_boot import first_boot_cloud_config
-from asb.hetzner_guest import GuestIdentity, render_guest_cloud_config
-from asb.hetzner_setup import complete_hetzner_host
+from asb.hetzner_guest import GuestIdentity, GuestSSH, render_guest_cloud_config
+from asb.hetzner_setup import complete_hetzner_host, guest_session
 from asb.machine import (
     HETZNER_IMAGE,
     HetznerAllocation,
@@ -305,6 +305,18 @@ def verify_hetzner_network(
     assert allocation is not None
     firewall_id = _verified_firewall(record, allocation, token)
     return firewall_id, _ssh_address(server, allocation, firewall_id)
+
+
+def owned_guest_session(record: MachineRecord, server: dict, token: str) -> GuestSSH:
+    """Recheck the network of the owned server before using its pinned session."""
+    allocation = record.hetzner
+    assert allocation is not None
+    firewall_id, address = verify_hetzner_network(record, server, token)
+    if (firewall_id, address) != (allocation.firewall_id, allocation.address):
+        raise MachineError(
+            "Owned guest networking differs from the verified host record."
+        )
+    return guest_session(record)
 
 
 def _reconcile(

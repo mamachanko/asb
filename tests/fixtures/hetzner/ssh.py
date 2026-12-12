@@ -67,5 +67,28 @@ else:
     elif "Unexpected SSH login user" in command:
         assert role in {"admin", "agent"}
         record(f"{role}-policy")
+    elif "Worktrunk Bash function is missing" in command:
+        assert role == "agent"
+        record("agent-environment")
+    elif "_gateway" in command and "install" in command and command.endswith("observe"):
+        assert role == "agent"
+        record("gateway")
+        passed = state.get("gateway") != "failed"
+        print(
+            json.dumps(
+                {
+                    "passed": passed,
+                    "detail": "Gateway passed" if passed else "Gateway failed",
+                }
+            )
+        )
+    elif command in {"exec /bin/bash", "exec /bin/bash -l"}:
+        assert role == "agent"
+        assert ("-tt" in sys.argv) == command.endswith("-l")
+        record("agent-shell")
+        print("agent /home/agent sandbox", flush=True)
+        for line in sys.stdin:
+            if line.startswith("exit"):
+                sys.exit(int(line.removeprefix("exit").strip() or "0"))
     else:
         raise AssertionError(f"Unexpected guest command for {role}")

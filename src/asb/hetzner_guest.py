@@ -8,7 +8,8 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -219,9 +220,8 @@ class GuestSSH:
             )
         raise GuestSSHError(f"No Ed25519 guest SSH host key received from {address}.")
 
-    def run(
-        self, user: str, command: str, *, timeout: float = 30
-    ) -> subprocess.CompletedProcess[str]:
+    @contextmanager
+    def _command(self, user: str, tty: str, command: str) -> Iterator[list[str]]:
         if user not in _LOGIN_USERS:
             raise MachineError("Guest SSH requires the admin or agent login.")
         alias = f"asb-{self.machine_id}"
@@ -251,7 +251,7 @@ class GuestSSH:
                 "ssh",
                 "-F",
                 "/dev/null",
-                "-T",
+                tty,
                 "-p",
                 str(self.port),
                 "-i",
@@ -260,6 +260,12 @@ class GuestSSH:
             for option in options:
                 argv.extend(("-o", option))
             argv.extend(("-l", user, self.address, command))
+            yield argv
+
+    def run(
+        self, user: str, command: str, *, timeout: float = 30
+    ) -> subprocess.CompletedProcess[str]:
+        with self._command(user, "-T", command) as argv:
             result = _ssh_process(argv, self.address, timeout=timeout)
         if result.returncode == 255:
             detail = result.stderr.strip().splitlines()
@@ -268,6 +274,15 @@ class GuestSSH:
                 f"{detail[-1] if detail else 'connection failed'}"
             )
         return result
+
+    def agent_shell(self, *, terminal: bool) -> int:
+        """Stream a shell on the pinned endpoint without forwarding credentials."""
+        command = "exec /bin/bash -l" if terminal else "exec /bin/bash"
+        with self._command("agent", "-tt" if terminal else "-T", command) as argv:
+            try:
+                return subprocess.call(argv)
+            except OSError as exc:
+                raise GuestSSHError(f"Could not open agent shell: {exc}") from exc
 
 
 def _ssh_process(
@@ -293,19 +308,30 @@ def verify_guest_access(ssh: GuestSSH, identity: GuestIdentity) -> None:
     """Verify host policy with admin, then check a separate agent login."""
     if ssh.machine_id != identity.machine_id:
         raise MachineError("The SSH pin does not belong to the recorded machine ID.")
-    for user, checks in (("admin", _ADMIN_CHECKS), ("agent", _AGENT_CHECKS)):
-        command = f"""\
+    _verify_login(ssh, identity.name, "admin", _ADMIN_CHECKS)
+    verify_agent_login(ssh, identity.name)
+
+
+def verify_agent_login(ssh: GuestSSH, hostname: str) -> None:
+    """Verify the agent user's identity and privilege boundary through fresh SSH."""
+    _verify_login(ssh, hostname, "agent", _AGENT_CHECKS)
+
+
+def _verify_login(ssh: GuestSSH, hostname: str, user: str, checks: str) -> None:
+    if not NAME_PATTERN.fullmatch(hostname):
+        raise MachineError("Invalid guest hostname.")
+    command = f"""\
 set -eu
 fail() {{ printf '%s\\n' "$1" >&2; exit 1; }}
-test "$(hostname)" = '{identity.name}' || fail 'Unexpected hostname.'
+test "$(hostname)" = '{hostname}' || fail 'Unexpected hostname.'
 test "$(id -un)" = '{user}' || fail 'Unexpected SSH login user.'
 test "$HOME" = '/home/{user}' && test "$PWD" = "$HOME" || fail 'Unexpected home.'
 {checks}
 """
-        result = ssh.run(user, command)
-        if result.returncode:
-            detail = result.stderr.strip() or f"Exit status {result.returncode}."
-            raise MachineError(f"Guest {user} access verification failed: {detail}")
+    result = ssh.run(user, command)
+    if result.returncode:
+        detail = result.stderr.strip() or f"Exit status {result.returncode}."
+        raise MachineError(f"Guest {user} access verification failed: {detail}")
 
 
 _ADMIN_CHECKS = """\

@@ -38,6 +38,7 @@ from asb.machine import (
     validate_name,
 )
 from asb.setup_display import setup_display
+from asb.terminal_ui import supports_interactive_screen
 
 machine_app = typer.Typer(
     help="Create, find, enter, and delete sandboxes.",
@@ -70,9 +71,19 @@ def machines(
         ),
     ] = None,
 ) -> None:
-    if ctx.invoked_subcommand is None:
-        require_command(ctx, "machine", "create")
     ctx.obj = project
+    if ctx.invoked_subcommand is None:
+        if not supports_interactive_screen():
+            require_command(ctx, "machine", "create")
+        from asb.machine_dashboard import show_dashboard
+
+        with _report_error():
+            inventory = Inventory.discover(project)
+            records = inventory.records()
+        if records:
+            show_dashboard(inventory, records)
+        else:
+            _empty_inventory(ctx, inventory)
 
 
 def _command(ctx: typer.Context, *args: str, project: Path | None = None) -> str:
@@ -296,6 +307,11 @@ _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
 _READINESS = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
 
 
+def _empty_inventory(ctx: typer.Context, inventory: Inventory) -> None:
+    typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
+    typer.echo(f"Create one with: {_command(ctx, 'create')}")
+
+
 @machine_app.command("ls")
 def list_machines(ctx: typer.Context) -> None:
     """Find sandboxes and see their live state and last readiness result."""
@@ -303,8 +319,7 @@ def list_machines(ctx: typer.Context) -> None:
         inventory = Inventory.discover(ctx.obj)
         records = inventory.records()
     if not records:
-        typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
-        typer.echo(f"Create one with: {_command(ctx, 'create')}")
+        _empty_inventory(ctx, inventory)
         return
 
     table = Table(box=None, pad_edge=False)
@@ -567,7 +582,11 @@ def shell(
                 f"Resume with: {command}"
             )
         terminal = _terminal()
-        if observe_machine(record) == "exited" and not start:
+        if (
+            record.backend == "docker"
+            and observe_machine(record) == "exited"
+            and not start
+        ):
             if not terminal:
                 command = _command(ctx, "shell", record.name, "--start")
                 raise MachineError(

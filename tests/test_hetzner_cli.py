@@ -1,15 +1,20 @@
 import errno
+import fcntl
 import io
 import json
 import os
 import pty
 import select
+import struct
 import subprocess
 import sys
+import termios
+from contextlib import contextmanager
 from pathlib import Path
 from urllib import request
 
 import pytest
+from pty_terminal import Terminal
 from typer.testing import CliRunner
 
 from asb import machine_cli
@@ -190,7 +195,7 @@ def subprocess_cloud(tmp_path, catalog):
         "TERM": "dumb",
     }
 
-    def asb(*args, answers=None):
+    def asb(*args, answers=None, input=None):
         command = [sys.executable, "-m", "asb", "machine", *args]
         if answers is None:
             result = subprocess.run(
@@ -198,6 +203,7 @@ def subprocess_cloud(tmp_path, catalog):
                 cwd=tmp_path,
                 env=env,
                 text=True,
+                input=input,
                 capture_output=True,
                 timeout=15,
             )
@@ -229,7 +235,167 @@ def subprocess_cloud(tmp_path, catalog):
                 if process.poll() is None:
                     process.kill()
 
+    @contextmanager
+    def dashboard():
+        master, child = pty.openpty()
+        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", 25, 118, 0, 0))
+        with subprocess.Popen(
+            [sys.executable, "-m", "asb", "machine"],
+            cwd=tmp_path,
+            env={**env, "TERM": "xterm-256color"},
+            stdin=child,
+            stdout=child,
+            stderr=child,
+        ) as process:
+            os.close(child)
+            try:
+                yield Terminal(process, master)
+            finally:
+                os.close(master)
+                if process.poll() is None:
+                    process.kill()
+
+    asb.dashboard = dashboard
     return asb, cloud_file
+
+
+@pytest.fixture
+def ready_hetzner(tmp_path, subprocess_cloud):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+    assert code == 0, transcript
+    cloud = json.loads(cloud_file.read_text())
+    machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
+    console = tmp_path / "host-key.txt"
+    console.write_text(
+        f"ASB machine {machine_id}\n"
+        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
+    )
+    guest = tmp_path / "guest.json"
+    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
+    code, stdout, stderr = asb(
+        "create", "--resume", machine_id, "--host-key-console", str(console)
+    )
+    assert code == 0, stdout + stderr
+    return asb, cloud_file, guest, machine_id
+
+
+def test_hetzner_selector_opens_the_saved_agent_login_in_a_fresh_process(ready_hetzner):
+    asb, _, _, machine_id = ready_hetzner
+    for selector in ("sandbox", machine_id):
+        code, stdout, stderr = asb(
+            "shell",
+            selector,
+            input='printf "%s %s %s\\n" "$(id -un)" "$HOME" "$(hostname)"\nexit 7\n',
+        )
+        assert code == 7, stdout + stderr
+        assert stdout == "agent /home/agent sandbox\n"
+        assert stderr == ""
+
+
+def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_hetzner):
+    asb, _, guest, machine_id = ready_hetzner
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, "gateway": "failed"}))
+    code, stdout, stderr = asb("doctor", machine_id)
+
+    assert code == 1, stdout + stderr
+    assert "PASS  SSH as agent" in stdout
+    assert "PASS  Host" in stdout
+    assert "PASS  Agent environment" in stdout
+    assert "FAIL  OpenClaw gateway" in stdout
+
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stderr
+    status = json.loads(stdout)
+    assert set(status) == {
+        "name",
+        "id",
+        "backend",
+        "context",
+        "provider_id",
+        "state",
+        "setup_step",
+        "setup_detail",
+        "readiness",
+        "checked_at",
+    }
+    assert status["id"] == machine_id
+    assert status["provider_id"] == "914"
+
+
+def test_hetzner_shell_checks_the_recorded_network_before_ssh(ready_hetzner):
+    asb, cloud_file, guest, machine_id = ready_hetzner
+    cloud = json.loads(cloud_file.read_text())
+    cloud["servers"][0]["public_net"]["ipv4"]["ip"] = "192.0.2.21"
+    cloud_file.write_text(json.dumps(cloud))
+    previous_guest_state = guest.read_text()
+
+    code, stdout, stderr = asb("shell", machine_id)
+
+    assert code == 1
+    assert stdout == ""
+    assert "Owned guest networking differs from the verified host record" in stderr
+    assert guest.read_text() == previous_guest_state
+
+
+def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    path = cloud_file.parent / ".asb" / "machines"
+    original = json.loads((path / f"{machine_id}.json").read_text())
+    second = {
+        **original,
+        "id": "0" * 32,
+        "name": "another-machine",
+        "provider_id": None,
+        "step": "intent",
+        "readiness": "unknown",
+        "checks": [],
+        "checked_at": None,
+        "hetzner": {
+            **original["hetzner"],
+            "host_verified_at": None,
+            "purchase_state": "confirmed",
+            "firewall_id": None,
+            "address": None,
+        },
+    }
+    (path / f"{second['id']}.json").write_text(json.dumps(second))
+    with asb.dashboard() as terminal:
+        terminal.wait_for("another-machine", "sandbox", "Pending allocation", "Esc")
+        start = len(terminal.output)
+        terminal.click("sandbox")
+        terminal.wait_for(
+            "Ready for agent shell",
+            "Running",
+            "SSH as agent",
+            "Host",
+            "Agent environment",
+            "OpenClaw gateway",
+            "Last successful check",
+            "Saved setup",
+            "Verified agent at /home/agent on sandbox",
+            from_byte=start,
+        )
+        start = len(terminal.output)
+        terminal.send(b"\x1b[A")
+        terminal.wait_for("Pending allocation", from_byte=start)
+        start = len(terminal.output)
+        terminal.send(b"\x1b[B")
+        terminal.wait_for("Ready for agent shell", from_byte=start)
+
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for("agent /home/agent sandbox", from_byte=start)
+        start = len(terminal.output)
+        terminal.send(b"exit\n")
+        terminal.wait_for("Disconnected from agent shell", "Running", from_byte=start)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
 
 
 def test_purchase_resume_recovers_the_same_server_across_processes(

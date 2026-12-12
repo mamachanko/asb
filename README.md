@@ -59,6 +59,10 @@ Run `asb openclaw install sandbox` again to recover the gateway. The command kee
 
 ## Inspect a sandbox
 
+Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to open the shell, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.
+
+For Hetzner, the dashboard shows the live provider power state, current SSH and guest checks, saved setup progress, and the time of the last successful host and SSH check. Use **Check again** to refresh. You can also use `asb machine shell NAME_OR_ID` directly. Both entry points use the saved host key and open a login as `agent` in `/home/agent`.
+
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
 Incomplete setup shows its stage or the saved failure and a command to resume setup. The `baseline` checkpoint means setup completed, even if readiness verification failed afterward.

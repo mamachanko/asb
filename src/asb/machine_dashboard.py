@@ -1,0 +1,308 @@
+"""Rich project inventory with current observations and direct shell access."""
+
+import select
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from rich.console import Console
+from rich.text import Text
+
+from asb.hetzner_map import location_chart, location_name
+from asb.hetzner_visit import HetznerVisit, observe_hetzner_visit
+from asb.machine import (
+    Inventory,
+    MachineError,
+    MachineRecord,
+    ReadinessCheck,
+    machine_shell,
+    observe_machine,
+)
+from asb.terminal_ui import (
+    Click,
+    draw_frame,
+    interactive_screen,
+    output_size,
+    read_event,
+)
+
+_BLUE, _GREEN, _ORANGE = "#65d8ff", "#9ae79e", "#ffb369"
+_INK, _MUTED, _BORDER, _SELECTION = "#e9f4f4", "#9bb6bd", "#477681", "#152b33"
+_ACTIONS = ("shell", "check", "close")
+
+
+@dataclass(frozen=True)
+class _Hit:
+    left: int
+    right: int
+    row: int
+    target: int | str
+
+    def includes(self, click: Click) -> bool:
+        return self.row == click.y and self.left <= click.x <= self.right
+
+
+def _check_line(check: ReadinessCheck, *, provider: bool = False) -> Text:
+    if check.passed is True:
+        marker, color = "✓", _GREEN
+    elif check.passed is False:
+        marker, color = "!", _ORANGE
+    else:
+        marker, color = "·", _MUTED
+    detail = " ".join(check.detail.split())
+    if check.passed is None and not detail.startswith("Unknown"):
+        detail = f"Unknown · {detail}"
+    if check.passed is False and not (provider or detail.startswith("Unreachable")):
+        detail = f"Failed · {detail}"
+    return Text.assemble(
+        (f"  {marker}  ", color), (f"{check.name:<18}", _INK), (detail, color)
+    )
+
+
+def _location_panel(location: str, width: int) -> list[Text]:
+    def border(line: Text) -> Text:
+        line.truncate(width - 2, pad=True)
+        return Text.assemble(("│", _BORDER), line, ("│", _BORDER))
+
+    edge = "─" * (width - 2)
+    return [
+        Text(f"╭{edge}╮", _BORDER),
+        border(Text("  SERVER LOCATION", _INK)),
+        *(border(line) for line in location_chart(location, None, width - 2, 7)),
+        border(Text(f" ◆ {location_name(location)} · {location}", _ORANGE)),
+        Text(f"╰{edge}╯", _BORDER),
+    ]
+
+
+@dataclass(frozen=True)
+class _DockerVisit:
+    provider: ReadinessCheck
+    checked_at: str
+    last_success_at: str | None
+
+
+class _Dashboard:
+    def __init__(self, inventory: Inventory, records: list[MachineRecord]):
+        self.inventory = inventory
+        self.records = sorted(records, key=lambda record: record.name)
+        self.selected = 0
+        self.focus = 0
+        self.view: HetznerVisit | _DockerVisit | None = None
+        self.notice = ""
+        self.hits: list[_Hit] = []
+
+    @property
+    def record(self) -> MachineRecord:
+        return self.records[self.selected]
+
+    def _refresh(self) -> None:
+        self.view = None
+        try:
+            self.records[self.selected] = self.inventory.resolve(self.record.id)
+            if self.record.backend == "hetzner":
+                self.view = observe_hetzner_visit(self.record)
+            else:
+                state = observe_machine(self.record)
+                self.view = _DockerVisit(
+                    ReadinessCheck(
+                        "Docker",
+                        state == "running",
+                        {"exited": "Stopped"}.get(state, state.capitalize()),
+                    ),
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                    self.record.checked_at
+                    if self.record.readiness == "ready"
+                    else None,
+                )
+        except MachineError as error:
+            self.notice = str(error)
+
+    def _machine_rows(self, width: int, height: int, lines: list[Text]) -> None:
+        count = max(1, min(6, height - 19))
+        first = max(0, self.selected - count + 1)
+        for index in range(first, min(first + count, len(self.records))):
+            record = self.records[index]
+            selected = index == self.selected
+            color = _BLUE if selected else _INK
+            label = Text(f" {'▸' if selected else ' '}  {record.name}", f"bold {color}")
+            allocation = record.hetzner
+            backend = (
+                f"{allocation.server_type}  ·  Hetzner / "
+                f"{location_name(allocation.location)}"
+                if allocation
+                else f"Docker / {record.context}"
+            )
+            label.append(f"   {backend}", _INK)
+            if selected:
+                label.stylize(f"on {_SELECTION}")
+            lines.append(label)
+            self.hits.append(_Hit(1, width, len(lines), index))
+
+    def _readiness_rows(self, width: int, height: int) -> list[Text]:
+        view = self.view
+        if view is None:
+            return []
+        rows = []
+        if isinstance(view, HetznerVisit):
+            if view.ssh.passed:
+                title, color = "Ready for agent shell", _GREEN
+            elif view.ssh.detail.startswith("Unreachable"):
+                title, color = "SSH unreachable", _ORANGE
+            else:
+                title, color = "Agent shell unavailable", _ORANGE
+            rows.append(Text(f"  ●  {title}", f"bold {color}"))
+        rows.extend((Text(f"     Checked {view.checked_at}", _MUTED), Text()))
+        checks = view.checks if isinstance(view, HetznerVisit) else (view.provider,)
+        rows.extend(
+            _check_line(check, provider=i == 0) for i, check in enumerate(checks)
+        )
+        rows.extend(
+            (
+                Text(),
+                Text.assemble(
+                    ("  Last successful check   ", _MUTED),
+                    (view.last_success_at or "Pending", _INK),
+                ),
+                Text.assemble(
+                    ("  Saved setup             ", _MUTED),
+                    (
+                        "Completed"
+                        if self.record.step == "ready"
+                        else self.record.setup_detail,
+                        _INK,
+                    ),
+                ),
+            )
+        )
+        allocation = self.record.hetzner
+        if allocation and width >= 96 and height >= 22:
+            panel_width = min(33, width // 3)
+            for row, panel in zip(
+                rows, _location_panel(allocation.location, panel_width), strict=False
+            ):
+                row.truncate(width - panel_width - 2, overflow="ellipsis", pad=True)
+                row.append("  ")
+                row.append_text(panel)
+        return rows
+
+    def _action_rows(self, width: int, first_row: int) -> list[Text]:
+        title = "Open agent shell" if self.record.backend == "hetzner" else "Open shell"
+        if isinstance(self.view, HetznerVisit) and self.view.ssh.detail.startswith(
+            "Unreachable"
+        ):
+            title = "Retry agent shell"
+        labels = (title, "Check again", "Close")
+        packed = width >= sum(len(label) + 4 for label in labels) + 2
+        rows = [Text("  ")]
+        for index, (action, label) in enumerate(zip(_ACTIONS, labels, strict=True)):
+            if not packed and index:
+                rows.append(Text("  "))
+            row = rows[-1]
+            first = row.cell_len + 1
+            color = (
+                f"bold black on {_GREEN}"
+                if index == self.focus
+                else f"bold {_INK} on #31434e"
+            )
+            row.append(f" {label} ", color)
+            self.hits.append(
+                _Hit(first, row.cell_len, first_row + len(rows) - 1, action)
+            )
+            row.append("  ")
+        return rows
+
+    def frame(self, width: int, height: int) -> list[Text]:
+        self.hits.clear()
+        count = len(self.records)
+        machine_count = f"{count} {'machine' if count == 1 else 'machines'}"
+        lines = [
+            Text.assemble(
+                ("  asb", f"bold {_BLUE}"), ("   /   machines", f"bold {_INK}")
+            ),
+            Text(f"  {self.inventory.root.name}  ·  {machine_count}", _MUTED),
+            Text(),
+            Text("  MACHINES", _MUTED),
+        ]
+        self._machine_rows(width, height, lines)
+        lines.append(Text())
+        details = self._readiness_rows(width, height)
+        extra = self.view.save_error if isinstance(self.view, HetznerVisit) else None
+        if self.notice or extra:
+            details.append(Text(f"  {' '.join((self.notice or extra).split())}", _BLUE))
+        footer_rows = 5 if width < 46 else 3
+        lines.extend(details[: max(0, height - len(lines) - footer_rows)])
+        lines.extend(self._action_rows(width, len(lines) + 1))
+        lines.append(Text("  ↑ ↓ select · Tab actions · Enter · Esc close", _MUTED))
+        return lines[: max(1, height - 1)]
+
+    def _handle(self, event: str | Click | None) -> str | None:
+        if event == "cancel":
+            return "close"
+        if event in ("next", "previous"):
+            self.focus = (self.focus + (1 if event == "next" else -1)) % len(_ACTIONS)
+        elif event in ("up", "down"):
+            index = (self.selected + (1 if event == "down" else -1)) % len(self.records)
+            if index != self.selected:
+                self.selected, self.focus = index, 0
+                return "select"
+        elif event == "activate":
+            return _ACTIONS[self.focus]
+        elif isinstance(event, Click):
+            hit = next((hit for hit in self.hits if hit.includes(event)), None)
+            if hit is None:
+                return None
+            if isinstance(hit.target, int):
+                self.selected, self.focus = hit.target, 0
+                return "select"
+            self.focus = _ACTIONS.index(hit.target)
+            return hit.target
+        return None
+
+    def browse(self, *, refresh: bool) -> str:
+        console = Console(highlight=False, force_terminal=True)
+        with interactive_screen() as fd:
+            while True:
+                size = output_size()
+                if refresh:
+                    notice, self.notice = self.notice, f"Checking {self.record.name}…"
+                    self.view = None
+                    draw_frame(console, self.frame(*size), size)
+                    self.notice = notice
+                    self._refresh()
+                    refresh = False
+                draw_frame(console, self.frame(*size), size)
+                while size == output_size():
+                    if select.select([fd], [], [], 0.25)[0]:
+                        action = self._handle(read_event(fd))
+                        if action in ("shell", "close"):
+                            return action
+                        if action in ("check", "select"):
+                            self.notice = (
+                                "Checks refreshed." if action == "check" else ""
+                            )
+                            refresh = True
+                        break
+
+
+def show_dashboard(inventory: Inventory, records: list[MachineRecord]) -> None:
+    dashboard = _Dashboard(inventory, records)
+    try:
+        while dashboard.browse(refresh=True) == "shell":
+            try:
+                code = machine_shell(dashboard.record, start=False, terminal=True)
+            except MachineError as error:
+                recovery = (
+                    " Check the network path or Hetzner Console."
+                    if dashboard.record.backend == "hetzner"
+                    else ""
+                )
+                dashboard.notice = f"{error}{recovery}"
+            else:
+                dashboard.notice = (
+                    "Disconnected from agent shell."
+                    if dashboard.record.backend == "hetzner"
+                    else "Disconnected from shell."
+                )
+                if code:
+                    dashboard.notice += f" Shell exited with status {code}."
+    except KeyboardInterrupt:
+        return

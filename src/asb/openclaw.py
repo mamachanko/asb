@@ -6,8 +6,7 @@ from importlib.resources import files
 
 from asb.hetzner import cloud_token, get_owned_server
 from asb.hetzner_guest import GuestSSH
-from asb.hetzner_provision import verify_hetzner_network
-from asb.hetzner_setup import guest_session
+from asb.hetzner_provision import owned_guest_session
 from asb.machine import MachineError, MachineRecord, ReadinessCheck
 
 GATEWAY = "OpenClaw gateway"
@@ -24,13 +23,7 @@ def openclaw_session(record: MachineRecord) -> GuestSSH | None:
     server = get_owned_server(record, token)
     if server is None or server["status"] != "running":
         return None
-    firewall_id, address = verify_hetzner_network(record, server, token)
-    if (firewall_id, address) != (allocation.firewall_id, allocation.address):
-        raise MachineError(
-            "Owned guest networking differs from the verified host record."
-        )
-
-    return guest_session(record)
+    return owned_guest_session(record, server, token)
 
 
 def _guest_command(action: str) -> str:

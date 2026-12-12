@@ -18,7 +18,6 @@ from asb.hetzner import (
 )
 from asb.hetzner_map import location_name
 from asb.hetzner_picker import select_offer as select_visual_offer
-from asb.hetzner_picker import supports_visual_picker
 from asb.hetzner_provision import (
     OfferChanged,
     OfferSoldOut,
@@ -27,6 +26,7 @@ from asb.hetzner_provision import (
 )
 from asb.machine import HETZNER_IMAGE, Inventory, MachineError, MachineRecord
 from asb.setup_display import setup_display
+from asb.terminal_ui import supports_interactive_screen
 
 
 def _project_label(terminal: bool) -> str:
@@ -48,7 +48,7 @@ def _location(offer: Offer) -> str:
 
 
 def select_offer(offers: list[Offer], selected: Offer | None = None) -> Offer | None:
-    if supports_visual_picker():
+    if supports_interactive_screen():
         return select_visual_offer(offers, selected)
     offer = (
         selected

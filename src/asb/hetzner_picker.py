@@ -1,11 +1,7 @@
 """Rich terminal offer picker for guided Hetzner creation."""
 
 import json
-import os
-import re
 import select
-import shutil
-import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from queue import Empty, Queue
@@ -17,18 +13,17 @@ from rich.text import Text
 
 from asb.hetzner import Offer, recommend_offer
 from asb.hetzner_map import IpLocation, distance_km, location_chart, location_name
+from asb.terminal_ui import (
+    Click,
+    draw_frame,
+    interactive_screen,
+    output_size,
+    read_event,
+)
 
 _CPU, _RAM, _COST, _ARCH = "#ffb369", "#65d8ff", "#9ae79e", "#c5a1ff"
 _INK, _MUTED, _EDGE, _HIGHLIGHT = "#e9f4f4", "#9bb6bd", "#477681", "#152b33"
 _PREFERRED = ("fsn1", "nbg1", "hel1")
-_OPEN_SCREEN = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
-_CLOSE_SCREEN = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
-
-
-@dataclass(frozen=True)
-class _Click:
-    x: int
-    y: int
 
 
 @dataclass(frozen=True)
@@ -37,50 +32,6 @@ class _Hit:
     right: int
     row: int
     target: Offer | str
-
-
-def supports_visual_picker() -> bool:
-    return (
-        os.name == "posix"
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-        and os.environ.get("TERM") != "dumb"
-    )
-
-
-def _read_event(fd: int) -> str | _Click | None:
-    data = os.read(fd, 1)
-    if data == b"\x1b":
-        while len(data) < 32 and select.select([fd], [], [], 0.05)[0]:
-            byte = os.read(fd, 1)
-            if not byte:
-                break
-            data += byte
-            if len(data) > 2 and b"@" <= byte <= b"~":
-                break
-    mouse = re.fullmatch(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])", data)
-    if mouse:
-        button, x, y = map(int, mouse.groups()[:3])
-        if button == 0 and mouse[4] == b"M":
-            return _Click(x, y)
-        return {64: "up", 65: "down"}.get(button)
-    return {
-        b"": "cancel",
-        b"\x03": "cancel",
-        b"\x1b": "cancel",
-        b"\r": "activate",
-        b"\n": "activate",
-        b" ": "activate",
-        b"\t": "next",
-        b"\x1b[Z": "previous",
-        b"\x1b[A": "up",
-        b"\x1b[B": "down",
-        b"\x1b[C": "next",
-        b"\x1b[D": "previous",
-        b"a": "toggle",
-        b"l": "locate",
-        b"q": "cancel",
-    }.get(data)
 
 
 def _offer_order(offer: Offer) -> tuple[int, str, Decimal, str]:
@@ -98,16 +49,6 @@ def _add_meter(
     filled = max(1, round(width * value / maximum)) if value > 0 else 0
     line.append("━" * filled, style=f"bold {color}")
     line.append("─" * (width - filled), style="#4c6672")
-
-
-def _output_size() -> os.terminal_size:
-    try:
-        size = os.get_terminal_size(sys.stdout.fileno())
-        if size.columns > 0 and size.lines > 0:
-            return size
-    except OSError:
-        pass
-    return shutil.get_terminal_size()
 
 
 def _lookup_ip(results: Queue[IpLocation | None]) -> None:
@@ -220,8 +161,8 @@ class _Picker:
             ("cancel", "Cancel"),
         ]
 
-    def handle(self, event: str | _Click | None) -> Offer | str | None:
-        if isinstance(event, _Click):
+    def handle(self, event: str | Click | None) -> Offer | str | None:
+        if isinstance(event, Click):
             target = next(
                 (
                     hit.target
@@ -418,39 +359,21 @@ class _Picker:
 
 def select_offer(offers: list[Offer], selected: Offer | None = None) -> Offer | None:
     """Choose one available offer or cancel in a mouse-enabled POSIX terminal."""
-    import termios
-    import tty
-
     picker = _Picker(offers, selected)
     console = Console(highlight=False, force_terminal=True)
-    fd = sys.stdin.fileno()
-    saved = termios.tcgetattr(fd)
     try:
-        tty.setcbreak(fd)
-        sys.stdout.write(_OPEN_SCREEN)
-        while True:
-            size = _output_size()
-            console.size = size
-            lines = picker.frame(size.columns, size.lines)
-            with console.capture() as capture:
-                for line in lines:
-                    console.print(line, overflow="ellipsis", no_wrap=True)
-            sys.stdout.write(
-                "\x1b[H" + capture.get().replace("\n", "\x1b[K\n") + "\x1b[J"
-            )
-            sys.stdout.flush()
-            while size == _output_size() and not picker.overlay.update():
-                timeout = 0.1 if picker.overlay.pending else 0.25
-                if select.select([fd], [], [], timeout)[0]:
-                    result = picker.handle(_read_event(fd))
-                    if result == "cancel":
-                        return None
-                    if isinstance(result, Offer):
-                        return result
-                    break
+        with interactive_screen() as fd:
+            while True:
+                size = output_size()
+                draw_frame(console, picker.frame(size.columns, size.lines), size)
+                while size == output_size() and not picker.overlay.update():
+                    timeout = 0.1 if picker.overlay.pending else 0.25
+                    if select.select([fd], [], [], timeout)[0]:
+                        result = picker.handle(read_event(fd))
+                        if result == "cancel":
+                            return None
+                        if isinstance(result, Offer):
+                            return result
+                        break
     except KeyboardInterrupt:
         return None
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        sys.stdout.write(_CLOSE_SCREEN)
-        sys.stdout.flush()

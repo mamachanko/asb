@@ -113,6 +113,7 @@ class HetznerAllocation:
     purchase_state: str = "confirmed"
     host_public_key: str | None = None
     host_verified_at: str | None = None
+    last_visit_success_at: str | None = None
     reboot_pending: bool | None = None
 
 
@@ -369,7 +370,11 @@ def _valid_provider_record(record: MachineRecord) -> bool:
         in ("confirmed", "applying", "rejected", "allocated")
         and all(
             value is None or isinstance(value, str)
-            for value in (allocation.host_public_key, allocation.host_verified_at)
+            for value in (
+                allocation.host_public_key,
+                allocation.host_verified_at,
+                allocation.last_visit_success_at,
+            )
         )
         and (
             allocation.reboot_pending is None or type(allocation.reboot_pending) is bool
@@ -1068,6 +1073,10 @@ def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
 
 def doctor_machine(inventory: Inventory, selector: str) -> list[ReadinessCheck]:
     initial = inventory.resolve(selector)
+    if initial.backend == "hetzner":
+        from asb.hetzner_visit import observe_hetzner_visit
+
+        return list(observe_hetzner_visit(initial).checks)
     with _machine_lock(initial, "doctor"):
         record = inventory.resolve(initial.id)
         checks = _readiness(record)
@@ -1076,6 +1085,11 @@ def doctor_machine(inventory: Inventory, selector: str) -> list[ReadinessCheck]:
 
 
 def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
+    if record.backend == "hetzner":
+        from asb.hetzner_visit import open_hetzner_shell
+
+        record = Inventory(record.root).resolve(record.id)
+        return open_hetzner_shell(record, terminal=terminal)
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id)
         info = _inspect(record)
