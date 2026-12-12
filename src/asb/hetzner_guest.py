@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 
 from asb.command_stream import stream_command
 from asb.machine import ID_PATTERN, NAME_PATTERN, MachineError
@@ -20,6 +21,7 @@ from asb.setup_output import scrub_setup_detail
 from asb.ssh_identity import OPERATOR_KEY_TYPES, AgentIdentity
 
 _LOGIN_USERS = ("admin", "agent")
+_HOST_KEY_WAIT_SECONDS = 60
 _SSH_POLICY = """\
 AllowUsers admin agent
 AuthenticationMethods publickey
@@ -156,8 +158,49 @@ def _host_key(value: str) -> tuple[str, str]:
     return public_key, f"SHA256:{digest.rstrip('=')}"
 
 
+def _console_fingerprint(machine_id: str, banner: str) -> str:
+    pin = _CONSOLE_PIN.fullmatch(banner.strip())
+    if pin is None:
+        raise MachineError("Expected the ASB machine and host key console lines.")
+    if pin[1] != machine_id:
+        raise MachineError("The console machine ID differs from the record.")
+    return pin[2]
+
+
+def _require_fingerprint(public_key: str, expected: str) -> None:
+    _, fingerprint = _host_key(public_key)
+    if fingerprint != expected:
+        raise GuestSSHError(
+            "Guest SSH host key fingerprint mismatch. Check the recorded guest "
+            "and its console before connecting."
+        )
+
+
 class GuestSSHError(MachineError):
     """The SSH transport could not authenticate or reach a guest."""
+
+
+def _scan_host_key(address: str, port: int, timeout: float) -> str | None:
+    try:
+        result = _ssh_process(
+            ["ssh-keyscan", "-T", "5", "-p", str(port), "-t", "ed25519", address],
+            address,
+            timeout=timeout,
+        )
+    except GuestSSHError as error:
+        if isinstance(error.__cause__, subprocess.TimeoutExpired):
+            return None
+        raise
+    if result.returncode == 0:
+        for line in result.stdout.splitlines():
+            fields = line.split(maxsplit=1)
+            if len(fields) == 2 and not line.startswith("#"):
+                try:
+                    public_key, _ = _host_key(fields[1])
+                except MachineError:
+                    continue
+                return public_key
+    return None
 
 
 @dataclass(frozen=True)
@@ -178,6 +221,29 @@ class GuestSSH:
         object.__setattr__(self, "host_public_key", public_key)
 
     @classmethod
+    def discover(
+        cls,
+        machine_id: str,
+        address: str,
+        identity: Path | AgentIdentity,
+        *,
+        port: int = 22,
+    ) -> "GuestSSH":
+        """Find the first Ed25519 key on an independently checked endpoint."""
+        if not ID_PATTERN.fullmatch(machine_id):
+            raise MachineError("Invalid guest machine ID.")
+        address = _ssh_endpoint(address, port)
+        deadline = monotonic() + _HOST_KEY_WAIT_SECONDS
+        while (remaining := deadline - monotonic()) > 0:
+            if public_key := _scan_host_key(address, port, min(remaining, 7)):
+                return cls(machine_id, address, identity, public_key, port)
+            if (remaining := deadline - monotonic()) > 0:
+                sleep(min(1, remaining))
+        raise GuestSSHError(
+            f"Timed out waiting for an Ed25519 guest SSH host key at {address}."
+        )
+
+    @classmethod
     def from_console(
         cls,
         machine_id: str,
@@ -188,32 +254,15 @@ class GuestSSH:
         port: int = 22,
     ) -> "GuestSSH":
         """Verify a network key using two lines from the intended guest console."""
-        pin = _CONSOLE_PIN.fullmatch(console_banner.strip())
-        if pin is None:
-            raise MachineError("Expected the ASB machine and host key console lines.")
-        if pin[1] != machine_id:
-            raise MachineError("The console machine ID differs from the record.")
-        address = _ssh_endpoint(address, port)
-        result = _ssh_process(
-            ["ssh-keyscan", "-T", "5", "-p", str(port), "-t", "ed25519", address],
-            address,
-            timeout=10,
+        fingerprint = _console_fingerprint(machine_id, console_banner)
+        ssh = cls.discover(machine_id, address, identity, port=port)
+        _require_fingerprint(ssh.host_public_key, fingerprint)
+        return ssh
+
+    def verify_console(self, console_banner: str) -> None:
+        _require_fingerprint(
+            self.host_public_key, _console_fingerprint(self.machine_id, console_banner)
         )
-        for line in result.stdout.splitlines():
-            fields = line.split(maxsplit=1)
-            if len(fields) != 2 or line.startswith("#"):
-                continue
-            try:
-                public_key, fingerprint = _host_key(fields[1])
-            except MachineError:
-                continue
-            if fingerprint == pin[2]:
-                return cls(machine_id, address, identity, public_key, port)
-            raise GuestSSHError(
-                "Guest SSH host key fingerprint mismatch. Check the recorded guest "
-                "and its console before connecting."
-            )
-        raise GuestSSHError(f"No Ed25519 guest SSH host key received from {address}.")
 
     @contextmanager
     def _command(

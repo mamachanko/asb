@@ -22,7 +22,7 @@ from asb.create_runtime import (
     prompt_value,
 )
 from asb.hetzner import PublicNetwork
-from asb.hetzner_cli import create_hetzner, show_allocation, verify_allocation
+from asb.hetzner_cli import create_hetzner, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
 from asb.hetzner_guest import GuestSSHError
 from asb.hetzner_setup import last_verified_hetzner_step
@@ -214,14 +214,7 @@ def _choose_creation(
             return None
 
 
-def _resume_allocation_command(ctx: typer.Context, record: MachineRecord) -> str:
-    return _command(
-        ctx, "create", "--resume", record.id, "--host-key-console", "host-key.txt"
-    )
-
-
 def _create_new(
-    ctx: typer.Context,
     inventory: Inventory,
     backend: Backend | None,
     name: str | None,
@@ -257,15 +250,6 @@ def _create_new(
                         token=preparation.token if preparation else None,
                         initial_catalog=preparation.offers if preparation else None,
                     )
-                    if visual and record is not None:
-                        assert preparation is not None
-                        record = verify_allocation(
-                            inventory,
-                            record,
-                            preparation.token,
-                            _resume_allocation_command(ctx, record),
-                            verbose=verbose,
-                        )
                 else:
                     docker = docker_target()
                     if not guided or _confirm_docker(
@@ -307,7 +291,7 @@ def create(
     ] = None,
     host_key_console: Annotated[
         Path | None,
-        typer.Option(help="File with the two trusted Hetzner console host key lines."),
+        typer.Option(help="Require the host key to match this Hetzner console banner."),
     ] = None,
     public_ipv4: Annotated[
         bool,
@@ -353,7 +337,6 @@ def create(
                     )
             else:
                 record = _create_new(
-                    ctx,
                     inventory,
                     backend,
                     name,
@@ -380,22 +363,12 @@ def create(
                 verified = last_verified_hetzner_step(error.record)
                 if verified:
                     typer.echo(f"Last verified: {verified}", err=True)
-                allocation = error.record.hetzner
-                if (
-                    error.record.provider_id
-                    and allocation
-                    and not allocation.host_public_key
-                ):
-                    resume_args += (
-                        "--host-key-console",
-                        str(host_key_console or "host-key.txt"),
-                    )
+                if host_key_console is not None:
+                    resume_args += ("--host-key-console", str(host_key_console))
             typer.echo(f"Resume with: {_command(ctx, *resume_args)}", err=True)
             raise typer.Exit(1) from error
     if record.backend == "hetzner":
         show_allocation(record)
-        if resume is None and not record.provisioned:
-            typer.echo(f"Resume with: {_resume_allocation_command(ctx, record)}")
     else:
         _ready(ctx, record)
 

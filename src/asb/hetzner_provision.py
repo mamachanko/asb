@@ -293,9 +293,15 @@ class _OpenTofu:
             "Resume to locate the machine in the original Hetzner project."
         )
 
-    def bind(self, server_id: str, firewall_id: str) -> None:
+    def verify_binding(
+        self, server_id: str, firewall_id: str, *, recover_pending: bool
+    ) -> None:
         expected = {_FIREWALL: firewall_id, _SERVER: server_id}
         state = self.state()
+        if state == expected:
+            return
+        if not recover_pending:
+            raise MachineError("OpenTofu state differs from the recorded allocation.")
         if any(expected[address] != native_id for address, native_id in state.items()):
             raise MachineError(
                 "OpenTofu state conflicts with the owned Hetzner resources."
@@ -416,8 +422,8 @@ def _verify_purchase_token(record: MachineRecord, token: str) -> None:
 
 
 def _reconcile(
-    record: MachineRecord, token: str, tofu: _OpenTofu, *, initialize: bool
-) -> MachineRecord:
+    record: MachineRecord, token: str, tofu: _OpenTofu, *, resuming: bool
+) -> None:
     allocation = record.hetzner
     assert allocation is not None
     if allocation.deletion is not None:
@@ -443,10 +449,14 @@ def _reconcile(
     firewall_id, address = verify_hetzner_network(record, server, token)
     if allocation.address is not None and address != allocation.address:
         raise MachineError("The SSH address differs from the recorded allocation.")
-    if initialize:
+    if resuming:
         tofu.init()
     server_id = str(server["id"])
-    tofu.bind(server_id, firewall_id)
+    tofu.verify_binding(
+        server_id,
+        firewall_id,
+        recover_pending=resuming and allocation.purchase_state == "applying",
+    )
     record.provider_id = server_id
     if record.step == "intent":
         record.step = "allocated"
@@ -459,7 +469,6 @@ def _reconcile(
     allocation.firewall_id = firewall_id
     allocation.address = address
     _save(record)
-    return record
 
 
 def _setup_failure(record: MachineRecord, error: BaseException) -> ProvisionError:
@@ -567,7 +576,9 @@ def purchase_hetzner(
                 allocation.purchase_state = "rejected"
                 _save(record)
                 raise OfferSoldOut("Hetzner reported that the reviewed offer sold out.")
-            return _reconcile(record, token, tofu, initialize=False)
+            _reconcile(record, token, tofu, resuming=False)
+            complete_hetzner_setup(record, progress, None)
+            return record
         except (OfferSoldOut, OfferChanged):
             raise
         except (KeyboardInterrupt, OSError, MachineError) as error:
@@ -585,9 +596,7 @@ def resume_hetzner(
         try:
             if progress:
                 progress.step("Checking the recorded Hetzner machine")
-            _reconcile(
-                record, token, _OpenTofu(record, token, progress), initialize=True
-            )
+            _reconcile(record, token, _OpenTofu(record, token, progress), resuming=True)
             complete_hetzner_setup(record, progress, host_key_console)
         except (KeyboardInterrupt, MachineError) as error:
             raise _setup_failure(record, error) from error

@@ -42,11 +42,16 @@ def record(command):
 if binary == "ssh-keyscan":
     assert "ed25519" in sys.argv
     record("keyscan")
-    print(f"{sys.argv[-1]} {HOST_KEY}")
+    if state["mode"] == "scan-timeout" or commands.count("keyscan") <= state.get(
+        "unavailable_scans", 0
+    ):
+        sys.exit(1)
+    print(f"{sys.argv[-1]} {state.get('scan_key', HOST_KEY)}")
 else:
     assert sys.argv[1:3] == ["-F", "/dev/null"]
     assert "StrictHostKeyChecking=yes" in sys.argv
     assert "ForwardAgent=no" in sys.argv
+    assert "GlobalKnownHostsFile=none" in sys.argv
     expected_identity = state.get("identity")
     if expected_identity:
         assert "IdentityAgent=SSH_AUTH_SOCK" in sys.argv
@@ -63,7 +68,14 @@ else:
     known_hosts = next(
         arg.split('"')[1] for arg in sys.argv if arg.startswith("UserKnownHostsFile=")
     )
-    assert Path(known_hosts).read_text() == f"{host_alias} {HOST_KEY}\n"
+    machine_id = host_alias.removeprefix("asb-")
+    record_path = fixture / ".asb" / "machines" / f"{machine_id}.json"
+    saved_key = json.loads(record_path.read_text())["hetzner"]["host_public_key"]
+    assert Path(known_hosts).read_text() == f"{host_alias} {saved_key}\n"
+    if saved_key != state.get("host_key", HOST_KEY):
+        record("host-key-rejected")
+        print("Host key verification failed.", file=sys.stderr)
+        sys.exit(255)
     role = sys.argv[sys.argv.index("-l") + 1]
     command = sys.argv[-1]
     if state["mode"] == "timeout":
