@@ -39,12 +39,6 @@ After allocation, choose **Enter console banner** and enter the two login banner
 
 If setup stops, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. If the purchase response was lost, ASB can reconcile the recorded purchase with a valid token for the original project after verifying the owned resources and OpenTofu binding. If the offer can be reviewed and retried, ASB requires the token bound to the pending purchase and a new confirmation. After the host key is pinned, resume uses the saved key and checks the guest before continuing. ASB reports Host and Agent environment readiness separately. If furnishing fails, use the printed resume command to retry on the same host.
 
-### Find the resources for cleanup
-
-The allocation output shows the server ID, firewall ID, and OpenTofu directory. The state lives in `.asb/hetzner/<ASB ID>`. OpenTofu manages `hcloud_server.machine` and `hcloud_firewall.ssh`. Hetzner assigns the requested Primary IPs to the server.
-
-For approved cleanup, use the original project token and the recorded OpenTofu directory. Run `tofu -chdir=PATH plan -destroy -out=cleanup.tfplan`. Inspect the plan and match its server and firewall IDs to the record. To perform the deletion, apply that plan with `tofu -chdir=PATH apply cleanup.tfplan`. In the Hetzner Console, verify that the server, firewall, and assigned Primary IPs are gone.
-
 ## Install the OpenClaw gateway
 
 After ASB verifies the Hetzner host, run the workload commands from the same project directory. Use the machine name or its ASB ID.
@@ -114,9 +108,7 @@ ASB keeps the inventory in `.asb/` in the project directory. Later commands find
 
 ## Delete a sandbox
 
-For Hetzner, this command prints the OpenTofu cleanup preview for the recorded machine. Follow [Find the resources for cleanup](#find-the-resources-for-cleanup) to review the plan and clean up the VPS.
-
-Run `uv run asb machine delete` in a terminal to choose a Docker sandbox from the current project. With one sandbox, ASB goes straight to its deletion preview. Enter at the confirmation prompt cancels. You can also preview or delete a specific sandbox by name or ID.
+Run `uv run asb machine delete` in a terminal to choose a sandbox from the current project. With one sandbox, ASB goes straight to its deletion preview. Enter at the confirmation prompt cancels. You can also preview or delete a specific sandbox by name or ID.
 
 ```sh
 uv run asb machine delete sandbox --plan
@@ -124,6 +116,10 @@ uv run asb machine delete sandbox
 ```
 
 Deletion in a terminal asks for confirmation and defaults to no. It permanently removes the container's writable layer, including files in the sandbox home. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
+
+For Hetzner, set `HCLOUD_TOKEN` to a token from the original project. Deletion requires read-write access. The preview shows the verified server, SSH firewall, and Primary IP IDs. ASB checks its OpenTofu plan against the live resources before applying it. Hetzner erases the server disk and its backups on deletion. ASB rechecks firewall attachment and Primary IP assignment before apply. Changes made concurrently in the Hetzner Console or through the API can race these checks.
+
+ASB removes the machine record and its managed OpenTofu state after verifying cleanup. If a Primary IP remains, ASB reports its ID and keeps the local record. Review the IP in the original project's Hetzner Console, resolve the retained IP, and retry deletion. After an interrupted deletion, run the same command with the original project token. If both resources are already missing from an older allocation without a verified token on file, ASB preserves the record because it cannot confirm the project.
 
 For scripts, use the stable ASB ID from `ls` or the preview and pass `--yes`. Names cannot be used with `--yes` because they can be reused for another sandbox.
 

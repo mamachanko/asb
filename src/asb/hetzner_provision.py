@@ -14,6 +14,7 @@ from asb.command_stream import stream_command
 from asb.hetzner import (
     Offer,
     PublicNetwork,
+    assigned_primary_ips,
     cloud_token,
     firewall_name,
     get_owned_firewall,
@@ -194,8 +195,8 @@ class _OpenTofu:
                 if type(elapsed) is int and 0 <= elapsed <= 600:
                     self.progress.output(f"Creating {resource} for {elapsed}s.")
 
-    def _checked(self, *args: str) -> str:
-        result = self._run(*args)
+    def _checked(self, *args: str, timeout: int = 180) -> str:
+        result = self._run(*args, timeout=timeout)
         if result.returncode:
             raise MachineError(
                 f"OpenTofu {args[0]} failed (exit {result.returncode}) "
@@ -211,32 +212,35 @@ class _OpenTofu:
             )
         self._checked("init", "-input=false", "-no-color")
 
-    def state(self) -> dict[str, str]:
+    def resource_values(self) -> dict[str, dict]:
         if not (self.directory / "terraform.tfstate").exists():
             return {}
         try:
             state = json.loads(self._checked("show", "-json"))
             module = (state.get("values") or {}).get("root_module") or {}
             resources = module.get("resources", [])
-            identifiers = {
-                resource["address"]: str(resource["values"]["id"])
-                for resource in resources
-            }
+            values = {resource["address"]: resource["values"] for resource in resources}
             if (
                 module.get("child_modules")
-                or len(identifiers) != len(resources)
-                or set(identifiers) - {_SERVER, _FIREWALL}
+                or len(values) != len(resources)
+                or set(values) - {_SERVER, _FIREWALL}
                 or not all(
-                    re.fullmatch(r"[1-9][0-9]*", value)
-                    for value in identifiers.values()
+                    re.fullmatch(r"[1-9][0-9]*", str(value["id"]))
+                    for value in values.values()
                 )
             ):
                 raise ValueError
-            return identifiers
+            return values
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise MachineError(
                 f"OpenTofu state is ambiguous in {self.directory}."
             ) from error
+
+    def state(self) -> dict[str, str]:
+        return {
+            address: str(values["id"])
+            for address, values in self.resource_values().items()
+        }
 
     def plan(self, firewall_id: str | None) -> None:
         firewall_state = {_FIREWALL: firewall_id} if firewall_id else {}
@@ -411,6 +415,10 @@ def _reconcile(
 ) -> MachineRecord:
     allocation = record.hetzner
     assert allocation is not None
+    if allocation.deletion is not None:
+        raise MachineError(
+            f"Deletion has started. Retry with 'asb machine delete {record.id}'."
+        )
     if allocation.purchase_state in {"confirmed", "rejected"}:
         _verify_purchase_token(record, token)
     server = get_owned_server(record, token)
@@ -428,6 +436,7 @@ def _reconcile(
             "before taking further action."
         )
     firewall_id, address = verify_hetzner_network(record, server, token)
+    primary_ip_ids = assigned_primary_ips(server)
     if allocation.address is not None and address != allocation.address:
         raise MachineError("The SSH address differs from the recorded allocation.")
     if initialize:
@@ -439,6 +448,9 @@ def _reconcile(
         record.step = "allocated"
     allocation.purchase_state = "allocated"
     allocation.purchase_token_digest = None
+    allocation.project_token_digest = _token_digest(record.id, token)
+    if not allocation.primary_ip_ids:
+        allocation.primary_ip_ids = primary_ip_ids
     allocation.firewall_id = firewall_id
     allocation.address = address
     _save(record)
@@ -511,6 +523,7 @@ def purchase_hetzner(
             previous is None
             or record.context != project
             or previous.purchase_state not in {"confirmed", "rejected"}
+            or previous.deletion is not None
         ):
             raise ProvisionError(
                 record,

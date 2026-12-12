@@ -3,8 +3,10 @@
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 from urllib import request
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
@@ -22,10 +24,22 @@ def simulate_provider(req, *, timeout):
     url = urlsplit(req.full_url)
     assert (url.scheme, url.netloc) == ("https", "api.hetzner.cloud")
     path = url.path.removeprefix("/v1/")
-    if path in {"servers", "firewalls"}:
+    resources_path, _, native_id = path.partition("/")
+    if resources_path in {"servers", "firewalls", "primary_ips"}:
         data = json.loads((root / "cloud.json").read_text())
         query = parse_qs(url.query)
-        resources = [] if bearer == "Bearer other-project-token" else data[path]
+        resources = (
+            []
+            if bearer == "Bearer other-project-token"
+            else data.get(resources_path, [])
+        )
+        if native_id:
+            for resource in resources:
+                if str(resource["id"]) == native_id:
+                    return io.BytesIO(
+                        json.dumps({resources_path[:-1]: resource}).encode()
+                    )
+            raise HTTPError(req.full_url, 404, "Not found", None, None)
         if "name" in query:
             resources = [
                 resource
@@ -44,7 +58,14 @@ def simulate_provider(req, *, timeout):
                     for key, value in labels.items()
                 )
             ]
-        response = {path: resources, "meta": {"pagination": {"next_page": None}}}
+        if "ip" in query:
+            resources = [
+                resource for resource in resources if resource["ip"] == query["ip"][0]
+            ]
+        response = {
+            resources_path: resources,
+            "meta": {"pagination": {"next_page": None}},
+        }
     else:
         response = json.loads((root / "catalog.json").read_text())[
             req.full_url.removeprefix("https://api.hetzner.cloud/v1")
@@ -53,3 +74,20 @@ def simulate_provider(req, *, timeout):
 
 
 request.urlopen = simulate_provider
+
+run = subprocess.run
+
+
+def simulate_lost_destroy_response(command, *args, **kwargs):
+    result = run(command, *args, **kwargs)
+    if (
+        isinstance(command, list)
+        and command[:2] == ["tofu", "apply"]
+        and command[-1].endswith("destroy.tfplan")
+        and json.loads((root / "cloud.json").read_text())["mode"] == "timeout-destroy"
+    ):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+    return result
+
+
+subprocess.run = simulate_lost_destroy_response

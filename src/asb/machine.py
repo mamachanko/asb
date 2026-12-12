@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import uuid
@@ -10,9 +9,12 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from asb.command_stream import stream_command
+
+if TYPE_CHECKING:
+    from asb.hetzner_delete import HetznerDeletionPlan
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 HETZNER_IMAGE = "ubuntu-24.04"
@@ -106,6 +108,14 @@ class MachineStatus:
     checked_at: str | None
 
 
+@dataclass(frozen=True)
+class HetznerDeletionProgress:
+    token_digest: str
+    server_id: str | None
+    firewall_id: str | None
+    primary_ips: dict[str, int]
+
+
 @dataclass
 class HetznerAllocation:
     location: str
@@ -129,6 +139,9 @@ class HetznerAllocation:
     agent_verified_at: str | None = None
     purchase_token_digest: str | None = None
     ssh_agent_public_key: str | None = None
+    project_token_digest: str | None = None
+    primary_ip_ids: dict[str, int] = field(default_factory=dict)
+    deletion: HetznerDeletionProgress | None = None
 
 
 @dataclass
@@ -290,7 +303,14 @@ class Inventory:
                     raise ValueError("unsupported record version")
                 value.setdefault("baseline", LEGACY_BASELINE)
                 if value.get("hetzner") is not None:
-                    value["hetzner"] = HetznerAllocation(**value["hetzner"])
+                    allocation = value["hetzner"]
+                    if not isinstance(allocation, dict):
+                        raise ValueError("invalid Hetzner allocation")
+                    if allocation.get("deletion") is not None:
+                        allocation["deletion"] = HetznerDeletionProgress(
+                            **allocation["deletion"]
+                        )
+                    value["hetzner"] = HetznerAllocation(**allocation)
                 record = MachineRecord(root=self.root, **value)
                 if (
                     not ID_PATTERN.fullmatch(record.id)
@@ -413,10 +433,15 @@ def _valid_provider_record(record: MachineRecord) -> bool:
                 allocation.last_visit_success_at,
             )
         )
-        and (
-            allocation.purchase_token_digest is None
-            or re.fullmatch(r"[a-f0-9]{64}", allocation.purchase_token_digest)
+        and all(
+            digest is None or re.fullmatch(r"[a-f0-9]{64}", digest)
+            for digest in (
+                allocation.purchase_token_digest,
+                allocation.project_token_digest,
+            )
         )
+        and _valid_deletion_progress(allocation.deletion)
+        and _valid_primary_ip_ids(allocation.primary_ip_ids)
         and (
             allocation.reboot_pending is None or type(allocation.reboot_pending) is bool
         )
@@ -432,6 +457,26 @@ def _valid_provider_record(record: MachineRecord) -> bool:
                 and isinstance(allocation.address, str)
             )
         )
+    )
+
+
+def _valid_deletion_progress(progress: HetznerDeletionProgress | None) -> bool:
+    return progress is None or (
+        bool(re.fullmatch(r"[a-f0-9]{64}", progress.token_digest))
+        and all(
+            native_id is None or re.fullmatch(r"[1-9][0-9]*", native_id)
+            for native_id in (progress.server_id, progress.firewall_id)
+        )
+        and _valid_primary_ip_ids(progress.primary_ips)
+    )
+
+
+def _valid_primary_ip_ids(ids: dict) -> bool:
+    return (
+        isinstance(ids, dict)
+        and set(ids) <= {"ipv4", "ipv6"}
+        and all(type(value) is int and value > 0 for value in ids.values())
+        and len(set(ids.values())) == len(ids)
     )
 
 
@@ -654,7 +699,7 @@ def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
 
 def plan_deletion(
     inventory: Inventory, selector: str, *, stable_id_only: bool = False
-) -> DeletionPlan | None:
+) -> "DeletionPlan | HetznerDeletionPlan | None":
     matches = [
         record
         for record in inventory.records()
@@ -678,27 +723,9 @@ def plan_deletion(
     record = matches[0]
     _verify_inventory(inventory, record.inventory_id)
     if record.backend == "hetzner":
-        from asb.hetzner_provision import tofu_directory
+        from asb.hetzner_delete import plan_hetzner_deletion
 
-        allocation = record.hetzner
-        assert allocation is not None
-        if record.provider_id is None or allocation.firewall_id is None:
-            raise MachineError(
-                f"Hetzner allocation for {record.name} needs reconciliation. "
-                f"Run 'asb machine create --resume {record.id}' before cleanup."
-            )
-        directory = f"-chdir={tofu_directory(record)}"
-        preview = shlex.join(
-            ["tofu", directory, "plan", "-destroy", "-out=cleanup.tfplan"]
-        )
-        raise MachineError(
-            f"OpenTofu manages {record.name} in Hetzner project {record.context}. "
-            "ASB's delete command currently supports Docker only.\n"
-            f"Preview cleanup: {preview}\n"
-            f"Match server {record.provider_id} and firewall {allocation.firewall_id} "
-            "before applying the plan. Check assigned Primary IPs in the Console. "
-            "The machine is still recorded and may still incur charges."
-        )
+        return plan_hetzner_deletion(record)
     info = _inspect(record)
     native_id = record.provider_id if info is None else info["Id"]
     if native_id is None:
@@ -717,7 +744,9 @@ def plan_deletion(
     )
 
 
-def delete_machine(inventory: Inventory, plan: DeletionPlan) -> None:
+def delete_machine(
+    inventory: Inventory, plan: "DeletionPlan | HetznerDeletionPlan"
+) -> None:
     if inventory.root != plan.root:
         raise MachineError("Deletion project changed; preview and confirm again.")
     initial = next(
@@ -731,6 +760,14 @@ def delete_machine(inventory: Inventory, plan: DeletionPlan) -> None:
         )
         if record is None:
             raise MachineError("Machine record disappeared; preview and confirm again.")
+        if not isinstance(plan, DeletionPlan):
+            from asb.hetzner_delete import delete_hetzner
+
+            if record.backend != "hetzner":
+                raise MachineError("Machine record changed; preview and confirm again.")
+            _verify_inventory(inventory, plan.inventory_id)
+            delete_hetzner(record, plan)
+            return
         if (
             record.name != plan.name
             or record.inventory_id != plan.inventory_id
