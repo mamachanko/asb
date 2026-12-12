@@ -63,6 +63,8 @@ Run `asb machine` in a terminal from the project directory to return to a record
 
 For Hetzner, the dashboard shows the live provider power state, current SSH and guest checks, saved setup progress, and the time of the last successful host and SSH check. Use **Check again** to refresh. You can also use `asb machine shell NAME_OR_ID` directly. Both entry points use the saved host key and open a login as `agent` in `/home/agent`.
 
+When SSH is unreachable, the dashboard keeps the last successful check and shows the current guest checks as unknown. Use **Retry SSH** to check connectivity and guest health again. If it still times out, check your network path or inspect the VPS in the Hetzner Console. When access returns, **Open agent shell** becomes available again.
+
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
 Incomplete setup shows its stage or the saved failure and a command to resume setup. The `baseline` checkpoint means setup completed, even if readiness verification failed afterward.

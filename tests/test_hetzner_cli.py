@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -328,6 +329,58 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     assert status["provider_id"] == "914"
 
 
+def test_hetzner_commands_keep_saved_status_during_an_ssh_timeout(ready_hetzner):
+    asb, cloud_file, guest, machine_id = ready_hetzner
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 0, stdout + stderr
+    assert "PASS  SSH as agent" in stdout
+
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stderr
+    saved = json.loads(stdout)
+    assert (saved["id"], saved["provider_id"], saved["state"]) == (
+        machine_id,
+        "914",
+        "running",
+    )
+    assert saved["setup_step"] == "ready"
+    assert saved["checked_at"] is not None
+    cloud = cloud_file.read_text()
+
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, "mode": "timeout"}))
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1, stdout + stderr
+    assert "PASS  Hetzner · Running" in stdout
+    assert "FAIL  SSH as agent · Unreachable" in stdout
+    assert "Operation timed out" in stdout
+    for check in ("Host", "Agent environment", "OpenClaw gateway"):
+        assert f"SKIP  {check} · A verified SSH connection is required." in stdout
+    assert "Check the network path or Hetzner Console." in stderr
+    assert "create --resume" not in stderr
+
+    code, stdout, stderr = asb("shell", "sandbox")
+    assert code == 1
+    assert stdout == ""
+    assert "Operation timed out" in stderr
+    assert "Check the network path or Hetzner Console." in stderr
+    during_outage = json.loads(guest.read_text())
+    assert during_outage["commands"] == ready["commands"] + ["ssh-timeout"] * 2
+    code, stdout, stderr = asb("status", machine_id, "--json")
+    assert code == 0, stderr
+    assert json.loads(stdout) == saved
+
+    guest.write_text(json.dumps({**during_outage, "mode": "completed"}))
+    code, stdout, stderr = asb("doctor", "sandbox")
+    assert code == 0, stdout + stderr
+    assert "PASS  SSH as agent" in stdout
+    assert "PASS  Host" in stdout
+    code, stdout, stderr = asb("shell", machine_id, input="exit\n")
+    assert code == 0, stderr
+    assert stdout == "agent /home/agent sandbox\n"
+    assert cloud_file.read_text() == cloud
+
+
 def test_hetzner_shell_checks_the_recorded_network_before_ssh(ready_hetzner):
     asb, cloud_file, guest, machine_id = ready_hetzner
     cloud = json.loads(cloud_file.read_text())
@@ -396,6 +449,78 @@ def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner
         terminal.wait_for("Disconnected from agent shell", "Running", from_byte=start)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+
+
+def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(ready_hetzner):
+    asb, cloud_file, guest, _ = ready_hetzner
+    with asb.dashboard() as terminal:
+        healthy = terminal.wait_for(
+            "sandbox",
+            "Ready for agent shell",
+            "Last successful check",
+            "Open agent shell",
+            frame=True,
+        )
+        last_success = re.search(r"Last successful check +([^\s]+)", healthy)[1]
+        assert last_success != "Pending"
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+    before_outage = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**before_outage, "mode": "timeout"}))
+    with asb.dashboard() as terminal:
+        unreachable = (
+            "sandbox",
+            "SSH unreachable",
+            "Retry SSH",
+            "Check the network path or Hetzner Console.",
+        )
+        first = terminal.wait_for(*unreachable, frame=True)
+        assert re.search(r"Hetzner +Running", first)
+        for check in ("Host", "Agent environment", "OpenClaw gateway"):
+            assert re.search(rf"{check} +Unknown", first)
+        assert re.search(r"Saved setup +Completed", first)
+        assert re.search(r"Last successful check +" + re.escape(last_success), first)
+
+        start = len(terminal.output)
+        terminal.click("Retry SSH")
+        again = terminal.wait_for(*unreachable, from_byte=start, frame=True)
+        assert re.search(r"Last successful check +" + re.escape(last_success), again)
+        after_retry = json.loads(guest.read_text())
+        assert (
+            after_retry["commands"] == before_outage["commands"] + ["ssh-timeout"] * 2
+        )
+
+        guest.write_text(json.dumps({**after_retry, "mode": "completed"}))
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        recovered = terminal.wait_for(
+            "sandbox",
+            "Ready for agent shell",
+            "Verified agent at /home/agent on sandbox",
+            "Updates verified",
+            "Verified in a fresh agent login.",
+            "Gateway passed",
+            "Open agent shell",
+            from_byte=start,
+            frame=True,
+        )
+        assert "SSH unreachable" not in recovered
+        assert "agent-shell" not in json.loads(guest.read_text())["commands"]
+
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for("agent /home/agent sandbox", from_byte=start)
+        start = len(terminal.output)
+        terminal.send(b"exit\n")
+        terminal.wait_for(
+            "Disconnected from agent shell", "Running", from_byte=start, frame=True
+        )
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["applies"] == len(cloud["servers"]) == 1
 
 
 def test_purchase_resume_recovers_host_and_agent_across_processes(

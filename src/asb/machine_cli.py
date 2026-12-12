@@ -15,7 +15,9 @@ from rich.table import Table
 
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import create_hetzner, show_allocation
+from asb.hetzner_guest import GuestSSHError
 from asb.hetzner_setup import last_verified_hetzner_step
+from asb.hetzner_visit import SSH_RECOVERY, observe_hetzner_visit
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -598,7 +600,10 @@ def shell(
             if not start:
                 typer.echo("Cancelled.")
                 return
-        code = machine_shell(record, start=start, terminal=terminal)
+        try:
+            code = machine_shell(record, start=start, terminal=terminal)
+        except GuestSSHError as error:
+            raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
     raise typer.Exit(code)
 
 
@@ -617,14 +622,17 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             record = _choose_machine(ctx, "doctor", records)
         else:
             record = inventory.resolve(selector)
-        checks = doctor_machine(inventory, record.id)
+        visit = observe_hetzner_visit(record) if record.backend == "hetzner" else None
+        checks = visit.checks if visit else doctor_machine(inventory, record.id)
     typer.echo(f"Readiness checks for {record.name}")
     for check in checks:
         result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
         detail = f" · {check.detail}" if check.detail else ""
         typer.echo(f"  {result}  {check.name}{detail}")
     if not all(check.passed for check in checks):
-        if any(check.passed is None for check in checks):
+        if visit and visit.ssh_unreachable:
+            typer.echo(SSH_RECOVERY, err=True)
+        elif any(check.passed is None for check in checks):
             command = _command(ctx, "create", "--resume", record.id)
             typer.echo(f"{record.name} needs setup. Resume with: {command}", err=True)
         else:

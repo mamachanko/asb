@@ -34,6 +34,13 @@ else:
     assert Path(known_hosts).read_text() == f"{host_alias} {HOST_KEY}\n"
     role = sys.argv[sys.argv.index("-l") + 1]
     command = sys.argv[-1]
+    if state["mode"] == "timeout":
+        record("ssh-timeout")
+        print(
+            f"ssh: connect to host {sys.argv[-2]} port 22: Operation timed out",
+            file=sys.stderr,
+        )
+        sys.exit(255)
     if "/var/lib/asb/first-boot" in command:
         assert role == "admin"
         assert command.endswith("observe /var/lib/asb/first-boot")
@@ -86,7 +93,7 @@ else:
         state["agent_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
-    elif "_gateway" in command and "install" in command and command.endswith("observe"):
+    elif "asb-openclaw.service" in command and command.endswith(" observe"):
         assert role == "agent"
         record("gateway")
         passed = state.get("gateway") != "failed"

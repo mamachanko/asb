@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from asb.hetzner import cloud_token, get_owned_server
 from asb.hetzner_furnishing import observe_agent
-from asb.hetzner_guest import GuestSSH, GuestSSHError, verify_agent_login
+from asb.hetzner_guest import GuestSSHError, verify_agent_login
 from asb.hetzner_provision import owned_guest_session
 from asb.hetzner_setup import observe_host
 from asb.machine import Inventory, MachineError, MachineRecord, ReadinessCheck, _save
@@ -14,6 +14,7 @@ from asb.openclaw import GATEWAY, observe_openclaw
 _SSH = "SSH as agent"
 _HOST = "Host"
 _AGENT = "Agent environment"
+SSH_RECOVERY = "Check the network path or Hetzner Console."
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class HetznerVisit:
     gateway: ReadinessCheck
     checked_at: str
     last_success_at: str | None
+    ssh_unreachable: bool = False
     save_error: str | None = None
 
     @property
@@ -72,16 +74,6 @@ def _save_success(record: MachineRecord, checked_at: str) -> str:
         return latest.last_visit_success_at
 
 
-def _observe_login(record: MachineRecord, ssh: GuestSSH) -> ReadinessCheck:
-    try:
-        verify_agent_login(ssh, record.name)
-    except GuestSSHError as error:
-        return ReadinessCheck(_SSH, False, f"Unreachable · {error}")
-    except MachineError as error:
-        return ReadinessCheck(_SSH, False, str(error))
-    return ReadinessCheck(_SSH, True, f"Verified agent at /home/agent on {record.name}")
-
-
 def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     """Observe the selected provider resource and guest without changing setup."""
     allocation = record.hetzner
@@ -117,9 +109,19 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     except MachineError as error:
         return replace(visit, ssh=ReadinessCheck(_SSH, None, str(error)))
 
-    login = _observe_login(record, ssh)
-    if not login.passed:
-        return replace(visit, ssh=login)
+    try:
+        verify_agent_login(ssh, record.name)
+    except GuestSSHError as error:
+        return replace(
+            visit,
+            ssh=ReadinessCheck(_SSH, False, f"Unreachable · {error}"),
+            ssh_unreachable=True,
+        )
+    except MachineError as error:
+        return replace(visit, ssh=ReadinessCheck(_SSH, False, str(error)))
+    login = ReadinessCheck(
+        _SSH, True, f"Verified agent at /home/agent on {record.name}"
+    )
 
     try:
         host = observe_host(record, ssh)

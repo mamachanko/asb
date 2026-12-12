@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.text import Text
 
 from asb.hetzner_map import location_chart, location_name
-from asb.hetzner_visit import HetznerVisit, observe_hetzner_visit
+from asb.hetzner_visit import SSH_RECOVERY, HetznerVisit, observe_hetzner_visit
 from asb.machine import (
     Inventory,
     MachineError,
@@ -27,7 +27,6 @@ from asb.terminal_ui import (
 
 _BLUE, _GREEN, _ORANGE = "#65d8ff", "#9ae79e", "#ffb369"
 _INK, _MUTED, _BORDER, _SELECTION = "#e9f4f4", "#9bb6bd", "#477681", "#152b33"
-_ACTIONS = ("shell", "check", "close")
 
 
 @dataclass(frozen=True)
@@ -94,6 +93,16 @@ class _Dashboard:
     def record(self) -> MachineRecord:
         return self.records[self.selected]
 
+    @property
+    def _ssh_unreachable(self) -> bool:
+        return isinstance(self.view, HetznerVisit) and self.view.ssh_unreachable
+
+    def _actions(self) -> tuple[tuple[str, str], ...]:
+        if self._ssh_unreachable:
+            return (("check", "Retry SSH"), ("close", "Close"))
+        title = "Open agent shell" if self.record.backend == "hetzner" else "Open shell"
+        return (("shell", title), ("check", "Check again"), ("close", "Close"))
+
     def _refresh(self) -> None:
         self.view = None
         try:
@@ -117,7 +126,7 @@ class _Dashboard:
             self.notice = str(error)
 
     def _machine_rows(self, width: int, height: int, lines: list[Text]) -> None:
-        count = max(1, min(6, height - 19))
+        count = max(1, min(6, height - 19 - self._ssh_unreachable))
         first = max(0, self.selected - count + 1)
         for index in range(first, min(first + count, len(self.records))):
             record = self.records[index]
@@ -145,7 +154,7 @@ class _Dashboard:
         if isinstance(view, HetznerVisit):
             if view.ssh.passed:
                 title, color = "Ready for agent shell", _GREEN
-            elif view.ssh.detail.startswith("Unreachable"):
+            elif view.ssh_unreachable:
                 title, color = "SSH unreachable", _ORANGE
             else:
                 title, color = "Agent shell unavailable", _ORANGE
@@ -174,7 +183,7 @@ class _Dashboard:
             )
         )
         allocation = self.record.hetzner
-        if allocation and width >= 96 and height >= 22:
+        if allocation and width >= 96 and height >= 22 and not self._ssh_unreachable:
             panel_width = min(33, width // 3)
             for row, panel in zip(
                 rows, _location_panel(allocation.location, panel_width), strict=False
@@ -185,15 +194,10 @@ class _Dashboard:
         return rows
 
     def _action_rows(self, width: int, first_row: int) -> list[Text]:
-        title = "Open agent shell" if self.record.backend == "hetzner" else "Open shell"
-        if isinstance(self.view, HetznerVisit) and self.view.ssh.detail.startswith(
-            "Unreachable"
-        ):
-            title = "Retry agent shell"
-        labels = (title, "Check again", "Close")
-        packed = width >= sum(len(label) + 4 for label in labels) + 2
+        actions = self._actions()
+        packed = width >= sum(len(label) + 4 for _, label in actions) + 2
         rows = [Text("  ")]
-        for index, (action, label) in enumerate(zip(_ACTIONS, labels, strict=True)):
+        for index, (action, label) in enumerate(actions):
             if not packed and index:
                 rows.append(Text("  "))
             row = rows[-1]
@@ -226,8 +230,9 @@ class _Dashboard:
         lines.append(Text())
         details = self._readiness_rows(width, height)
         extra = self.view.save_error if isinstance(self.view, HetznerVisit) else None
-        if self.notice or extra:
-            details.append(Text(f"  {' '.join((self.notice or extra).split())}", _BLUE))
+        notice = SSH_RECOVERY if self._ssh_unreachable else self.notice or extra
+        if notice:
+            details.append(Text(f"  {' '.join(notice.split())}", _BLUE))
         footer_rows = 5 if width < 46 else 3
         lines.extend(details[: max(0, height - len(lines) - footer_rows)])
         lines.extend(self._action_rows(width, len(lines) + 1))
@@ -235,17 +240,18 @@ class _Dashboard:
         return lines[: max(1, height - 1)]
 
     def _handle(self, event: str | Click | None) -> str | None:
+        actions = tuple(action for action, _ in self._actions())
         if event == "cancel":
             return "close"
         if event in ("next", "previous"):
-            self.focus = (self.focus + (1 if event == "next" else -1)) % len(_ACTIONS)
+            self.focus = (self.focus + (1 if event == "next" else -1)) % len(actions)
         elif event in ("up", "down"):
             index = (self.selected + (1 if event == "down" else -1)) % len(self.records)
             if index != self.selected:
                 self.selected, self.focus = index, 0
                 return "select"
         elif event == "activate":
-            return _ACTIONS[self.focus]
+            return actions[self.focus]
         elif isinstance(event, Click):
             hit = next((hit for hit in self.hits if hit.includes(event)), None)
             if hit is None:
@@ -253,7 +259,7 @@ class _Dashboard:
             if isinstance(hit.target, int):
                 self.selected, self.focus = hit.target, 0
                 return "select"
-            self.focus = _ACTIONS.index(hit.target)
+            self.focus = actions.index(hit.target)
             return hit.target
         return None
 
@@ -276,6 +282,7 @@ class _Dashboard:
                         if action in ("shell", "close"):
                             return action
                         if action in ("check", "select"):
+                            self.focus = 0
                             self.notice = (
                                 "Checks refreshed." if action == "check" else ""
                             )
@@ -291,9 +298,7 @@ def show_dashboard(inventory: Inventory, records: list[MachineRecord]) -> None:
                 code = machine_shell(dashboard.record, start=False, terminal=True)
             except MachineError as error:
                 recovery = (
-                    " Check the network path or Hetzner Console."
-                    if dashboard.record.backend == "hetzner"
-                    else ""
+                    f" {SSH_RECOVERY}" if dashboard.record.backend == "hetzner" else ""
                 )
                 dashboard.notice = f"{error}{recovery}"
             else:

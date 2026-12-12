@@ -26,11 +26,15 @@ class Terminal:
                 return
         pytest.fail(f"{label!r} is missing from:\n{frame}")
 
-    def wait_for(self, *expected, from_byte=0):
+    def wait_for(self, *expected, from_byte=0, frame=False):
         deadline = time.monotonic() + 8
         while True:
-            output = _ANSI.sub("", self.output[from_byte:].decode(errors="replace"))
-            if all(fragment in output for fragment in expected):
+            transcript = self.output[from_byte:]
+            if frame:
+                transcript = transcript.rsplit(b"\x1b[H", 1)[-1]
+            output = _ANSI.sub("", transcript.decode(errors="replace"))
+            complete = not frame or transcript.endswith(b"\x1b[J")
+            if complete and all(fragment in output for fragment in expected):
                 return output
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([self.master], [], [], remaining)[0]:
