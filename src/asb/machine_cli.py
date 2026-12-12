@@ -463,7 +463,8 @@ def create(
     """Create and verify a sandbox, or resume its setup.
 
     When Hetzner setup completes in an interactive screen, choose to open
-    the agent shell or finish. Press Ctrl+C during setup to pause.
+    the agent shell or finish. A text-only terminal prints the shell command.
+    Press Ctrl+C during setup to pause.
     """
     if resume is not None and resume_id is not None:
         raise typer.BadParameter("Use either --resume or --resume-id.")
@@ -552,6 +553,8 @@ def create(
                 )
             else:
                 show_allocation(record)
+                if terminal:
+                    typer.echo(f"Enter it with: {_command(ctx, 'shell', record.name)}")
         else:
             _ready(ctx, record)
 
