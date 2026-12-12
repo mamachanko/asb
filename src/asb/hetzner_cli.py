@@ -402,6 +402,16 @@ def create_hetzner(
         ]
         return offers
 
+    def refresh_reviewed_offer(reviewed: Offer) -> Offer | None:
+        return next(
+            (
+                offer
+                for offer in refresh_catalog()
+                if offer.available and offer.identity == reviewed.identity
+            ),
+            None,
+        )
+
     if initial_catalog is None:
         _screen_status("Loading Hetzner offers")
         offers = refresh_catalog()
@@ -447,15 +457,7 @@ def create_hetzner(
             selected = offer
             continue
         _screen_status("Checking the reviewed quote")
-        refresh_catalog()
-        selected = next(
-            (
-                refreshed
-                for refreshed in offers
-                if refreshed.available and refreshed.identity == offer.identity
-            ),
-            None,
-        )
+        selected = refresh_reviewed_offer(offer)
         if selected != offer:
             reason = (
                 "Previous offer unavailable." if selected is None else "Offer changed."
@@ -475,15 +477,7 @@ def create_hetzner(
             notice = f"{error} Select and review a current offer to continue."
             if isinstance(error, OfferSoldOut):
                 sold_out.add(offer.identity)
-            refresh_catalog()
-            selected = next(
-                (
-                    refreshed
-                    for refreshed in offers
-                    if refreshed.available and refreshed.identity == offer.identity
-                ),
-                None,
-            )
+            selected = refresh_reviewed_offer(offer)
             if picker is not None:
                 picker.refresh(offers, notice=notice)
     if screen_fd is None:

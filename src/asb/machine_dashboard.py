@@ -18,7 +18,7 @@ from asb.machine import (
     machine_shell,
     observe_machine,
 )
-from asb.machine_cli import resume_command, setup_diagnostic
+from asb.machine_recovery import resume_command, setup_diagnostic
 from asb.terminal_ui import (
     Click,
     draw_frame,
