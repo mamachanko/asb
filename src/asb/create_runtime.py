@@ -15,6 +15,7 @@ from asb.machine import MachineError
 from asb.terminal_ui import (
     Click,
     TypedText,
+    bracketed_paste,
     draw_frame,
     interactive_screen,
     output_size,
@@ -109,37 +110,59 @@ def prompt_value(
     validate: Callable[[str], str] | None = None,
 ) -> str | None:
     console = Console(force_terminal=True)
-    value = ""
+    value = default
+    cursor = len(value)
+    selected = bool(value)
     error = ""
     try:
-        with interactive_screen() as fd:
+        with interactive_screen() as fd, bracketed_paste():
             while True:
                 size = output_size()
                 notes = _wrapped_detail(console, detail, size)[: max(0, size.lines - 7)]
                 entry = Text("  ▸ ", f"bold {_GREEN}")
-                entry.append(value or default, style=_INK if value else _MUTED)
-                entry.append(" ", style=f"on {_CYAN}")
+                marked = f"{_CYAN} on black reverse"
+                if selected:
+                    entry.append(value, style=marked)
+                else:
+                    entry.append(value[:cursor], style=_INK)
+                    entry.append(value[cursor : cursor + 1] or " ", marked)
+                    entry.append(value[cursor + 1 :], style=_INK)
                 lines = [Text(title, f"bold {_PURPLE}"), *notes, Text(), entry]
                 if error:
                     lines.append(Text(error, "red"))
+                edit_keys = (
+                    "Type to replace · ← → edit"
+                    if selected
+                    else "← → move · Backspace edit"
+                )
                 lines.extend(
-                    (Text(), Text("Type to edit · Enter confirm · Esc back", _CYAN))
+                    (Text(), Text(f"{edit_keys} · Enter confirm · Esc back", _CYAN))
                 )
                 draw_frame(console, lines, size)
                 event = read_event(fd, text=True)
                 if event == "cancel":
                     return None
                 if event == "activate":
-                    answer = value if value else default
                     try:
-                        return validate(answer) if validate else answer
+                        return validate(value) if validate else value
                     except (MachineError, typer.BadParameter) as invalid:
                         error = str(invalid)
-                if event == "backspace":
-                    value = value[:-1]
+                elif event in ("left", "right"):
+                    direction = -1 if event == "left" else 1
+                    cursor = max(0, min(cursor + direction, len(value)))
+                    selected = False
+                elif event == "backspace" and cursor:
+                    value = value[: cursor - 1] + value[cursor:]
+                    cursor -= 1
+                    selected = False
                     error = ""
-                if isinstance(event, TypedText):
-                    value += event.value
+                elif isinstance(event, TypedText):
+                    if selected:
+                        value = ""
+                        cursor = 0
+                        selected = False
+                    value = value[:cursor] + event.value + value[cursor:]
+                    cursor += len(event.value)
                     error = ""
     except KeyboardInterrupt:
         return None

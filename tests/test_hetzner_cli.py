@@ -383,6 +383,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
 
     with asb.dashboard(*args) as terminal:
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+        assert b"Machine name" not in terminal.output
         terminal.send(b"\r")
         terminal.wait_for("Choose an SSH key", "First key", "Work key", frame=True)
         terminal.send(b"\x1b")
@@ -481,6 +482,52 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert fingerprint in stderr
     assert "Unlock the agent" in stderr
     assert json.loads(guest.read_text())["commands"] == commands
+
+
+def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    (tmp_path / "guest.json").write_text(
+        json.dumps({"mode": "completed", "commands": []})
+    )
+    name = "review-box"
+
+    with asb.dashboard("create", "--backend", "hetzner") as terminal:
+        terminal.wait_for("Machine name", "sandbox", frame=True)
+        terminal.send(b"\x1b[200~review\nbox\x1b[201~")
+        terminal.wait_for("Machine name", "review box", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Machine name", "Name must start", frame=True)
+        terminal.send(b"\x1b[D" * 3 + b"\x7f-\r")
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+        terminal.click("Review")
+        terminal.wait_for(
+            "Review machine",
+            name,
+            "> Create machine",
+            "Enter or click select",
+            frame=True,
+        )
+        assert json.loads(cloud_file.read_text())["applies"] == 0
+        terminal.click("> Create machine")
+        terminal.wait_for("Host ready", "Agent environment ready")
+        assert terminal.process.wait(timeout=5) == 0
+
+    code, stdout, stderr = asb("status", name, "--json")
+    assert code == 0, stdout + stderr
+    status = json.loads(stdout)
+    assert status["name"] == name
+    cloud = json.loads(cloud_file.read_text())
+    [server] = cloud["servers"]
+    assert server["name"] == name
+    assert cloud["applies"] == 1
+    _, tofu = _deletion_paths(cloud_file, status["id"])
+    config = json.loads((tofu / "machine.tf.json").read_text())
+    user_data = config["resource"]["hcloud_server"]["machine"]["user_data"]
+    assert json.loads(user_data.removeprefix("#cloud-config\n"))["hostname"] == name
 
 
 def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
