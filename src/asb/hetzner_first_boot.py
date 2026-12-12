@@ -3,9 +3,12 @@
 import json
 import shlex
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Literal, Protocol
+
+from asb.setup_output import package_progress, scrub_setup_detail
 
 GuestUpdateState = Literal["active", "completed", "failed", "unverified"]
 
@@ -15,7 +18,12 @@ _WORKER = "/usr/local/lib/asb/first-boot.py"
 
 class AdminSSH(Protocol):
     def __call__(
-        self, user: str, command: str, *, timeout: float
+        self,
+        user: str,
+        command: str,
+        *,
+        timeout: float,
+        output: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str]: ...
 
 
@@ -24,6 +32,7 @@ class FirstBootObservation:
     state: GuestUpdateState
     detail: str
     reboot_pending: bool | None = None
+    recent_output: tuple[str, ...] = ()
 
 
 def _boot_program() -> str:
@@ -73,20 +82,28 @@ def observe_first_boot(run: AdminSSH) -> FirstBootObservation:
         timeout=30,
     )
     if result.returncode:
-        detail = result.stderr.strip() or f"exit status {result.returncode}"
+        detail = scrub_setup_detail(result.stderr) or f"exit status {result.returncode}"
         return FirstBootObservation("unverified", f"First-boot inspection: {detail}")
     try:
         observation = json.loads(result.stdout)
         state = observation["state"]
         detail = observation["detail"]
         reboot_pending = observation["reboot_pending"]
+        recent = observation.get("recent_output", [])
         if (
             state not in ("active", "completed", "failed", "unverified")
             or not isinstance(detail, str)
             or (reboot_pending is not None and type(reboot_pending) is not bool)
             or (state == "completed" and reboot_pending is None)
+            or not isinstance(recent, list)
+            or not all(isinstance(line, str) for line in recent)
         ):
             raise ValueError
     except (ValueError, KeyError, TypeError):
         return FirstBootObservation("unverified", "Invalid guest first-boot status")
-    return FirstBootObservation(state, detail, reboot_pending)
+    lines = tuple(
+        summary for line in recent[-12:] if (summary := package_progress(line))
+    )
+    return FirstBootObservation(
+        state, scrub_setup_detail(detail), reboot_pending, lines[-4:]
+    )

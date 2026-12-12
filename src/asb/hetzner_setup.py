@@ -124,11 +124,16 @@ def _complete_host(
         progress.step(
             "Waiting for cloud-init and checking security updates", polling=True
         )
+    previous_output = ()
     while True:
         boot = observe_first_boot(ssh.run)
         detail = _boot_detail(boot)
         if progress:
             progress.checked(detail)
+            for line in boot.recent_output:
+                if line not in previous_output:
+                    progress.output(line)
+            previous_output = boot.recent_output
         if boot.state == "completed":
             break
         if boot.state != "active":

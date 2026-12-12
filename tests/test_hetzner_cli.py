@@ -92,13 +92,15 @@ def catalog(monkeypatch, tmp_path):
     }
 
 
-def simulate_catalog(monkeypatch, catalog, *, change_after_review=False):
+def simulate_catalog(
+    monkeypatch, catalog, *, change_after_review=False, token="simulated-token"
+):
     paths = []
 
     def simulate_provider(req, *, timeout):
         path = req.full_url.removeprefix("https://api.hetzner.cloud/v1")
         assert req.get_method() == "GET"
-        assert req.get_header("Authorization") == "Bearer simulated-token"
+        assert req.get_header("Authorization") == f"Bearer {token}"
         assert timeout > 0
         paths.append(path)
         if change_after_review and len(paths) == len(catalog) + 1:
@@ -146,6 +148,25 @@ def test_hetzner_offer_is_priced_and_cancellable_without_docker(
     assert str(tmp_path / ".asb") in result.stdout
     assert paths == list(catalog)
     assert not (tmp_path / ".asb").exists()
+
+
+def test_purchase_review_identifies_the_public_token_prefix_without_its_secret(
+    monkeypatch, tmp_path, catalog
+):
+    prefix, secret = "p" * 32, "s" * 32
+    monkeypatch.setenv("HCLOUD_TOKEN", prefix + secret)
+    simulate_catalog(monkeypatch, catalog, token=prefix + secret)
+
+    result = runner.invoke(
+        app,
+        ["machine", "--project", str(tmp_path), "create", "--name", "sandbox"],
+        input="hetzner\n\nn\n",
+    )
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert "Public API token prefix" in result.stdout
+    assert prefix in result.stdout
+    assert secret not in result.output
 
 
 def test_changed_price_reopens_offer_selection_and_requires_new_confirmation(
@@ -196,13 +217,14 @@ def subprocess_cloud(tmp_path, catalog):
         "TERM": "dumb",
     }
 
-    def asb(*args, answers=None, input=None):
+    def asb(*args, answers=None, input=None, token=None):
+        command_env = env if token is None else {**env, "HCLOUD_TOKEN": token}
         command = [sys.executable, "-m", "asb", "machine", *args]
         if answers is None:
             result = subprocess.run(
                 command,
                 cwd=tmp_path,
-                env=env,
+                env=command_env,
                 text=True,
                 input=input,
                 capture_output=True,
@@ -213,7 +235,12 @@ def subprocess_cloud(tmp_path, catalog):
         terminal, child = pty.openpty()
         transcript = b""
         with subprocess.Popen(
-            command, cwd=tmp_path, env=env, stdin=child, stdout=child, stderr=child
+            command,
+            cwd=tmp_path,
+            env=command_env,
+            stdin=child,
+            stdout=child,
+            stderr=child,
         ) as process:
             os.close(child)
             try:
@@ -237,13 +264,13 @@ def subprocess_cloud(tmp_path, catalog):
                     process.kill()
 
     @contextmanager
-    def dashboard():
+    def interactive(*args, width=118, height=25, term="xterm-256color"):
         master, child = pty.openpty()
-        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", 25, 118, 0, 0))
+        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         with subprocess.Popen(
-            [sys.executable, "-m", "asb", "machine"],
+            [sys.executable, "-m", "asb", "machine", *args],
             cwd=tmp_path,
-            env={**env, "TERM": "xterm-256color"},
+            env={**env, "TERM": term},
             stdin=child,
             stdout=child,
             stderr=child,
@@ -256,7 +283,7 @@ def subprocess_cloud(tmp_path, catalog):
                 if process.poll() is None:
                     process.kill()
 
-    asb.dashboard = dashboard
+    asb.dashboard = interactive
     return asb, cloud_file
 
 
@@ -327,6 +354,19 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     }
     assert status["id"] == machine_id
     assert status["provider_id"] == "914"
+
+
+def test_doctor_succeeds_when_optional_openclaw_is_absent(ready_hetzner):
+    asb, _, guest, machine_id = ready_hetzner
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, "gateway": "absent"}))
+
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 0, stdout + stderr
+    assert "PASS  Agent environment" in stdout
+    assert "SKIP  OpenClaw gateway" in stdout
+    assert "has not been installed" in stdout
+    assert stderr == ""
 
 
 def test_hetzner_commands_keep_saved_status_during_an_ssh_timeout(ready_hetzner):
@@ -451,7 +491,10 @@ def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner
         assert terminal.process.wait(timeout=5) == 0
 
 
-def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(ready_hetzner):
+@pytest.mark.parametrize("height", [18, 20, 25])
+def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(
+    ready_hetzner, height
+):
     asb, cloud_file, guest, _ = ready_hetzner
     with asb.dashboard() as terminal:
         healthy = terminal.wait_for(
@@ -468,7 +511,7 @@ def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(ready_hetzner
 
     before_outage = json.loads(guest.read_text())
     guest.write_text(json.dumps({**before_outage, "mode": "timeout"}))
-    with asb.dashboard() as terminal:
+    with asb.dashboard(width=80, height=height) as terminal:
         unreachable = (
             "sandbox",
             "SSH unreachable",
@@ -521,6 +564,90 @@ def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(ready_hetzner
 
     cloud = json.loads(cloud_file.read_text())
     assert cloud["applies"] == len(cloud["servers"]) == 1
+
+
+def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "progress"}))
+    with asb.dashboard(
+        "create", "--backend", "hetzner", "--name", "sandbox", "--verbose", term="dumb"
+    ) as terminal:
+        terminal.wait_for("Review this offer?")
+        terminal.send(b"\n")
+        terminal.wait_for("Purchase this VPS?")
+        terminal.send(b"y\n")
+        terminal.wait_for("Creating Hetzner SSH firewall")
+        assert terminal.process.poll() is None
+        (tmp_path / "allow-apply").touch()
+        terminal.wait_for("sandbox allocated on Hetzner Cloud.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"fixture-token" not in terminal.output
+
+    server = json.loads(cloud_file.read_text())["servers"][0]
+    machine_id = server["labels"]["dev.asb.machine"]
+    console = tmp_path / "host-key.txt"
+    console.write_text(
+        f"ASB machine {machine_id}\n"
+        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
+    )
+    guest = tmp_path / "guest.json"
+    guest.write_text(
+        json.dumps(
+            {
+                "mode": "completed",
+                "commands": [],
+                "agent_ready": False,
+                "progress": True,
+            }
+        )
+    )
+    with asb.dashboard(
+        "create",
+        "--resume",
+        "sandbox",
+        "--host-key-console",
+        str(console),
+        "--verbose",
+        term="dumb",
+    ) as terminal:
+        terminal.wait_for("Installing yq 4.52.2.")
+        assert terminal.process.poll() is None
+        code, stdout, stderr = asb("status", "sandbox", "--json")
+        assert code == 0, stdout + stderr
+        status = json.loads(stdout)
+        assert status["setup_step"] == "baseline"
+        assert "Agent environment setup has not completed" in status["setup_detail"]
+        code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+        assert code == 0, stdout + stderr
+        assert stdout == "agent /home/agent sandbox\n"
+
+        (tmp_path / "allow-furnish").touch()
+        terminal.wait_for("yq 4.52.2 installed.", "Agent environment ready")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"guest-private-secret" not in terminal.output
+
+
+def test_unresolved_purchase_requires_the_same_project_token(subprocess_cloud):
+    asb, cloud_file = subprocess_cloud
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+    assert code == 1, transcript
+    assert "Confirm in Hetzner Console" in transcript
+    assert "HCLOUD_TOKEN used for this review" in " ".join(transcript.split())
+    assert "operator" in transcript
+    cloud = cloud_file.read_text()
+
+    code, stdout, stderr = asb(
+        "create", "--resume", "sandbox", token="other-project-token"
+    )
+    assert code == 1, stdout + stderr
+    assert "Restore the HCLOUD_TOKEN used for the purchase review" in stderr
+    assert "other-project-token" not in stdout + stderr
+    assert cloud_file.read_text() == cloud
 
 
 def test_purchase_resume_recovers_host_and_agent_across_processes(

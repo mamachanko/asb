@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from pathlib import Path
 
 APT_POLICY = """
@@ -53,7 +54,29 @@ def record_result(path, state, detail):
     temporary.replace(path)
 
 
-def upgrade_security_packages():
+def run_logged(args, env, log):
+    tail = deque(maxlen=4)
+    diagnostics = deque(maxlen=4)
+    with subprocess.Popen(
+        args,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    ) as process:
+        for line in process.stdout:
+            log.write(line)
+            line = line.rstrip()
+            tail.append(line)
+            if line.lstrip().startswith(("E:", "dpkg:", "OSError:")):
+                diagnostics.append(line)
+        return subprocess.CompletedProcess(
+            args, process.wait(), "\n".join(diagnostics or tail), ""
+        )
+
+
+def upgrade_security_packages(log):
     with tempfile.TemporaryDirectory(prefix="asb-first-boot-") as directory:
         config = Path(directory) / "apt.conf"
         main = Path(directory) / "main.conf"
@@ -70,9 +93,7 @@ def upgrade_security_packages():
             ("apt-get", "--error-on=any", "update"),
             ("unattended-upgrade", "--verbose"),
         ):
-            result = run_command(*args, env=env)
-            print(result.stdout, end="", flush=True)
-            print(result.stderr, end="", file=sys.stderr, flush=True)
+            result = run_logged(args, env, log)
             if result.returncode:
                 return command_error(" ".join(args), result)
     return None
@@ -99,7 +120,8 @@ def update(state_dir):
             return 0 if json.loads(record.read_text())["state"] == "completed" else 1
         record_result(record, "active", "Applying initial Ubuntu security updates")
         try:
-            error = upgrade_security_packages() or audit_packages()
+            with (state_dir / "packages.log").open("w", buffering=1) as log:
+                error = upgrade_security_packages(log) or audit_packages()
         except OSError as exc:
             error = str(exc)
         if error:
@@ -152,8 +174,21 @@ def observe(state_dir):
     return outcome("completed", package_result["detail"], reboot_pending)
 
 
+def recent_package_output(state_dir):
+    try:
+        with (state_dir / "packages.log").open("rb") as log:
+            size = log.seek(0, os.SEEK_END)
+            log.seek(max(0, size - 4096))
+            lines = log.read(4096).decode(errors="replace").splitlines()
+        return lines[1 if size > 4096 else 0 :][-12:]
+    except OSError:
+        return []
+
+
 if __name__ == "__main__":
     state_dir = Path(sys.argv[2])
     if sys.argv[1] == "update":
         sys.exit(update(state_dir))
-    print(json.dumps(observe(state_dir)))
+    observation = observe(state_dir)
+    observation["recent_output"] = recent_package_output(state_dir)
+    print(json.dumps(observation))

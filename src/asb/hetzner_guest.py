@@ -8,12 +8,14 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from asb.command_stream import stream_command
 from asb.machine import ID_PATTERN, NAME_PATTERN, MachineError
+from asb.setup_output import scrub_setup_detail
 
 _LOGIN_USERS = ("admin", "agent")
 _OPERATOR_KEY_TYPES = {
@@ -263,12 +265,17 @@ class GuestSSH:
             yield argv
 
     def run(
-        self, user: str, command: str, *, timeout: float = 30
+        self,
+        user: str,
+        command: str,
+        *,
+        timeout: float = 30,
+        output: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         with self._command(user, "-T", command) as argv:
-            result = _ssh_process(argv, self.address, timeout=timeout)
+            result = _ssh_process(argv, self.address, timeout=timeout, output=output)
         if result.returncode == 255:
-            detail = result.stderr.strip().splitlines()
+            detail = scrub_setup_detail(result.stderr).splitlines()
             raise GuestSSHError(
                 f"Guest SSH failed for {user}@{self.address}: "
                 f"{detail[-1] if detail else 'connection failed'}"
@@ -286,9 +293,17 @@ class GuestSSH:
 
 
 def _ssh_process(
-    argv: list[str], address: str, *, timeout: float
+    argv: list[str],
+    address: str,
+    *,
+    timeout: float,
+    output: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
+        if output is not None:
+            return stream_command(
+                argv, output, timeout=timeout, stdin=subprocess.DEVNULL
+            )
         return subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,
@@ -330,7 +345,9 @@ test "$HOME" = '/home/{user}' && test "$PWD" = "$HOME" || fail 'Unexpected home.
 """
     result = ssh.run(user, command)
     if result.returncode:
-        detail = result.stderr.strip() or f"Exit status {result.returncode}."
+        detail = (
+            scrub_setup_detail(result.stderr) or f"Exit status {result.returncode}."
+        )
         raise MachineError(f"Guest {user} access verification failed: {detail}")
 
 

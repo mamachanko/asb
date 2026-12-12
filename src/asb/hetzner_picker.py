@@ -1,18 +1,17 @@
 """Rich terminal offer picker for guided Hetzner creation."""
 
-import json
 import select
 from dataclasses import dataclass
 from decimal import Decimal
 from queue import Empty, Queue
 from threading import Thread
-from urllib import request
 
 from rich.console import Console
 from rich.text import Text
 
 from asb.hetzner import Offer, recommend_offer
-from asb.hetzner_map import IpLocation, distance_km, location_chart, location_name
+from asb.hetzner_map import distance_km, location_chart, location_name
+from asb.ip_location import IpLocation, lookup_ip_location
 from asb.terminal_ui import (
     Click,
     draw_frame,
@@ -51,27 +50,6 @@ def _add_meter(
     line.append("─" * (width - filled), style="#4c6672")
 
 
-def _lookup_ip(results: Queue[IpLocation | None]) -> None:
-    try:
-        # Send only the opt-in IP lookup, without the provider token.
-        with request.urlopen(
-            "https://ipwho.is/?fields=success,city,latitude,longitude", timeout=4
-        ) as response:
-            data = json.load(response)
-        longitude = float(data["longitude"])
-        latitude = float(data["latitude"])
-        if data.get("success") is not True or not (
-            -180 <= longitude <= 180 and -90 <= latitude <= 90
-        ):
-            raise ValueError("Invalid IP location")
-        label = "".join(
-            char for char in str(data.get("city") or "") if char.isprintable()
-        ).strip()[:24]
-        results.put(IpLocation(label or "Your location", (longitude, latitude)))
-    except (OSError, KeyError, TypeError, ValueError, OverflowError):
-        results.put(None)
-
-
 class _LocationOverlay:
     def __init__(self) -> None:
         self.origin: IpLocation | None = None
@@ -88,7 +66,10 @@ class _LocationOverlay:
             return
         self.pending = True
         self.status = "Looking up IP via ipwho.is…"
-        Thread(target=_lookup_ip, args=(self.results,), daemon=True).start()
+        Thread(target=self._lookup, daemon=True).start()
+
+    def _lookup(self) -> None:
+        self.results.put(lookup_ip_location())
 
     def update(self) -> bool:
         try:
@@ -121,10 +102,7 @@ class _Picker:
             (
                 offer
                 for offer in self.offers
-                if selected
-                and offer.available
-                and (offer.location, offer.server_type)
-                == (selected.location, selected.server_type)
+                if selected and offer.available and offer.identity == selected.identity
             ),
             self.recommended,
         )

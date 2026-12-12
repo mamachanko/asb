@@ -1,17 +1,17 @@
 import json
 import os
 import re
-import selectors
 import subprocess
 import tempfile
-import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
+
+from asb.command_stream import stream_command
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 HETZNER_IMAGE = "ubuntu-24.04"
@@ -82,6 +82,13 @@ class ReadinessCheck:
 
 
 @dataclass(frozen=True)
+class MachineDiagnosis:
+    checks: tuple[ReadinessCheck, ...]
+    passed: bool
+    recovery: Literal["setup", "ssh"] | None = None
+
+
+@dataclass(frozen=True)
 class MachineStatus:
     name: str
     id: str
@@ -116,6 +123,7 @@ class HetznerAllocation:
     last_visit_success_at: str | None = None
     reboot_pending: bool | None = None
     agent_verified_at: str | None = None
+    purchase_token_digest: str | None = None
 
 
 @dataclass
@@ -164,7 +172,13 @@ class MachineRecord:
 
     @property
     def provisioned(self) -> bool:
+        if self.hetzner is not None:
+            return self.hetzner.host_verified_at is not None
         return self.step in ("baseline", "ready")
+
+    @property
+    def setup_complete(self) -> bool:
+        return self.step == "ready"
 
     @property
     def setup_detail(self) -> str:
@@ -173,7 +187,12 @@ class MachineRecord:
                 detail = " ".join(line.split())
                 if detail:
                     return detail if len(detail) <= 220 else detail[:217] + "..."
-        return f"{_SETUP_STAGES.get(self.step, 'Setup')} has not completed."
+        stage = (
+            "Agent environment setup"
+            if self.hetzner is not None and self.step == "baseline"
+            else _SETUP_STAGES.get(self.step, "Setup")
+        )
+        return f"{stage} has not completed."
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -379,6 +398,10 @@ def _valid_provider_record(record: MachineRecord) -> bool:
             )
         )
         and (
+            allocation.purchase_token_digest is None
+            or re.fullmatch(r"[a-f0-9]{64}", allocation.purchase_token_digest)
+        )
+        and (
             allocation.reboot_pending is None or type(allocation.reboot_pending) is bool
         )
         and all(
@@ -408,62 +431,23 @@ def _run(
     ):
         env.pop(name, None)
     try:
-        if output is not None:
-            return _stream_command(args, env, timeout, output)
-        result = subprocess.run(
-            args, capture_output=True, text=True, check=False, env=env, timeout=timeout
-        )
+        if output is None:
+            result = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+                timeout=timeout,
+            )
+        else:
+            result = stream_command(args, output, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MachineError(f"Command could not complete: {args[0]}: {exc}") from exc
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
         raise MachineError(f"{args[0]} failed: {detail[-3000:]}")
     return result.stdout.strip()
-
-
-def _stream_command(args, env, timeout, output) -> str:
-    # Docker returns the container ID on stdout and image download progress on stderr.
-    # Drain both pipes while keeping stdout available to the caller.
-    deadline = time.monotonic() + timeout
-    with (
-        subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
-        ) as process,
-        selectors.DefaultSelector() as streams,
-    ):
-        stdout = bytearray()
-        tail = bytearray()
-        try:
-            for pipe in (process.stdout, process.stderr):
-                streams.register(pipe, selectors.EVENT_READ, bytearray())
-            while streams.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(args[0], timeout)
-                for key, _ in streams.select(remaining):
-                    chunk = os.read(key.fd, 8192)
-                    if key.fileobj is process.stdout:
-                        stdout.extend(chunk)
-                    tail.extend(chunk)
-                    del tail[:-3000]
-                    pending = key.data
-                    pending.extend(chunk)
-                    lines = re.split(b"[\r\n]", pending)
-                    pending[:] = lines.pop()
-                    if not chunk:
-                        streams.unregister(key.fileobj)
-                        lines.append(bytes(pending))
-                    for line in lines:
-                        if line:
-                            output(line.decode(errors="replace"))
-            if process.wait(timeout=max(0, deadline - time.monotonic())):
-                raise MachineError(
-                    f"{args[0]} failed: {tail.decode(errors='replace').strip()}"
-                )
-        finally:
-            if process.poll() is None:
-                process.kill()
-    return stdout.decode(errors="replace").strip()
 
 
 def _endpoint(context: str) -> str:
@@ -592,7 +576,7 @@ def status_machine(inventory: Inventory, selector: str) -> MachineStatus:
             else state,
             setup_step=record.step,
             setup_detail=record.setup_detail
-            if record.error or not record.provisioned
+            if record.error or not record.setup_complete
             else None,
             readiness=record.readiness,
             checked_at=record.checked_at,
@@ -1075,17 +1059,21 @@ def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
     _save(record)
 
 
-def doctor_machine(inventory: Inventory, selector: str) -> list[ReadinessCheck]:
+def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
     initial = inventory.resolve(selector)
     if initial.backend == "hetzner":
-        from asb.hetzner_visit import observe_hetzner_visit
+        from asb.hetzner_visit import diagnose_hetzner
 
-        return list(observe_hetzner_visit(initial).checks)
+        return diagnose_hetzner(initial)
     with _machine_lock(initial, "doctor"):
         record = inventory.resolve(initial.id)
         checks = _readiness(record)
         _record_checks(record, checks)
-        return checks
+        return MachineDiagnosis(
+            tuple(checks),
+            all(check.passed for check in checks),
+            "setup" if any(check.passed is None for check in checks) else None,
+        )
 
 
 def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:

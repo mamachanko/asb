@@ -70,6 +70,7 @@ def _review(
     offer: Offer,
     network: PublicNetwork,
     key: OperatorKey | None,
+    token: str,
 ) -> None:
     def money(amount: Decimal) -> str:
         return f"{amount:.2f} {offer.currency}"
@@ -87,7 +88,11 @@ def _review(
     project_label = (
         f"{project} (HCLOUD_PROJECT)" if os.environ.get("HCLOUD_PROJECT") else project
     )
-    table.add_row("Hetzner project label", project_label)
+    table.add_row("Hetzner project (operator label)", project_label)
+    # Hetzner documents the first 32 characters of its 64-character tokens as
+    # a public identifier that can be compared with the Console's activity log.
+    if key is not None and len(token) == 64 and token.isascii() and token.isalnum():
+        table.add_row("Public API token prefix", token[:32])
     table.add_row("Available offer", f"{_location(offer)} · {offer.server_type}")
     table.add_row(
         "Capacity",
@@ -104,10 +109,13 @@ def _review(
     table.add_row("Estimated monthly total", money(offer.total_monthly))
     console.print(table)
     typer.echo(f"ASB inventory  {inventory.root / '.asb'}")
-    console.print(
-        "Check the project label against the project that issued HCLOUD_TOKEN. "
-        "Prices include applicable VAT."
-    )
+    console.print("Prices include applicable VAT.")
+    if key is not None:
+        console.print(
+            "Confirm in Hetzner Console that the HCLOUD_TOKEN used for this review "
+            "was issued by the displayed project. Hetzner charges that project. "
+            "Answer yes only after confirming."
+        )
 
 
 def _decision() -> str:
@@ -146,14 +154,14 @@ def create_hetzner(
     def catalog() -> list[Offer]:
         return [
             network.price(replace(offer, available=False))
-            if (offer.location, offer.server_type) in sold_out
+            if offer.identity in sold_out
             else network.price(offer)
             for offer in load_catalog(token)
         ]
 
     offers = catalog()
     if not terminal:
-        _review(inventory, name, project, recommend_offer(offers), network, None)
+        _review(inventory, name, project, recommend_offer(offers), network, None, token)
         typer.echo("Preview only. Open a terminal to confirm a purchase.")
         return
     selected = None
@@ -161,7 +169,7 @@ def create_hetzner(
     while (offer := select_offer(offers, selected)) is not None:
         if key is None:
             key = load_operator_key(ssh_key)
-        _review(inventory, name, project, offer, network, key)
+        _review(inventory, name, project, offer, network, key, token)
         decision = _decision()
         if decision in {"n", "no"}:
             break
@@ -170,12 +178,7 @@ def create_hetzner(
             continue
         offers = catalog()
         selected = next(
-            (
-                refreshed
-                for refreshed in offers
-                if (refreshed.location, refreshed.server_type)
-                == (offer.location, offer.server_type)
-            ),
+            (refreshed for refreshed in offers if refreshed.identity == offer.identity),
             None,
         )
         if selected != offer:
@@ -189,15 +192,13 @@ def create_hetzner(
         except (OfferSoldOut, OfferChanged) as error:
             typer.echo(f"{error} Select and review a current offer to continue.")
             if isinstance(error, OfferSoldOut):
-                sold_out.add((offer.location, offer.server_type))
+                sold_out.add(offer.identity)
             offers = catalog()
             selected = next(
                 (
                     refreshed
                     for refreshed in offers
-                    if refreshed.available
-                    and (refreshed.location, refreshed.server_type)
-                    == (offer.location, offer.server_type)
+                    if refreshed.available and refreshed.identity == offer.identity
                 ),
                 None,
             )

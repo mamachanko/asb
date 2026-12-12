@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 HOST_KEY = (
@@ -87,6 +88,13 @@ else:
     elif "Install" in command and "install_tool" in command:
         assert role == "agent"
         record("agent-install")
+        if state.get("progress"):
+            print("Installing yq 4.52.2.", flush=True)
+            print("Log record with guest-private-secret", file=sys.stderr, flush=True)
+            for _ in range(100):
+                if (state_file.parent / "allow-furnish").is_file():
+                    break
+                time.sleep(0.05)
         if state.get("furnish_error"):
             print(state["furnish_error"], file=sys.stderr)
             sys.exit(1)
@@ -96,12 +104,17 @@ else:
     elif "asb-openclaw.service" in command and command.endswith(" observe"):
         assert role == "agent"
         record("gateway")
-        passed = state.get("gateway") != "failed"
+        gateway = state.get("gateway")
+        passed = None if gateway == "absent" else gateway != "failed"
         print(
             json.dumps(
                 {
                     "passed": passed,
-                    "detail": "Gateway passed" if passed else "Gateway failed",
+                    "detail": {
+                        True: "Gateway passed",
+                        False: "Gateway failed",
+                        None: "OpenClaw has not been installed.",
+                    }[passed],
                 }
             )
         )

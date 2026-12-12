@@ -1,5 +1,7 @@
 """Own each Hetzner allocation in a separate local OpenTofu state."""
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -8,10 +10,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from asb.command_stream import stream_command
 from asb.hetzner import (
     Offer,
     OperatorKey,
     PublicNetwork,
+    cloud_token,
     firewall_name,
     get_owned_firewall,
     get_owned_server,
@@ -118,8 +122,11 @@ def _write_config(
 
 
 class _OpenTofu:
-    def __init__(self, record: MachineRecord, token: str):
+    def __init__(
+        self, record: MachineRecord, token: str, progress: SetupProgress | None
+    ):
         self.directory = tofu_directory(record)
+        self.progress = progress
         self.env = {
             key: value
             for key, value in os.environ.items()
@@ -128,9 +135,19 @@ class _OpenTofu:
         self.env.update(HCLOUD_TOKEN=token, TF_IN_AUTOMATION="1", TF_INPUT="0")
 
     def _run(self, *args: str, timeout: int = 180):
+        command = ["tofu", *args]
         try:
+            if self.progress is not None and args[0] in {"plan", "apply"}:
+                return stream_command(
+                    command,
+                    self._show_progress,
+                    cwd=self.directory,
+                    env=self.env,
+                    timeout=timeout,
+                    stdin=subprocess.DEVNULL,
+                )
             return subprocess.run(
-                ["tofu", *args],
+                command,
                 cwd=self.directory,
                 env=self.env,
                 capture_output=True,
@@ -144,6 +161,38 @@ class _OpenTofu:
             raise MachineError(
                 f"Cannot run OpenTofu {args[0]} in {self.directory}."
             ) from error
+
+    def _show_progress(self, line: str) -> None:
+        assert self.progress is not None
+        try:
+            event = json.loads(line)
+            event_type = event.get("type")
+            if (
+                event_type == "change_summary"
+                and event["changes"]["operation"] == "plan"
+            ):
+                self.progress.output("OpenTofu generated the purchase plan.")
+                return
+            hook = event["hook"]
+            resource = {
+                _SERVER: "Hetzner server",
+                _FIREWALL: "Hetzner SSH firewall",
+            }[hook["resource"]["addr"]]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return
+        if event_type == "refresh_start":
+            self.progress.output(f"Checking existing {resource}.")
+        elif hook.get("action") == "create":
+            if event_type == "apply_start":
+                self.progress.output(f"Creating {resource}.")
+            elif event_type == "apply_complete":
+                self.progress.output(f"Created {resource}.")
+            elif event_type == "apply_errored":
+                self.progress.output(f"Failed to create {resource}.")
+            elif event_type == "apply_progress":
+                elapsed = hook.get("elapsed_seconds")
+                if type(elapsed) is int and 0 <= elapsed <= 600:
+                    self.progress.output(f"Creating {resource} for {elapsed}s.")
 
     def _checked(self, *args: str) -> str:
         result = self._run(*args)
@@ -195,7 +244,7 @@ class _OpenTofu:
             raise MachineError(
                 "Existing OpenTofu state differs from the purchase intent."
             )
-        self._checked("plan", "-input=false", "-no-color", f"-out={_PLAN}")
+        self._checked("plan", "-input=false", "-json", f"-out={_PLAN}")
         try:
             plan = json.loads(self._checked("show", "-json", _PLAN))
             changes = plan["resource_changes"]
@@ -319,11 +368,48 @@ def owned_guest_session(record: MachineRecord, server: dict, token: str) -> Gues
     return guest_session(record)
 
 
+class GuestAccessUnavailable(MachineError):
+    """The recorded host has not been verified or is no longer running."""
+
+
+def running_guest_session(record: MachineRecord) -> GuestSSH:
+    """Open the pinned session for the running, verified provider resource."""
+    if record.hetzner is None:
+        raise MachineError("The operation requires a recorded Hetzner guest.")
+    if not record.provisioned:
+        raise GuestAccessUnavailable(
+            f"Run asb machine create --resume {record.id} to verify access."
+        )
+    token = cloud_token()
+    server = get_owned_server(record, token)
+    if server is None or server["status"] != "running":
+        raise GuestAccessUnavailable(
+            f"The recorded Hetzner server {record.name!r} is not running."
+        )
+    return owned_guest_session(record, server, token)
+
+
+def _token_digest(machine_id: str, token: str) -> str:
+    return hashlib.sha256(f"{machine_id}:{token}".encode()).hexdigest()
+
+
+def _verify_purchase_token(record: MachineRecord, token: str) -> None:
+    allocation = record.hetzner
+    assert allocation is not None
+    digest = allocation.purchase_token_digest
+    if digest and not hmac.compare_digest(digest, _token_digest(record.id, token)):
+        raise MachineError(
+            "Restore the HCLOUD_TOKEN used for the purchase review in "
+            f"{record.context!r} before continuing."
+        )
+
+
 def _reconcile(
     record: MachineRecord, token: str, tofu: _OpenTofu, *, initialize: bool
 ) -> MachineRecord:
     allocation = record.hetzner
     assert allocation is not None
+    _verify_purchase_token(record, token)
     server = get_owned_server(record, token)
     if allocation.purchase_state in {"confirmed", "rejected"} and server is None:
         raise MachineError(
@@ -349,6 +435,7 @@ def _reconcile(
     if record.step == "intent":
         record.step = "allocated"
     allocation.purchase_state = "allocated"
+    allocation.purchase_token_digest = None
     allocation.firewall_id = firewall_id
     allocation.address = address
     _save(record)
@@ -392,6 +479,7 @@ def purchase_hetzner(
     )
 
     def make_record(machine_id: str, inventory_id: str) -> MachineRecord:
+        allocation.purchase_token_digest = _token_digest(machine_id, token)
         return MachineRecord(
             id=machine_id,
             name=name,
@@ -424,7 +512,9 @@ def purchase_hetzner(
                 record,
                 f"Machine name {name!r} is already recorded in {record.context!r}.",
             )
-        tofu = _OpenTofu(record, token)
+        tofu = _OpenTofu(record, token, progress)
+        _verify_purchase_token(record, token)
+        allocation.purchase_token_digest = _token_digest(record.id, token)
         try:
             if get_owned_server(record, token) is not None:
                 raise MachineError(
@@ -475,7 +565,9 @@ def resume_hetzner(
         try:
             if progress:
                 progress.step("Reconciling the recorded Hetzner purchase")
-            _reconcile(record, token, _OpenTofu(record, token), initialize=True)
+            _reconcile(
+                record, token, _OpenTofu(record, token, progress), initialize=True
+            )
             complete_hetzner_setup(record, progress, host_key_console)
         except (KeyboardInterrupt, MachineError) as error:
             raise _setup_failure(record, error) from error

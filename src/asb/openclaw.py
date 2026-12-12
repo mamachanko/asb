@@ -4,26 +4,18 @@ import json
 import shlex
 from importlib.resources import files
 
-from asb.hetzner import cloud_token, get_owned_server
 from asb.hetzner_guest import GuestSSH
-from asb.hetzner_provision import owned_guest_session
+from asb.hetzner_provision import GuestAccessUnavailable, running_guest_session
 from asb.machine import MachineError, MachineRecord, ReadinessCheck
 
 GATEWAY = "OpenClaw gateway"
 
 
 def openclaw_session(record: MachineRecord) -> GuestSSH | None:
-    allocation = record.hetzner
-    if allocation is None:
-        raise MachineError("The OpenClaw workload requires a recorded Hetzner guest.")
-    if not allocation.host_verified_at:
+    try:
+        return running_guest_session(record)
+    except GuestAccessUnavailable:
         return None
-
-    token = cloud_token()
-    server = get_owned_server(record, token)
-    if server is None or server["status"] != "running":
-        return None
-    return owned_guest_session(record, server, token)
 
 
 def _guest_command(action: str) -> str:

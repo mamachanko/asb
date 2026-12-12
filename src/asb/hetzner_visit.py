@@ -6,9 +6,16 @@ from datetime import UTC, datetime
 from asb.hetzner import cloud_token, get_owned_server
 from asb.hetzner_furnishing import observe_agent
 from asb.hetzner_guest import GuestSSHError, verify_agent_login
-from asb.hetzner_provision import owned_guest_session
+from asb.hetzner_provision import owned_guest_session, running_guest_session
 from asb.hetzner_setup import observe_host
-from asb.machine import Inventory, MachineError, MachineRecord, ReadinessCheck, _save
+from asb.machine import (
+    Inventory,
+    MachineDiagnosis,
+    MachineError,
+    MachineRecord,
+    ReadinessCheck,
+    _save,
+)
 from asb.openclaw import GATEWAY, observe_openclaw
 
 _SSH = "SSH as agent"
@@ -28,6 +35,7 @@ class HetznerVisit:
     last_success_at: str | None
     ssh_unreachable: bool = False
     save_error: str | None = None
+    gateway_absent: bool = False
 
     @property
     def checks(self) -> tuple[ReadinessCheck, ...]:
@@ -128,13 +136,21 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     except GuestSSHError as error:
         host = ReadinessCheck(_HOST, None, str(error))
     agent = observe_agent(ssh.run)
+    gateway_absent = False
     try:
         gateway = observe_openclaw(ssh)
+        gateway_absent = gateway.passed is None
     except GuestSSHError as error:
         gateway = ReadinessCheck(GATEWAY, None, str(error))
     checked_at = _current_time()
     visit = replace(
-        visit, ssh=login, host=host, agent=agent, gateway=gateway, checked_at=checked_at
+        visit,
+        ssh=login,
+        host=host,
+        agent=agent,
+        gateway=gateway,
+        gateway_absent=gateway_absent,
+        checked_at=checked_at,
     )
     if host.passed:
         try:
@@ -144,19 +160,19 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     return visit
 
 
+def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
+    visit = observe_hetzner_visit(record)
+    checks = visit.checks
+    passed = all(
+        check.passed is True or (check is visit.gateway and visit.gateway_absent)
+        for check in checks
+    )
+    if visit.ssh_unreachable:
+        return MachineDiagnosis(checks, passed, "ssh")
+    return MachineDiagnosis(checks, passed, None if record.setup_complete else "setup")
+
+
 def open_hetzner_shell(record: MachineRecord, *, terminal: bool) -> int:
-    allocation = record.hetzner
-    assert allocation is not None
-    if not allocation.host_verified_at:
-        raise MachineError(
-            f"Run asb machine create --resume {record.id} to verify access."
-        )
-    token = cloud_token()
-    server = get_owned_server(record, token)
-    if server is None or server["status"] != "running":
-        raise MachineError(
-            f"The recorded Hetzner server {record.name!r} is not running."
-        )
-    ssh = owned_guest_session(record, server, token)
+    ssh = running_guest_session(record)
     verify_agent_login(ssh, record.name)
     return ssh.agent_shell(terminal=terminal)

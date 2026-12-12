@@ -1,0 +1,63 @@
+"""Capture a subprocess result while delivering its output as complete lines."""
+
+import os
+import re
+import selectors
+import subprocess
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+
+def stream_command(
+    args: list[str],
+    output: Callable[[str], None],
+    *,
+    timeout: float,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+    stdin: int | None = None,
+) -> subprocess.CompletedProcess[str]:
+    deadline = time.monotonic() + timeout
+    with (
+        subprocess.Popen(
+            args,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            cwd=cwd,
+        ) as process,
+        selectors.DefaultSelector() as streams,
+    ):
+        captured = {process.stdout: bytearray(), process.stderr: bytearray()}
+        try:
+            for pipe in captured:
+                streams.register(pipe, selectors.EVENT_READ, bytearray())
+            while streams.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args[0], timeout)
+                for key, _ in streams.select(remaining):
+                    chunk = os.read(key.fd, 8192)
+                    captured[key.fileobj].extend(chunk)
+                    pending = key.data
+                    pending.extend(chunk)
+                    lines = re.split(rb"[\r\n]", pending)
+                    pending[:] = lines.pop()
+                    if not chunk:
+                        streams.unregister(key.fileobj)
+                        lines.append(bytes(pending))
+                    for line in lines:
+                        if line:
+                            output(line.decode(errors="replace"))
+            returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if process.poll() is None:
+                process.kill()
+    return subprocess.CompletedProcess(
+        args,
+        returncode,
+        captured[process.stdout].decode(errors="replace"),
+        captured[process.stderr].decode(errors="replace"),
+    )

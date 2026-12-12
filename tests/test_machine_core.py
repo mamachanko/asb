@@ -198,7 +198,7 @@ def test_doctor_reports_saved_setup_failure_without_guest_exec(
     docker.containers[record.provider_id]["State"]["Status"] = status
     docker.calls.clear()
 
-    checks = machine.doctor_machine(inventory, record.id)
+    checks = machine.doctor_machine(inventory, record.id).checks
 
     assert next(c for c in checks if c.name == setup_check) == machine.ReadinessCheck(
         setup_check, False, "docker failed: E: Ubuntu repository connection timed out"
@@ -221,7 +221,7 @@ def test_doctor_uses_root_workdir_for_markers_and_checks_live_guest(inventory, d
     docker.fail_exec = "test -f /var/lib/asb/packages-updated"
     docker.calls.clear()
 
-    checks = machine.doctor_machine(inventory, record.id)
+    checks = machine.doctor_machine(inventory, record.id).checks
 
     assert next(c for c in checks if c.name == "packages").passed is False
     assert next(c for c in checks if c.name == "baseline").passed is True
@@ -249,7 +249,7 @@ def test_doctor_diagnoses_intent_without_recovering_allocation(
         docker.containers.clear()
     docker.calls.clear()
 
-    checks = machine.doctor_machine(inventory, record.id)
+    checks = machine.doctor_machine(inventory, record.id).checks
 
     assert next(c for c in checks if c.name == "Allocation").detail == record.error
     assert checks[-1].passed is None
@@ -270,7 +270,7 @@ def test_incomplete_doctor_refuses_changed_identity_before_setup_checks(
     docker.containers[record.provider_id]["Config"]["Labels"] = {}
     docker.calls.clear()
 
-    checks = machine.doctor_machine(inventory, record.id)
+    checks = machine.doctor_machine(inventory, record.id).checks
 
     assert len(checks) == 1
     assert checks[0].name == "identity"
@@ -478,7 +478,7 @@ def test_record_cannot_supply_shell_fragments_to_doctor(inventory, docker):
 def test_doctor_reports_and_records_changed_isolation(inventory, docker):
     record = machine.create_machine(inventory, "sandbox", TARGET)
     docker.containers[record.provider_id]["HostConfig"]["Privileged"] = True
-    checks = machine.doctor_machine(inventory, record.name)
+    checks = machine.doctor_machine(inventory, record.name).checks
     assert not next(c for c in checks if c.name == "isolation").passed
     assert inventory.resolve(record.id).readiness == "failed"
     assert inventory.resolve(record.id).checked_at
@@ -493,7 +493,7 @@ def test_transitional_states_are_not_implicitly_started(inventory, docker, statu
     with pytest.raises(machine.MachineError, match=f"state is {status}"):
         machine.machine_shell(record, start=True, terminal=False)
     assert not any(c[3:5] == ["container", "start"] for c in docker.calls)
-    checks = machine.doctor_machine(inventory, record.id)
+    checks = machine.doctor_machine(inventory, record.id).checks
     assert not next(c for c in checks if c.name == "running").passed
 
 
@@ -513,7 +513,7 @@ def test_shell_requires_opt_in_start_and_inherits_stdin(inventory, docker, monke
         assert args[-2:] == [record.provider_id, "/bin/bash"]
         assert "stdin" not in kwargs
         assert "DOCKER_HOST" not in kwargs["env"]
-        assert all(c.passed for c in machine.doctor_machine(inventory, record.id))
+        assert machine.doctor_machine(inventory, record.id).passed
         return 7
 
     monkeypatch.setattr(subprocess, "call", shell)

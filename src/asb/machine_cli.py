@@ -17,7 +17,7 @@ from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import create_hetzner, show_allocation
 from asb.hetzner_guest import GuestSSHError
 from asb.hetzner_setup import last_verified_hetzner_step
-from asb.hetzner_visit import SSH_RECOVERY, observe_hetzner_visit
+from asb.hetzner_visit import SSH_RECOVERY
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -622,17 +622,16 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             record = _choose_machine(ctx, "doctor", records)
         else:
             record = inventory.resolve(selector)
-        visit = observe_hetzner_visit(record) if record.backend == "hetzner" else None
-        checks = visit.checks if visit else doctor_machine(inventory, record.id)
+        diagnosis = doctor_machine(inventory, record.id)
     typer.echo(f"Readiness checks for {record.name}")
-    for check in checks:
+    for check in diagnosis.checks:
         result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
         detail = f" · {check.detail}" if check.detail else ""
         typer.echo(f"  {result}  {check.name}{detail}")
-    if not all(check.passed for check in checks):
-        if visit and visit.ssh_unreachable:
+    if not diagnosis.passed:
+        if diagnosis.recovery == "ssh":
             typer.echo(SSH_RECOVERY, err=True)
-        elif any(check.passed is None for check in checks):
+        elif diagnosis.recovery == "setup":
             command = _command(ctx, "create", "--resume", record.id)
             typer.echo(f"{record.name} needs setup. Resume with: {command}", err=True)
         else:

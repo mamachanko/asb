@@ -544,12 +544,18 @@ def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
 
     def check(_inventory, selector):
         checked.append(selector)
-        return [
-            SimpleNamespace(
-                name="Package setup", passed=False, detail="Mirror timed out"
-            ),
-            SimpleNamespace(name="Operator shell, Codex, Vim", passed=None, detail=""),
-        ]
+        return SimpleNamespace(
+            checks=[
+                SimpleNamespace(
+                    name="Package setup", passed=False, detail="Mirror timed out"
+                ),
+                SimpleNamespace(
+                    name="Operator shell, Codex, Vim", passed=None, detail=""
+                ),
+            ],
+            passed=False,
+            recovery="setup",
+        )
 
     monkeypatch.setattr(machine_cli, "doctor_machine", check)
     result = runner.invoke(app, ["machine", "doctor"])
@@ -595,11 +601,15 @@ def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
 
     def check(_inventory, selector):
         assert selector == "m-two"
-        return [
-            SimpleNamespace(
-                name="Package setup", passed=False, detail="Mirror timed out"
-            )
-        ]
+        return SimpleNamespace(
+            checks=[
+                SimpleNamespace(
+                    name="Package setup", passed=False, detail="Mirror timed out"
+                )
+            ],
+            passed=False,
+            recovery=None,
+        )
 
     monkeypatch.setattr(machine_cli, "doctor_machine", check)
     result = runner.invoke(app, ["machine", "doctor"], input="2\n")

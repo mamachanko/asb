@@ -40,7 +40,9 @@ class _Hit:
         return self.row == click.y and self.left <= click.x <= self.right
 
 
-def _check_line(check: ReadinessCheck, *, provider: bool = False) -> Text:
+def _check_line(
+    check: ReadinessCheck, *, provider: bool = False, absent: bool = False
+) -> Text:
     if check.passed is True:
         marker, color = "✓", _GREEN
     elif check.passed is False:
@@ -48,7 +50,7 @@ def _check_line(check: ReadinessCheck, *, provider: bool = False) -> Text:
     else:
         marker, color = "·", _MUTED
     detail = " ".join(check.detail.split())
-    if check.passed is None and not detail.startswith("Unknown"):
+    if check.passed is None and not absent and not detail.startswith("Unknown"):
         detail = f"Unknown · {detail}"
     if check.passed is False and not (provider or detail.startswith("Unreachable")):
         detail = f"Failed · {detail}"
@@ -159,14 +161,24 @@ class _Dashboard:
             else:
                 title, color = "Agent shell unavailable", _ORANGE
             rows.append(Text(f"  ●  {title}", f"bold {color}"))
-        rows.extend((Text(f"     Checked {view.checked_at}", _MUTED), Text()))
+        rows.append(Text(f"     Checked {view.checked_at}", _MUTED))
+        if height > 20:
+            rows.append(Text())
         checks = view.checks if isinstance(view, HetznerVisit) else (view.provider,)
         rows.extend(
-            _check_line(check, provider=i == 0) for i, check in enumerate(checks)
+            _check_line(
+                check,
+                provider=i == 0,
+                absent=isinstance(view, HetznerVisit)
+                and check is view.gateway
+                and view.gateway_absent,
+            )
+            for i, check in enumerate(checks)
         )
+        if height > 20:
+            rows.append(Text())
         rows.extend(
             (
-                Text(),
                 Text.assemble(
                     ("  Last successful check   ", _MUTED),
                     (view.last_success_at or "Pending", _INK),
@@ -175,7 +187,7 @@ class _Dashboard:
                     ("  Saved setup             ", _MUTED),
                     (
                         "Completed"
-                        if self.record.step == "ready"
+                        if self.record.setup_complete
                         else self.record.setup_detail,
                         _INK,
                     ),
@@ -193,9 +205,12 @@ class _Dashboard:
                 row.append_text(panel)
         return rows
 
+    def _actions_fit(self, width: int) -> bool:
+        return width >= sum(len(label) + 4 for _, label in self._actions()) + 2
+
     def _action_rows(self, width: int, first_row: int) -> list[Text]:
         actions = self._actions()
-        packed = width >= sum(len(label) + 4 for _, label in actions) + 2
+        packed = self._actions_fit(width)
         rows = [Text("  ")]
         for index, (action, label) in enumerate(actions):
             if not packed and index:
@@ -227,14 +242,16 @@ class _Dashboard:
             Text("  MACHINES", _MUTED),
         ]
         self._machine_rows(width, height, lines)
-        lines.append(Text())
+        if height > 20:
+            lines.append(Text())
         details = self._readiness_rows(width, height)
         extra = self.view.save_error if isinstance(self.view, HetznerVisit) else None
         notice = SSH_RECOVERY if self._ssh_unreachable else self.notice or extra
-        if notice:
-            details.append(Text(f"  {' '.join(notice.split())}", _BLUE))
-        footer_rows = 5 if width < 46 else 3
+        action_rows = 1 if self._actions_fit(width) else len(self._actions())
+        footer_rows = action_rows + 2 + bool(notice)
         lines.extend(details[: max(0, height - len(lines) - footer_rows)])
+        if notice:
+            lines.append(Text(f"  {' '.join(notice.split())}", _BLUE))
         lines.extend(self._action_rows(width, len(lines) + 1))
         lines.append(Text("  ↑ ↓ select · Tab actions · Enter · Esc close", _MUTED))
         return lines[: max(1, height - 1)]

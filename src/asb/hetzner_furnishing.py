@@ -9,6 +9,7 @@ from importlib.resources import files
 from asb.hetzner_first_boot import AdminSSH
 from asb.hetzner_guest import GuestSSHError
 from asb.machine import ReadinessCheck, SetupProgress
+from asb.setup_output import package_progress, scrub_setup_detail
 
 _NAME = "Agent environment"
 _ASSETS = {
@@ -111,6 +112,10 @@ def _admin_command() -> str:
     )
     return (
         'unit="asb-agent-dependencies-$(cat /proc/sys/kernel/random/uuid)"\n'
+        "sudo -n /usr/bin/journalctl --no-pager --follow --lines=0 "
+        '--output=cat --unit="$unit" &\n'
+        "journal=$!\n"
+        """trap 'kill "$journal" 2>/dev/null || true' EXIT\n"""
         'sudo -n /usr/bin/systemd-run --wait --quiet --collect --unit="$unit" '
         f"{command} || {{\n"
         '    sudo -n /usr/bin/journalctl --no-pager -u "$unit" -n 8 >&2\n'
@@ -149,10 +154,8 @@ def _detail(result: subprocess.CompletedProcess[str]) -> str:
     lines = [
         line for line in result.stderr.splitlines() if not line.startswith(login_noise)
     ]
-    detail = " ".join(
-        "".join(c for c in line if c.isprintable()) for line in lines[-4:]
-    )
-    return detail.strip()[:500] or f"Exit status {result.returncode}."
+    detail = scrub_setup_detail("\n".join(lines))
+    return " ".join(detail.splitlines())[:500] or f"Exit status {result.returncode}."
 
 
 def observe_agent(run: AdminSSH) -> ReadinessCheck:
@@ -170,6 +173,15 @@ def observe_agent(run: AdminSSH) -> ReadinessCheck:
     return ReadinessCheck(_NAME, True, "Verified in a fresh agent login.")
 
 
+def _agent_progress_messages() -> set[str]:
+    tools = {f"{tool} {pin[0]}" for tool, pin in _ASSETS.items()}
+    messages = {f"Installing {tool}." for tool in tools}
+    messages.update(f"{tool} installed." for tool in tools)
+    plugins = json.loads(_resource("nvim/plugins.json"))
+    messages.update(f"Restoring locked plugin {name}." for name in plugins)
+    return messages
+
+
 def furnish_agent(
     run: AdminSSH, progress: SetupProgress | None = None
 ) -> ReadinessCheck:
@@ -180,23 +192,28 @@ def furnish_agent(
     if current.passed is not False:
         return current
 
+    messages = _agent_progress_messages() if progress is not None else set()
+
+    def report(line: str) -> None:
+        assert progress is not None
+        line = line.strip()
+        detail = line if line in messages else package_progress(line)
+        if detail is not None:
+            progress.output(detail)
+
     for step, user, command, timeout in (
         ("Install system dependencies", "admin", _admin_command(), 900),
         ("Install agent tools and configuration", "agent", _agent_command(), 1200),
     ):
         if progress is not None:
             progress.step(step)
+        options = {"output": report} if progress is not None else {}
         try:
-            result = run(user, command, timeout=timeout)
+            result = run(user, command, timeout=timeout, **options)
         except GuestSSHError as error:
             return ReadinessCheck(_NAME, None, f"{step}: {error}")
-        if progress is not None:
-            for line in result.stdout.splitlines():
-                progress.output(line)
         if result.returncode:
             return ReadinessCheck(_NAME, False, f"{step}: {_detail(result)}")
-        if progress is not None:
-            progress.output(f"{step} completed.")
 
     if progress is not None:
         progress.step("Verify fresh agent login")

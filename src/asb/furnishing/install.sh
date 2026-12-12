@@ -34,6 +34,7 @@ install_tool() {
     local tool=$1 version=$2 url=$3 digest=$4 entrypoint=$5
     local destination="$opt/$tool-$version"
     phase="Install $tool $version"
+    printf 'Installing %s %s.\n' "$tool" "$version"
     if [[ ! -x "$destination/$entrypoint" ]]; then
         local asset="$scratch/release" stage="$scratch/$tool"
         mkdir "$stage"
@@ -107,6 +108,7 @@ install_plugin() {
     local destination="$plugins/$name"
     local staging="$scratch/plugin-$name"
     phase="Restore locked plugin $name"
+    printf 'Restoring locked plugin %s.\n' "$name"
     mkdir -p "$plugins"
     if [[ -d "$destination/.git" ]]; then
         if [[ $(git -C "$destination" rev-parse HEAD) != "$pin" ]]; then

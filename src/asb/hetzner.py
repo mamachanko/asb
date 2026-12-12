@@ -29,6 +29,10 @@ class Offer:
     ipv6_monthly: Decimal
 
     @property
+    def identity(self) -> tuple[str, str]:
+        return self.location, self.server_type
+
+    @property
     def total_monthly(self) -> Decimal:
         return self.server_monthly + self.ipv4_monthly + self.ipv6_monthly
 

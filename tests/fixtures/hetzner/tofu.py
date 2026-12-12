@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
@@ -53,6 +54,25 @@ elif operation == "apply":
     server = config["hcloud_server"]["machine"]
     firewall = config["hcloud_firewall"]["ssh"]
     cloud["applies"] += 1
+    if cloud["mode"] == "progress":
+        print(
+            json.dumps(
+                {
+                    "type": "apply_start",
+                    "hook": {
+                        "action": "create",
+                        "resource": {"addr": "hcloud_firewall.ssh"},
+                        "id_value": "fixture-token",
+                    },
+                    "@message": "provider may include fixture-token",
+                }
+            ),
+            flush=True,
+        )
+        for _ in range(100):
+            if (root / "allow-apply").is_file():
+                break
+            time.sleep(0.05)
     assert os.environ["HCLOUD_TOKEN"] == "fixture-token"
     assert "fixture-token" not in config_path.read_text()
     assert server["firewall_ids"] == ["${hcloud_firewall.ssh.id}"]

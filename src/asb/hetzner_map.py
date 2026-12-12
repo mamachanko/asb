@@ -8,6 +8,8 @@ from importlib.resources import files
 
 from rich.text import Text
 
+from asb.ip_location import IpLocation
+
 
 # Coordinates are representative city locations, to match the offer's location label.
 @dataclass(frozen=True)
@@ -29,12 +31,6 @@ _LOCATIONS = {
 }
 _BRAILLE_BITS = ((1, 8), (2, 16), (4, 32), (64, 128))
 _GRID_WIDTH = 720
-
-
-@dataclass(frozen=True)
-class IpLocation:
-    label: str
-    point: tuple[float, float]
 
 
 def location_name(code: str) -> str:

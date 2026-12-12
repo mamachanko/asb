@@ -3,6 +3,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -105,6 +106,39 @@ def test_cloud_init_starts_one_transaction_and_ssh_only_observes_it(tmp_path):
         assert result.state == "completed"
 
     assert transactions.read_text() == "started\n"
+
+
+def test_observation_shows_recent_package_output_during_first_boot(tmp_path):
+    release = tmp_path / "finish-update"
+    location = "https://example.invalid/private-secret"
+    observed = "Downloading Ubuntu package index 2."
+    stub_command(
+        tmp_path,
+        "apt-get",
+        f'printf "Get:1 {location} noble-security InRelease\\n"\n'
+        f'printf "Get:2 {location} noble-security Packages\\n"\n'
+        f"while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.1; done",
+    )
+    stub_command(tmp_path, "unattended-upgrade", "exit 0")
+    stub_command(tmp_path, "dpkg", "exit 0")
+    stub_command(tmp_path, "cloud-init", """echo '{"status":"running"}'""")
+    with subprocess.Popen(
+        cloud_init_worker(tmp_path),
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    ) as worker:
+        deadline = time.monotonic() + 2
+        try:
+            while time.monotonic() < deadline:
+                result = observe_first_boot(guest_ssh(tmp_path))
+                if result.recent_output and observed in result.recent_output:
+                    break
+            assert result.state == "active"
+            assert observed in result.recent_output
+            assert "private-secret" not in repr(result)
+            assert worker.poll() is None
+        finally:
+            release.touch()
+        assert worker.wait(timeout=5) == 0
 
 
 def test_ssh_observes_cloud_init_running_before_package_updates_start(tmp_path):
