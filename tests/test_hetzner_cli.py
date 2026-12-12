@@ -13,6 +13,7 @@ import sys
 import termios
 from contextlib import contextmanager
 from pathlib import Path
+from time import sleep
 from urllib import request
 
 import pytest
@@ -31,6 +32,8 @@ def catalog(monkeypatch, tmp_path):
     monkeypatch.setattr("asb.hetzner_cli.configured_agent", lambda _: None)
     monkeypatch.setenv("HCLOUD_TOKEN", "simulated-token")
     monkeypatch.setenv("HCLOUD_PROJECT", "team-workbench")
+    (tmp_path / "tofu").touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     monkeypatch.setenv("DOCKER_HOST", "unix:///unreachable-docker.sock")
     public_key = tmp_path / "id_ed25519.pub"
@@ -186,7 +189,7 @@ def test_changed_price_reopens_offer_selection_and_requires_new_confirmation(
     assert "Offer changed" in result.stdout
     assert "11.80 USD" in result.stdout
     assert "12.80 USD" in result.stdout
-    assert result.stdout.count("Purchase this VPS?") == 2
+    assert result.stdout.count("Create machine?") == 2
     assert "Cancelled." in result.stdout
     assert paths == list(catalog) * 2
     assert not (tmp_path / ".asb").exists()
@@ -305,7 +308,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
 ):
     asb, cloud_file = subprocess_cloud
     cloud = json.loads(cloud_file.read_text())
-    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    cloud_file.write_text(json.dumps({**cloud, "mode": "progress"}))
     args = ("create", "--backend", "hetzner", "--name", "sandbox")
     disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
     first = " ".join(disk_key.read_text().split()[:2])
@@ -339,7 +342,9 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert not (tmp_path / "agent-queries").exists()
 
     with asb.dashboard(*args) as terminal:
-        terminal.wait_for("Hetzner Cloud", "Esc", frame=True)
+        terminal.wait_for("Hetzner Cloud project", "team-workbench", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("Choose an SSH key", "First key", "Work key", frame=True)
         terminal.send(b"\x1b")
@@ -349,22 +354,68 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert json.loads(cloud_file.read_text())["applies"] == 0
 
     with asb.dashboard(*args) as terminal:
-        terminal.wait_for("Hetzner Cloud", "Esc", frame=True)
+        terminal.wait_for("Hetzner Cloud project", "team-workbench", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.send(b"\r")
         terminal.wait_for(
-            "Choose an SSH key", "First key", "Work key", fingerprint, frame=True
+            "Choose an SSH key",
+            "local SSH agent",
+            "First key",
+            "Work key",
+            fingerprint,
+            frame=True,
         )
         if choose_with_mouse:
             terminal.click("Work key")
         else:
-            terminal.send(b"\x1b[B\r")
-        transcript = terminal.wait_for("Purchase this VPS?")
-        review = transcript.rsplit("Hetzner purchase review", 1)[-1]
-        assert "Work key" in review
-        assert fingerprint in review
-        terminal.send(b"y\n")
-        terminal.wait_for("sandbox allocated on Hetzner Cloud.")
+            terminal.send(b"\x1b[B\r\r\r")
+        terminal.wait_for(
+            "Review machine",
+            "Local SSH agent · Work key",
+            fingerprint,
+            "11.80 USD/month",
+            "Project (operator-attested) · team-workbench",
+            "Create machine starts billing",
+            "> Create machine",
+            "Release Enter",
+            frame=True,
+        )
+        if not choose_with_mouse:
+            for _ in range(8):
+                terminal.send(b"\r")
+                sleep(0.15)
+        terminal.wait_for("Review machine", "Enter or click select", frame=True)
+        assert not (tmp_path / ".asb").exists()
+        assert json.loads(cloud_file.read_text())["applies"] == 0
+        if choose_with_mouse:
+            terminal.click("> Create machine")
+        else:
+            terminal.send(b"\r")
+        terminal.wait_for(
+            "Allocating on Hetzner Cloud", "Creating Hetzner SSH firewall."
+        )
+        assert b"\x1b[?1049l" not in terminal.output
+        (tmp_path / "allow-apply").touch()
+        terminal.wait_for(
+            "sandbox allocated on Hetzner Cloud.",
+            "Waiting for host identity",
+            "console.hetzner.com",
+            "ASB verification is pending",
+            "--host-key-console host-key.txt",
+            "Done",
+            frame=True,
+        )
+        assert b"\x1b[?1049l" not in terminal.output
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "Resume with:", "--host-key-console host-key.txt", from_byte=start
+        )
         assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert b"fixture-token" not in terminal.output
 
     [record] = (tmp_path / ".asb" / "machines").glob("*.json")
     saved = json.loads(record.read_text())
@@ -413,6 +464,45 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert fingerprint in stderr
     assert "Unlock the agent" in stderr
     assert json.loads(guest.read_text())["commands"] == commands
+
+
+def test_review_changes_offer_and_cancels_with_one_compact_screen(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud_file = subprocess_cloud
+    with asb.dashboard(
+        "create",
+        "--backend",
+        "hetzner",
+        "--name",
+        "sandbox",
+        "--no-public-ipv4",
+        width=80,
+        height=17,
+    ) as terminal:
+        terminal.wait_for("Hetzner Cloud project", "team-workbench", frame=True)
+        terminal.send(b"\r")
+        for action in ("Change offer", "Cancel"):
+            terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+            terminal.click("Review")
+            terminal.wait_for(
+                "Review machine",
+                "11.20 USD/month",
+                "IPv4 off",
+                "Ingress · SSH (TCP 22) over IPv6",
+                "Create machine starts billing",
+                "> Create machine",
+                "Change offer",
+                "Cancel",
+                frame=True,
+            )
+            terminal.click(action)
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\x1b[?1049l") == 1
+    assert not (tmp_path / ".asb").exists()
+    assert json.loads(cloud_file.read_text())["applies"] == 0
 
 
 @pytest.mark.parametrize(
@@ -758,7 +848,7 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
     ) as terminal:
         terminal.wait_for("Review this offer?")
         terminal.send(b"\n")
-        terminal.wait_for("Purchase this VPS?")
+        terminal.wait_for("Create machine?")
         terminal.send(b"y\n")
         terminal.wait_for("Creating Hetzner SSH firewall")
         assert terminal.process.poll() is None
@@ -1003,7 +1093,7 @@ def test_provider_sellout_requires_another_purchase_confirmation(subprocess_clou
     assert code == 0, transcript
     assert "sold out" in transcript
     assert "cx23" in transcript and "cx33" in transcript
-    assert transcript.count("Purchase this VPS?") == 2
+    assert transcript.count("Create machine?") == 2
     assert "Cancelled." in transcript
     cloud = json.loads(cloud_file.read_text())
     assert cloud["applies"] == 1
@@ -1066,7 +1156,7 @@ def test_price_change_during_opentofu_plan_requires_another_confirmation(
     assert code == 0, transcript
     assert "Offer changed while preparing" in transcript
     assert "12.80 USD" in transcript
-    assert transcript.count("Purchase this VPS?") == 2
+    assert transcript.count("Create machine?") == 2
     assert "Cancelled." in transcript
     assert json.loads(cloud_file.read_text()) == cloud
 

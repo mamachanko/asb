@@ -14,6 +14,7 @@ from rich.spinner import Spinner
 from rich.text import Text
 
 from asb.machine import SetupProgress
+from asb.terminal_ui import clear_screen, current_screen_fd
 
 
 @dataclass
@@ -62,29 +63,40 @@ class _Operation:
 
 
 class _Display:
-    def __init__(self, console: Console, verbose: bool):
+    def __init__(self, console: Console, verbose: bool, *, screen: bool):
         self.console = console
         self.verbose = verbose
-        self.interactive = (
+        self.screen = screen
+        self.interactive = screen or (
             console.is_interactive and sys.stdout.isatty() and not os.getenv("CI")
         )
         self.active: _Operation | None = None
         self.live: Live | None = None
+        self.spinner = Spinner("dots", style="cyan")
+
+    def render(self) -> Group:
+        assert self.active is not None
+        operation = self.active.render(self.console.get_time(), self.spinner)
+        if self.screen:
+            return Group(Text("Allocating on Hetzner Cloud", "bold"), Text(), operation)
+        return operation
 
     def step(self, label: str, *, polling: bool = False) -> None:
-        self.finish()
-        operation = _Operation(label, self.console.get_time(), polling)
-        self.active = operation
-        if self.interactive:
-            spinner = Spinner("dots", style="cyan")
+        if not self.screen:
+            self.finish()
+        self.active = _Operation(label, self.console.get_time(), polling)
+        if self.live is not None:
+            self.live.refresh()
+        elif self.interactive:
+            if self.screen:
+                clear_screen()
             self.live = Live(
                 console=self.console,
-                get_renderable=lambda: operation.render(
-                    self.console.get_time(), spinner
-                ),
+                get_renderable=self.render,
                 refresh_per_second=10,
                 redirect_stdout=False,
                 redirect_stderr=False,
+                transient=self.screen,
             )
             self.live.start(refresh=True)
         else:
@@ -119,12 +131,15 @@ class _Display:
         if self.live is not None:
             self.live.stop()
             self.live = None
+            if self.screen:
+                clear_screen()
         self.active = None
 
 
 @contextmanager
 def setup_display(verbose: bool) -> Iterator[SetupProgress]:
-    display = _Display(Console(stderr=True), verbose)
+    screen = current_screen_fd() is not None
+    display = _Display(Console(stderr=not screen), verbose, screen=screen)
     try:
         yield display
     except BaseException:
