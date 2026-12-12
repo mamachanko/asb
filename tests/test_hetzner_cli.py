@@ -1539,15 +1539,34 @@ def test_hetzner_delete_rechecks_firewall_after_interactive_confirmation(ready_h
     assert json.loads(cloud_file.read_text()) == cloud
 
 
-def test_hetzner_delete_verifies_primary_ips_on_a_legacy_record(ready_hetzner):
+@pytest.mark.parametrize("swapped_ipv6", [False, True])
+def test_hetzner_delete_verifies_primary_ips_on_a_legacy_record(
+    ready_hetzner, swapped_ipv6
+):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, _ = _deletion_paths(cloud_file, machine_id)
     legacy = json.loads(record.read_text())
     for key in ("primary_ip_ids", "project_token_digest", "deletion"):
         legacy["hetzner"].pop(key)
     record.write_text(json.dumps(legacy))
+    if swapped_ipv6:
+        cloud = json.loads(cloud_file.read_text())
+        cloud["servers"][0]["public_net"]["ipv6"] = {
+            "id": 555,
+            "ip": "2001:db8:0:2::/64",
+        }
+        cloud_file.write_text(json.dumps(cloud))
+
+    code, stdout, stderr = asb("create", "--resume", machine_id)
+    assert code == 0, stdout + stderr
+    assert not json.loads(record.read_text())["hetzner"]["primary_ip_ids"]
 
     code, stdout, stderr = asb("delete", machine_id, "--yes", token="rotated-token")
+    if swapped_ipv6:
+        assert code == 1 and "differ from the recorded addresses" in stderr
+        assert record.exists()
+        assert json.loads(cloud_file.read_text()) == cloud
+        return
     assert code == 0, stdout + stderr
     assert "Primary IPV4  110" in stdout
     assert "Primary IPV6  112" in stdout
