@@ -25,7 +25,9 @@ Use a fresh project and pass the Docker check. Run guided and scripted creation 
 
 ## Verify the Hetzner guide
 
-Run `uv run --locked pytest tests/test_create_runtime.py tests/test_hetzner_picker.py` for the runtime, prerequisites, project and offer screens. The fixtures simulate Hetzner and Homebrew.
+Run `uv run --locked pytest tests/test_create_runtime.py tests/test_hetzner_picker.py` for the runtime, prerequisites, and offer screens. The fixtures simulate Hetzner and Homebrew.
+
+Run `uv run --locked pytest tests/test_hetzner_cli.py -k 'noninteractive_hetzner_preview or billing_guidance or legacy_pending_purchase'` to check read-only previews, the token billing notice, and legacy purchase recovery with the simulated provider.
 
 ## Verify Hetzner SSH key selection
 

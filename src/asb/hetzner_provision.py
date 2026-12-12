@@ -403,10 +403,15 @@ def _verify_purchase_token(record: MachineRecord, token: str) -> None:
     allocation = record.hetzner
     assert allocation is not None
     digest = allocation.purchase_token_digest
-    if digest and not hmac.compare_digest(digest, _token_digest(record.id, token)):
+    if digest is None:
         raise MachineError(
-            "Restore the HCLOUD_TOKEN used for the purchase review in "
-            f"{record.context!r}, then review a current offer for {record.name!r}."
+            "This pending purchase has no recorded token binding. Check for its "
+            "resources in the original Hetzner project before starting a new purchase."
+        )
+    if not hmac.compare_digest(digest, _token_digest(record.id, token)):
+        raise MachineError(
+            "Restore the HCLOUD_TOKEN used for the purchase review, "
+            f"then review a current offer for {record.name!r}."
         )
 
 
@@ -429,8 +434,8 @@ def _reconcile(
         )
     if server is None or allocation.purchase_state not in {"applying", "allocated"}:
         raise MachineError(
-            "Cannot establish ownership of an allocated server. Check the original "
-            f"Hetzner project {record.context!r} for {record.name!r} "
+            "Cannot establish ownership of an allocated server. Use a token from "
+            f"the original Hetzner project and check for server {record.name!r} "
             f"· ASB ID {record.id}. "
             f"Inspect the OpenTofu state at {tofu.directory} "
             "before taking further action."
@@ -470,7 +475,6 @@ def _setup_failure(record: MachineRecord, error: BaseException) -> ProvisionErro
 def purchase_hetzner(
     inventory: Inventory,
     name: str,
-    project: str,
     token: str,
     offer: Offer,
     key: OperatorKey,
@@ -499,7 +503,7 @@ def purchase_hetzner(
         return MachineRecord(
             id=machine_id,
             name=name,
-            context=project,
+            context="hetzner",
             daemon_id=None,
             endpoint=None,
             inventory_id=inventory_id,
@@ -521,13 +525,12 @@ def purchase_hetzner(
         previous = record.hetzner
         if (
             previous is None
-            or record.context != project
             or previous.purchase_state not in {"confirmed", "rejected"}
             or previous.deletion is not None
         ):
             raise ProvisionError(
                 record,
-                f"Machine name {name!r} is already recorded in {record.context!r}.",
+                f"Machine name {name!r} is already recorded in this inventory.",
             )
         tofu = _OpenTofu(record, token, progress)
         _verify_purchase_token(record, token)

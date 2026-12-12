@@ -157,8 +157,6 @@ def terminal(tmp_path, request):
     os.close(slave)
     try:
         terminal = Terminal(process, master)
-        terminal.wait_for("test Hetzner project", frame=True)
-        terminal.send(b"\r")
         yield terminal
     finally:
         if process.poll() is None:

@@ -25,15 +25,15 @@ Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses 
 
 ## Create a Hetzner Cloud machine
 
-In the Hetzner Console, open the target project and create a read-write token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell. The token determines which project Hetzner charges. Choose a known project label in the guide, supply one with `HCLOUD_PROJECT`, or enter the name from the Console on first use.
+In the Hetzner Console, open the target project and create a read-write token under **Security → API Tokens**. Set `HCLOUD_TOKEN` to that token in your shell. Hetzner bills the project that issued `HCLOUD_TOKEN`. Use `asb machine --project PATH` to choose a local ASB inventory.
 
 The interactive guide checks for the Hetzner token and OpenTofu when you choose Hetzner. On a Mac with Homebrew, install OpenTofu with `brew install opentofu`. ASB also needs OpenSSH. Put `tofu`, `ssh`, `ssh-add`, `ssh-keyscan`, and `ssh-keygen` on your `PATH`.
 
 ASB uses the `IdentityAgent` that OpenSSH resolves for the machine name, including a configured 1Password SSH agent. If OpenSSH leaves `IdentityAgent` unset, ASB uses the current `SSH_AUTH_SOCK`. When the agent offers several keys, use the arrow keys and Enter or click a row to select one by its label and fingerprint. If no agent key is available, ASB uses `~/.ssh/id_ed25519.pub`. Pass `--ssh-key PATH` to use a specific public key file with its matching private key beside it or loaded in your default SSH agent.
 
-In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the project, name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
+In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
 
-Confirm in the Hetzner Console that the project issued the token you loaded for this review. The review shows the public identifier prefix for tokens in Hetzner's documented format. The Cloud API does not expose the project name. On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
+On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply `--backend hetzner --name sandbox` and set `HCLOUD_TOKEN`. A read-only token is sufficient.
 
 After allocation, choose **Enter console banner** and enter the two login banner lines from the authenticated Hetzner Console. Choose **Set Console project link** to use that project's URL or numeric ID and get a link straight to the server. If you finish later, save the lines in `host-key.txt` and run `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`. ASB saves the verified host key, verifies cloud-init and package setup, then furnishes the agent login. For an agent key, ASB saves the selected public key after purchase confirmation. Keep that key available in your configured agent for resume and shell access. The SSH agent stays on your computer. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
 
@@ -81,7 +81,7 @@ asb machine --project /path/to/project status sandbox --json
 | `name` | Recorded ASB machine name. |
 | `id` | Stable ASB machine ID. |
 | `backend` | `docker` or `hetzner`. |
-| `context` | Recorded Docker context or Hetzner project label. |
+| `context` | Recorded Docker context, `hetzner` for current Hetzner records, or a historical label for older Hetzner records. |
 | `provider_id` | Full container ID or Hetzner server ID. `null` for pending Hetzner allocation. |
 | `state` | Live provider status. Text output calls Docker's `exited` state "Stopped". |
 | `setup_step` | Saved checkpoint: `intent`, `allocated`, `packages`, `baseline`, or `ready`. |

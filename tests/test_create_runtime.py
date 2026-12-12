@@ -7,12 +7,9 @@ import sys
 import termios
 from contextlib import contextmanager
 from textwrap import dedent
-from types import SimpleNamespace
 
 import pytest
 from pty_terminal import Terminal
-
-from asb import hetzner_projects
 
 
 def _executable(path, script="exit 0"):
@@ -169,13 +166,8 @@ def test_homebrew_requires_explicit_choice_then_rechecks_and_reuses_catalog(
         terminal.click("Install OpenTofu with Homebrew")
         terminal.wait_for("Machine name", frame=True)
         terminal.send(b"workbench\r")
-        terminal.wait_for(
-            "Hetzner Cloud project name", "Confirm it at review", frame=True
-        )
-        terminal.send(b"\r")
-        terminal.wait_for("Enter the project name shown in Hetzner Console", frame=True)
-        terminal.send("Grünes Projekt\r".encode())
-        terminal.wait_for("Grünes Projekt", "No available offers")
+        terminal.wait_for("No available offers")
+        assert b"Hetzner Cloud project" not in terminal.output
         terminal.send(b"\x1b")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0
@@ -186,32 +178,3 @@ def test_homebrew_requires_explicit_choice_then_rechecks_and_reuses_catalog(
         "/server_types?per_page=50&page=1",
     ]
     assert not (tmp_path / ".asb").exists()
-
-
-@pytest.mark.parametrize("configured", [None, "configured-team"])
-def test_project_choices_include_known_labels_once(monkeypatch, configured):
-    records = [
-        SimpleNamespace(backend="hetzner", context="old-team"),
-        SimpleNamespace(backend="hetzner", context="old-team"),
-        SimpleNamespace(backend="docker", context="test-context"),
-    ]
-    inventory = SimpleNamespace(records=lambda: records)
-    if configured is None:
-        monkeypatch.delenv("HCLOUD_PROJECT", raising=False)
-        expected = ["old-team", "Enter a project name…"]
-    else:
-        monkeypatch.setenv("HCLOUD_PROJECT", configured)
-        expected = [
-            "configured-team (HCLOUD_PROJECT)",
-            "old-team",
-            "Enter a project name…",
-        ]
-    monkeypatch.setattr(hetzner_projects, "supports_interactive_screen", lambda: True)
-
-    def choose(_title, labels, *, detail):
-        assert labels == expected
-        assert "issued HCLOUD_TOKEN" in " ".join(detail)
-        return labels.index("old-team")
-
-    monkeypatch.setattr(hetzner_projects, "choose_menu", choose)
-    assert hetzner_projects.select_project(inventory, terminal=True) == "old-team"

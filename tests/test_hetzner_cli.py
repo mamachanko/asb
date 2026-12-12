@@ -31,7 +31,7 @@ def catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     monkeypatch.setattr("asb.hetzner_cli.configured_agent", lambda _: None)
     monkeypatch.setenv("HCLOUD_TOKEN", "simulated-token")
-    monkeypatch.setenv("HCLOUD_PROJECT", "team-workbench")
+    monkeypatch.delenv("HCLOUD_PROJECT", raising=False)
     (tmp_path / "tofu").touch(mode=0o700)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
@@ -132,8 +132,7 @@ def test_hetzner_offer_is_priced_and_cancellable_without_docker(
     assert result.exit_code == 0, repr(result.exception)
     assert result.stderr == ""
     for expected in (
-        "team-workbench",
-        "HCLOUD_PROJECT",
+        "Hetzner bills the project that issued HCLOUD_TOKEN.",
         "sandbox",
         "Falkenstein (fsn1)",
         "cx33",
@@ -155,11 +154,12 @@ def test_hetzner_offer_is_priced_and_cancellable_without_docker(
     assert not (tmp_path / ".asb").exists()
 
 
-def test_purchase_review_identifies_the_public_token_prefix_without_its_secret(
+def test_purchase_review_gives_billing_guidance_without_labels_or_credentials(
     monkeypatch, tmp_path, catalog
 ):
     prefix, secret = "p" * 32, "s" * 32
     monkeypatch.setenv("HCLOUD_TOKEN", prefix + secret)
+    monkeypatch.setenv("HCLOUD_PROJECT", "misleading-billing-project")
     simulate_catalog(monkeypatch, catalog, token=prefix + secret)
 
     result = runner.invoke(
@@ -169,8 +169,11 @@ def test_purchase_review_identifies_the_public_token_prefix_without_its_secret(
     )
 
     assert result.exit_code == 0, repr(result.exception)
-    assert "Public API token prefix" in result.stdout
-    assert prefix in result.stdout
+    assert (
+        result.stdout.count("Hetzner bills the project that issued HCLOUD_TOKEN.") == 1
+    )
+    assert "misleading-billing-project" not in result.output
+    assert prefix not in result.output
     assert secret not in result.output
 
 
@@ -232,8 +235,12 @@ def subprocess_cloud(tmp_path, catalog):
         "SSH_AUTH_SOCK": str(tmp_path / "ambient agent.sock"),
     }
 
-    def asb(*args, answers=None, input=None, token=None):
-        command_env = env if token is None else {**env, "HCLOUD_TOKEN": token}
+    def asb(*args, answers=None, input=None, token=None, project_label=None):
+        command_env = env.copy()
+        if project_label is not None:
+            command_env["HCLOUD_PROJECT"] = project_label
+        if token is not None:
+            command_env["HCLOUD_TOKEN"] = token
         command = [sys.executable, "-m", "asb", "machine", *args]
         if answers is None:
             result = subprocess.run(
@@ -302,6 +309,35 @@ def subprocess_cloud(tmp_path, catalog):
     return asb, cloud_file
 
 
+@pytest.mark.parametrize("project_label", [None, "misleading-billing-project"])
+def test_noninteractive_hetzner_preview_uses_token_and_local_inventory(
+    tmp_path, subprocess_cloud, project_label
+):
+    asb, cloud_file = subprocess_cloud
+    before = cloud_file.read_bytes()
+    inventory = tmp_path / "chosen inventory"
+    inventory.mkdir()
+
+    code, stdout, stderr = asb(
+        "--project",
+        str(inventory),
+        "create",
+        "--backend",
+        "hetzner",
+        "--name",
+        "sandbox",
+        project_label=project_label,
+    )
+
+    assert code == 0, stdout + stderr
+    assert "Preview only" in stdout
+    assert str(inventory / ".asb") in stdout
+    assert "HCLOUD_PROJECT" not in stdout + stderr
+    assert "misleading-billing-project" not in stdout + stderr
+    assert cloud_file.read_bytes() == before
+    assert not list(tmp_path.rglob(".asb"))
+
+
 @pytest.mark.parametrize("choose_with_mouse", [False, True])
 def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     tmp_path, subprocess_cloud, choose_with_mouse
@@ -342,8 +378,6 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert not (tmp_path / "agent-queries").exists()
 
     with asb.dashboard(*args) as terminal:
-        terminal.wait_for("Hetzner Cloud project", "team-workbench", frame=True)
-        terminal.send(b"\r")
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("Choose an SSH key", "First key", "Work key", frame=True)
@@ -354,8 +388,6 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert json.loads(cloud_file.read_text())["applies"] == 0
 
     with asb.dashboard(*args) as terminal:
-        terminal.wait_for("Hetzner Cloud project", "team-workbench", frame=True)
-        terminal.send(b"\r")
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.send(b"\r")
         terminal.wait_for(
@@ -375,8 +407,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
             "Local SSH agent · Work key",
             fingerprint,
             "11.80 USD/month",
-            "Project (operator-attested) · team-workbench",
-            "Create machine starts billing",
+            "Hetzner bills the project that issued HCLOUD_TOKEN.",
             "> Create machine",
             "Release Enter",
             frame=True,
@@ -487,8 +518,6 @@ def test_guided_hetzner_create_can_verify_the_console_banner_without_a_file(
         width=80,
         height=18,
     ) as terminal:
-        terminal.wait_for("Hetzner Cloud project", frame=True)
-        terminal.send(b"\r")
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.click("Review")
         terminal.wait_for(
@@ -574,8 +603,6 @@ def test_review_changes_offer_and_cancels_with_one_compact_screen(
         width=80,
         height=17,
     ) as terminal:
-        terminal.wait_for("Hetzner Cloud project", "team-workbench", frame=True)
-        terminal.send(b"\r")
         for action in ("Change offer", "Cancel"):
             terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
             terminal.click("Review")
@@ -584,7 +611,7 @@ def test_review_changes_offer_and_cancels_with_one_compact_screen(
                 "11.20 USD/month",
                 "IPv4 off",
                 "Ingress · SSH (TCP 22) over IPv6",
-                "Create machine starts billing",
+                "Hetzner bills the project that issued HCLOUD_TOKEN.",
                 "> Create machine",
                 "Change offer",
                 "Cancel",
@@ -1012,10 +1039,13 @@ def test_uncertain_purchase_can_reconcile_owned_resources_with_a_rotated_token(
         "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
     )
     assert code == 1, transcript
-    assert "Confirm in Hetzner Console" in transcript
-    assert "HCLOUD_TOKEN used for this review" in " ".join(transcript.split())
-    assert "operator" in transcript
+    assert "Hetzner bills the project that issued HCLOUD_TOKEN." in transcript
     cloud = cloud_file.read_text()
+    (record,) = (cloud_file.parent / ".asb" / "machines").glob("*.json")
+    legacy_label = "misleading-saved-project"
+    record.write_text(
+        json.dumps({**json.loads(record.read_text()), "context": legacy_label})
+    )
 
     code, stdout, stderr = asb(
         "create", "--resume", "sandbox", token="other-project-token"
@@ -1023,6 +1053,7 @@ def test_uncertain_purchase_can_reconcile_owned_resources_with_a_rotated_token(
     assert code == 1, stdout + stderr
     assert "Cannot establish ownership of an allocated server" in stderr
     assert "other-project-token" not in stdout + stderr
+    assert legacy_label not in stdout + stderr
 
     code, stdout, stderr = asb("create", "--resume", "sandbox", token="rotated-token")
     assert code == 1, stdout + stderr
@@ -1031,10 +1062,15 @@ def test_uncertain_purchase_can_reconcile_owned_resources_with_a_rotated_token(
     assert code == 0, stdout + stderr
     status = json.loads(stdout)
     assert (status["provider_id"], status["setup_step"]) == ("914", "allocated")
+    assert status["context"] == legacy_label
+
+    code, stdout, stderr = asb("status", "sandbox", token="rotated-token")
+    assert code == 0, stdout + stderr
+    assert legacy_label not in stdout + stderr
     assert cloud_file.read_text() == cloud
 
 
-def test_pre_apply_purchase_cannot_be_retried_with_another_project_token(
+def test_legacy_pending_purchase_requires_its_original_token(
     subprocess_cloud,
 ):
     asb, cloud_file = subprocess_cloud
@@ -1046,12 +1082,61 @@ def test_pre_apply_purchase_cannot_be_retried_with_another_project_token(
     assert "Offer changed" in transcript
     assert "Cancelled." in transcript
 
-    code, transcript, _ = asb(*args, token="other-project-token", answers="\ny\n")
+    (record,) = (cloud_file.parent / ".asb" / "machines").glob("*.json")
+    legacy_label = "misleading-saved-project"
+    record.write_text(
+        json.dumps({**json.loads(record.read_text()), "context": legacy_label})
+    )
+
+    code, transcript, _ = asb(
+        *args, token="other-project-token", answers="\ny\n", project_label=legacy_label
+    )
     assert code == 1, transcript
     assert "Restore the HCLOUD_TOKEN used for the purchase review" in transcript
     assert "review a current offer" in " ".join(transcript.split())
     assert "other-project-token" not in transcript
+    assert legacy_label not in transcript
     assert json.loads(cloud_file.read_text())["applies"] == 0
+
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    code, transcript, _ = asb(*args, answers="\ny\n", project_label="wrong-new-label")
+    assert code == 0, transcript
+    assert legacy_label not in transcript
+    assert "wrong-new-label" not in transcript
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["applies"] == 1
+    assert len(cloud["servers"]) == 1
+    assert cloud["servers"][0]["labels"]["dev.asb.machine"] == record.stem
+
+
+def test_legacy_pending_purchase_with_only_a_label_cannot_authorize_billing(
+    subprocess_cloud,
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "price-after-plan"}))
+    args = ("create", "--backend", "hetzner", "--name", "sandbox")
+    code, transcript, _ = asb(*args, answers="\ny\n\nn\n")
+    assert code == 0 and "Offer changed" in transcript, transcript
+
+    (record,) = (cloud_file.parent / ".asb" / "machines").glob("*.json")
+    legacy = json.loads(record.read_text())
+    legacy["context"] = "misleading-saved-project"
+    legacy["hetzner"].pop("purchase_token_digest")
+    record.write_text(json.dumps(legacy))
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    before = cloud_file.read_bytes()
+
+    code, transcript, _ = asb(
+        *args,
+        token="other-project-token",
+        answers="\ny\n",
+        project_label="misleading-saved-project",
+    )
+    assert code == 1, transcript
+    assert "no recorded token binding" in transcript
+    assert json.loads(record.read_text()) == legacy
+    assert cloud_file.read_bytes() == before
 
 
 def test_purchase_resume_recovers_host_and_agent_across_processes(
@@ -1163,6 +1248,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     assert code == 0, stderr
     status = json.loads(stdout)
     assert status["backend"] == "hetzner"
+    assert status["context"] == "hetzner"
     assert status["provider_id"] == "914"
     assert status["state"] == "running"
     assert status["setup_step"] == "ready"
@@ -1324,11 +1410,16 @@ def test_hetzner_delete_previews_exact_resources_and_bare_delete_defaults_to_no(
 ):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, tofu = _deletion_paths(cloud_file, machine_id)
+    legacy_label = "misleading-saved-project"
+    record.write_text(
+        json.dumps({**json.loads(record.read_text()), "context": legacy_label})
+    )
     files = [cloud_file, record, tofu / "terraform.tfstate", tofu / "machine.tf.json"]
     before = [path.read_bytes() for path in files]
 
     code, stdout, stderr = asb("delete", "sandbox", "--plan")
     assert code == 0, stdout + stderr
+    assert legacy_label not in stdout + stderr
     for expected in (
         machine_id,
         str(tofu),
@@ -1344,6 +1435,7 @@ def test_hetzner_delete_previews_exact_resources_and_bare_delete_defaults_to_no(
     code, transcript, stderr = asb("delete", answers="\n")
     assert code == 0, transcript + stderr
     assert "Permanently delete sandbox" in transcript
+    assert legacy_label not in transcript
     assert "Cancelled." in transcript
     assert [path.read_bytes() for path in files] == before
     assert not list(tofu.glob("*destroy*"))
@@ -1354,6 +1446,10 @@ def test_hetzner_delete_by_stable_id_retires_cloud_resources_and_local_state(
 ):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, tofu = _deletion_paths(cloud_file, machine_id)
+    legacy_label = "misleading-saved-project"
+    record.write_text(
+        json.dumps({**json.loads(record.read_text()), "context": legacy_label})
+    )
     note = tofu / "notes.txt"
     note.write_text("operator notes")
     code, stdout, stderr = asb("delete", "sandbox", "--yes")
@@ -1363,6 +1459,7 @@ def test_hetzner_delete_by_stable_id_retires_cloud_resources_and_local_state(
     code, stdout, stderr = asb("delete", machine_id, "--yes")
     assert code == 0, stdout + stderr
     assert f"Deleted sandbox ({machine_id})" in stdout
+    assert legacy_label not in stdout + stderr
     cloud = json.loads(cloud_file.read_text())
     assert cloud["destroyed"] == [
         ["hcloud_server.machine", "914"],
