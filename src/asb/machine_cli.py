@@ -47,10 +47,10 @@ from asb.machine import (
     doctor_machine,
     machine_shell,
     observe_machine,
+    observe_status,
     plan_deletion,
     resume_machine,
     run_machine_command,
-    status_machine,
     validate_name,
 )
 from asb.setup_display import setup_display
@@ -175,7 +175,15 @@ def _setup_action(
             inventory, record, explicit_project=ctx.obj is not None
         )
     else:
-        command = _command(ctx, "create", "--resume", record.id)
+        option = (
+            "--resume-id"
+            if any(
+                other.name == record.id and other.id != record.id
+                for other in inventory.records()
+            )
+            else "--resume"
+        )
+        command = _command(ctx, "create", option, record.id)
     return f"Resume with: {command}"
 
 
@@ -854,32 +862,32 @@ def status(
 
     Omit the name or ID in a terminal to select from the inventory.
     """
-    picked = selector is None
     with _report_error():
-        with redirect_stdout(sys.stderr) if picked and json_output else nullcontext():
-            if picked and not _terminal():
-                raise typer.BadParameter(
-                    "Provide a sandbox name or ID outside a terminal."
-                )
-            inventory = Inventory.discover(ctx.obj)
-            if selector is None:
+        if selector is None and not (
+            _terminal() or (json_output and sys.stdin.isatty() and sys.stderr.isatty())
+        ):
+            raise typer.BadParameter("Provide a sandbox name or ID outside a terminal.")
+        inventory = Inventory.discover(ctx.obj)
+        if selector is None:
+            with redirect_stdout(sys.stderr) if json_output else nullcontext():
                 records = inventory.records()
                 if not records:
                     _empty_inventory(ctx, inventory)
                     return
+                if len(records) > 1 and json_output and not sys.stderr.isatty():
+                    raise typer.BadParameter(
+                        "Provide a sandbox name or ID when stderr is redirected."
+                    )
                 record = _choose_status(ctx, records)
                 if record is None:
                     typer.echo("Cancelled.")
                     return
-                selector = record.id
-        result = status_machine(inventory, selector, stable_id_only=picked)
+        else:
+            record = inventory.resolve(selector)
+        result = observe_status(record)
     if json_output:
         typer.echo(json.dumps(asdict(result), indent=2))
         return
-    record = None
-    if result.backend == "hetzner":
-        with _report_error():
-            record = inventory.resolve(result.id, stable_id_only=True)
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (
         f"Incomplete ({result.setup_step})"
@@ -907,16 +915,13 @@ def status(
         ("Last readiness check", readiness),
     ):
         typer.echo(f"{label:<22}{value}")
-    if record is not None:
+    if record.backend == "hetzner":
         last_success = record.last_hetzner_success_at or "Pending"
         typer.echo(f"{'Last successful check':<22}{last_success}")
     if result.setup_detail is not None:
         typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
-        if record is not None:
+        with _report_error():
             typer.echo(_setup_action(ctx, inventory, record, result.state))
-        else:
-            command = _command(ctx, "create", "--resume", result.id)
-            typer.echo(f"Resume with: {command}")
 
 
 def _open_machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:

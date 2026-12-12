@@ -295,7 +295,12 @@ def subprocess_cloud(tmp_path, catalog):
 
     @contextmanager
     def interactive(
-        *args, width=118, height=25, term="xterm-256color", capture_stdout=False
+        *args,
+        width=118,
+        height=25,
+        term="xterm-256color",
+        capture_stdout=False,
+        capture_stderr=False,
     ):
         master, child = pty.openpty()
         fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
@@ -305,12 +310,12 @@ def subprocess_cloud(tmp_path, catalog):
             env={**env, "TERM": term},
             stdin=child,
             stdout=subprocess.PIPE if capture_stdout else child,
-            stderr=child,
+            stderr=subprocess.PIPE if capture_stderr else child,
         ) as process:
-            os.close(child)
             try:
                 yield Terminal(process, master)
             finally:
+                os.close(child)
                 os.close(master)
                 if process.poll() is None:
                     process.kill()
@@ -471,6 +476,51 @@ def test_terminal_status_without_selection_leaves_json_stdout_empty(
         assert terminal.process.returncode == 0
     assert stdout == b""
     assert (tmp_path / "provider-requests").read_text() == ""
+
+
+@pytest.mark.parametrize("sole_record", [False, True])
+def test_terminal_status_json_with_redirected_stderr(status_inventory, sole_record):
+    asb, cloud_file, docker, hetzner = status_inventory
+    if sole_record:
+        hetzner.path.unlink()
+    with asb.dashboard(
+        "--project", str(docker.root), "status", "--json", capture_stderr=True
+    ) as terminal:
+        _, stderr = terminal.process.communicate(timeout=5)
+        stdout = bytearray()
+        while select.select([terminal.master], [], [], 0)[0]:
+            stdout.extend(os.read(terminal.master, 65536))
+    if sole_record:
+        assert terminal.process.returncode == 0, stderr
+        assert json.loads(stdout)["id"] == docker.id
+        assert stderr == b""
+    else:
+        assert terminal.process.returncode == 2, stderr
+        assert stdout == b""
+        assert b"Provide a sandbox name or ID when stderr is redirected." in stderr
+        assert (cloud_file.parent / "provider-requests").read_bytes() == b""
+
+
+def test_incomplete_docker_status_can_resume_by_exact_id_when_names_collide(
+    status_inventory,
+):
+    asb, _, docker, hetzner = status_inventory
+    assert docker.id == hetzner.name
+    incomplete = json.loads(docker.path.read_text())
+    docker.path.write_text(json.dumps({**incomplete, "step": "allocated"}))
+
+    code, stdout, stderr = asb("--project", str(docker.root), "status", docker.name)
+    assert code == 0, stdout + stderr
+    resume = next(
+        line for line in stdout.splitlines() if line.startswith("Resume with")
+    )
+    assert shlex.split(resume)[-5:] == [
+        "--project",
+        str(docker.root),
+        "create",
+        "--resume-id",
+        docker.id,
+    ]
 
 
 def test_status_still_rejects_an_explicit_ambiguous_selector(

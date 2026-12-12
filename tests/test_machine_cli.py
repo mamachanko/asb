@@ -20,7 +20,7 @@ def test_status_domain_errors_are_stderr_only(monkeypatch, json_args):
     def unavailable(*_, **__):
         raise MachineError("Container ownership does not match the machine record.")
 
-    monkeypatch.setattr(machine_cli, "status_machine", unavailable)
+    monkeypatch.setattr(machine.Inventory, "resolve", unavailable)
     result = runner.invoke(app, ["machine", "status", "sandbox", *json_args])
 
     assert result.exit_code == 1
