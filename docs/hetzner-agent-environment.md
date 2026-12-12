@@ -1,0 +1,21 @@
+# Hetzner agent environment
+
+ASB furnishes the Ubuntu 24.04 guest after checking host identity, SSH access and first-boot updates. Furnishing has a separate readiness result. Use `asb machine create --resume <name-or-id>` to retry an incomplete environment on the recorded guest. An SSH failure leaves the current result unknown.
+
+The admin connection installs Ubuntu packages through APT. The agent connection installs release archives and applies the login configuration under `/home/agent`. ASB checks the SHA-256 of each release download before extracting it. It reuses completed releases and plugin checkouts on retry. If a custom file or plugin conflicts with the reviewed configuration, the error identifies the path or plugin. Save your changes before restoring the reviewed baseline.
+
+Open the agent shell with `asb machine shell <name-or-id>` and run `codex login` when you are ready to authenticate.
+
+## Configuration sources
+
+The Bash aliases, direnv and Worktrunk hooks, and tmux defaults are maintained in ASB. The Neovim baseline adapts the MIT-licensed AstroNvim 6 configuration at [mamachanko/osx-home revision 7c3a935](https://github.com/mamachanko/osx-home/tree/7c3a935/dotfiles/config/nvim). It retains the Catppuccin theme, editor defaults, buffer shortcuts, and Snacks search behavior. The distribution includes the source license and the relevant plugin pins from that revision. Language-specific community packs and runtime installation are outside this baseline.
+
+| Release | Version |
+| --- | --- |
+| [Neovim](https://github.com/neovim/neovim/releases/tag/v0.12.6) | 0.12.6 |
+| [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.26.9) | 0.26.9 |
+| [Mike Farah's yq](https://github.com/mikefarah/yq/releases/tag/v4.52.2) | 4.52.2 |
+| [Worktrunk](https://github.com/max-sixty/worktrunk/releases/tag/v0.83.0) | 0.83.0 |
+| [Codex standalone](https://github.com/openai/codex/releases/tag/rust-v0.172.0) | 0.172.0 |
+
+The manifest covers Ubuntu ARM64 and x86-64. The Ubuntu archives supply Bash completion, the C compiler, direnv, kitty terminfo, tmux, Git, GitHub CLI, delta, rg, fd, and jq.

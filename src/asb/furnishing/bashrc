@@ -1,0 +1,11 @@
+export PATH="$HOME/.local/bin:$PATH"
+
+if ! declare -F _completion_loader >/dev/null; then
+    source /usr/share/bash-completion/bash_completion
+fi
+alias vim=nvim
+alias ll='ls -alF'
+alias la='ls -A'
+alias l='ls -CF'
+eval "$(direnv hook bash)"
+eval "$(command wt config shell init bash)"

@@ -1,0 +1,51 @@
+import subprocess
+
+from asb.hetzner_furnishing import furnish_agent, observe_agent
+from asb.hetzner_guest import GuestSSHError
+
+
+def test_agent_install_failure_has_an_independent_result_and_can_resume():
+    calls = []
+
+    def run(user, command, *, timeout):
+        calls.append((user, command))
+        if "apt-get" in command:
+            assert user == "admin"
+            assert "git-delta" in command
+            assert "kitty-terminfo" in command
+            return subprocess.CompletedProcess(command, 0, "", "")
+        assert user == "agent"
+        if "install_tool" in command:
+            assert "codex-package-aarch64-unknown-linux-musl" in command
+            if sum("install_tool" in command for _, command in calls) == 1:
+                return subprocess.CompletedProcess(
+                    command, 1, "", "Codex checksum mismatch"
+                )
+            return subprocess.CompletedProcess(command, 0, "", "")
+        ready = sum("install_tool" in command for _, command in calls) >= 2
+        return subprocess.CompletedProcess(command, int(not ready), "", "Codex missing")
+
+    incomplete = furnish_agent(run)
+    assert incomplete.name == "Agent environment"
+    assert incomplete.passed is False
+    assert "Codex checksum mismatch" in incomplete.detail
+
+    verified = furnish_agent(run)
+    assert verified.name == "Agent environment"
+    assert verified.passed is True
+    assert calls[-1][0] == "agent"
+    assert "--login" in calls[-1][1]
+    assert observe_agent(run).passed is True
+    assert sum("install_tool" in command for _, command in calls) == 2
+
+
+def test_unreachable_agent_login_remains_unknown_and_does_not_install():
+    def run(user, command, *, timeout):
+        assert user == "agent"
+        assert "--login" in command
+        raise GuestSSHError("Guest SSH timed out.")
+
+    check = furnish_agent(run)
+    assert check.name == "Agent environment"
+    assert check.passed is None
+    assert check.detail == "Guest SSH timed out."
