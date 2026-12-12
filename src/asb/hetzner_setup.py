@@ -6,6 +6,7 @@ from pathlib import Path
 
 from asb.hetzner import load_operator_key
 from asb.hetzner_first_boot import FirstBootObservation, observe_first_boot
+from asb.hetzner_furnishing import furnish_agent
 from asb.hetzner_guest import (
     GuestIdentity,
     GuestSSH,
@@ -109,7 +110,7 @@ def last_verified_hetzner_step(record: MachineRecord) -> str | None:
     return "Hetzner allocation" if record.provider_id else None
 
 
-def complete_hetzner_host(
+def _complete_host(
     record: MachineRecord,
     progress: SetupProgress | None,
     console_path: Path | None,
@@ -144,9 +145,35 @@ def complete_hetzner_host(
     assert allocation is not None
     allocation.host_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
     allocation.reboot_pending = boot.reboot_pending
-    if record.step != "ready":
-        record.step = "baseline"
+    record.step = "baseline"
+    record.readiness = "unknown"
     record.checked_at = allocation.host_verified_at
     record.error = None
     _save(record)
     return ssh
+
+
+def complete_hetzner_setup(
+    record: MachineRecord,
+    progress: SetupProgress | None,
+    console_path: Path | None,
+) -> None:
+    ssh = _complete_host(record, progress, console_path)
+    try:
+        agent = furnish_agent(ssh.run, progress)
+    except KeyboardInterrupt as error:
+        raise MachineError(
+            "Agent environment unknown: furnishing was interrupted."
+        ) from error
+    if agent.passed is not True:
+        record.readiness = "unknown" if agent.passed is None else "failed"
+        state = "unknown" if agent.passed is None else "incomplete"
+        raise MachineError(f"{agent.name} {state}: {agent.detail}")
+
+    allocation = record.hetzner
+    assert allocation is not None
+    allocation.agent_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
+    record.checked_at = allocation.agent_verified_at
+    record.step = "ready"
+    record.readiness = "ready"
+    _save(record)

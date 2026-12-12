@@ -33,9 +33,9 @@ In a terminal, choose Hetzner in the create guide or run `asb machine create --b
 
 Enter `y` at **Purchase this VPS?** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
 
-After allocation, verify the host key using the two login banner lines from the authenticated Hetzner Console. Save the lines in `host-key.txt` and run `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`. ASB saves the verified host key and waits for cloud-init and package verification. [Verify the Ubuntu guest](docs/hetzner-guest.md).
+After allocation, verify the host key using the two login banner lines from the authenticated Hetzner Console. Save the lines in `host-key.txt` and run `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`. ASB saves the verified host key, verifies cloud-init and package setup, then furnishes the agent login. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
 
-If setup stops, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. ASB recovers the OpenTofu binding when a purchase response is lost. After the host key is pinned, resume uses the saved key and reads the current outcome from the guest.
+If setup stops, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. ASB recovers the OpenTofu binding when a purchase response is lost. After the host key is pinned, resume uses the saved key and checks the guest before continuing. ASB reports Host and Agent environment readiness separately. If furnishing fails, use the printed resume command to retry on the same host.
 
 ### Find the resources for cleanup
 
