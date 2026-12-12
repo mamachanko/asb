@@ -59,13 +59,18 @@ def cloud_token() -> str:
     return token
 
 
-def _get(path: str, token: str) -> dict:
+def _request(path: str, token: str, *, missing_ok: bool = False) -> dict | None:
     query = request.Request(f"{_API}{path}", method="GET")
     query.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with request.urlopen(query, timeout=10) as response:
-            return json.load(response)
+            data = json.load(response)
+            if not isinstance(data, dict):
+                raise ValueError
+            return data
     except HTTPError as error:
+        if error.code == 404 and missing_ok:
+            return None
         if error.code in {401, 403}:
             raise MachineError(
                 "Hetzner rejected HCLOUD_TOKEN. Check the token in the intended "
@@ -76,6 +81,41 @@ def _get(path: str, token: str) -> dict:
         ) from error
     except OSError as error:
         raise MachineError("Could not reach Hetzner Cloud. Try again.") from error
+    except ValueError as error:
+        raise MachineError("Hetzner Cloud returned invalid JSON.") from error
+
+
+def _get(path: str, token: str) -> dict:
+    response = _request(path, token)
+    assert response is not None
+    return response
+
+
+def get_resource_by_id(token: str, resource: str, native_id: str | int) -> dict | None:
+    response = _request(f"/{resource}s/{native_id}", token, missing_ok=True)
+    if response is None:
+        return None
+    try:
+        item = response[resource]
+        if type(item["id"]) is int and str(item["id"]) == str(native_id):
+            return item
+    except (KeyError, TypeError):
+        pass
+    raise MachineError(f"Hetzner returned an invalid {resource} identity.")
+
+
+def primary_ip_id_by_address(token: str, address: str) -> int | None:
+    try:
+        matches = list(_list(token, "primary_ips", ip=address))
+        if not matches:
+            return None
+        (item,) = matches
+        native_id = item["id"]
+        if type(native_id) is int and native_id > 0 and item["ip"] == address:
+            return native_id
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise MachineError(f"Hetzner returned an ambiguous Primary IP for {address}.")
 
 
 def _list(token: str, resource: str, **filters: str) -> Iterator[dict]:
@@ -229,3 +269,21 @@ def get_owned_firewall(record: MachineRecord, token: str) -> dict | None:
     return _owned_resource(
         record, token, "firewalls", firewall_name(record), allocation.firewall_id
     )
+
+
+def assigned_primary_ips(server: dict) -> dict[str, int]:
+    try:
+        network = server["public_net"]
+        ids = {}
+        for family in ("ipv4", "ipv6"):
+            interface = network[family]
+            native_id = 0 if interface is None else interface["id"]
+            if type(native_id) is not int or native_id < 0:
+                raise ValueError
+            if native_id:
+                ids[family] = native_id
+        if len(set(ids.values())) == len(ids):
+            return ids
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise MachineError("Hetzner returned invalid Primary IP identities.")

@@ -403,12 +403,12 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
             "console.hetzner.com",
             "ASB verification is pending",
             "--host-key-console host-key.txt",
-            "Done",
+            "Finish later",
             frame=True,
         )
         assert b"\x1b[?1049l" not in terminal.output
         start = len(terminal.output)
-        terminal.send(b"\r")
+        terminal.click("Finish later")
         terminal.wait_for(
             "Resume with:", "--host-key-console host-key.txt", from_byte=start
         )
@@ -464,6 +464,100 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert fingerprint in stderr
     assert "Unlock the agent" in stderr
     assert json.loads(guest.read_text())["commands"] == commands
+
+
+def test_guided_hetzner_create_can_verify_the_console_banner_without_a_file(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    guest = tmp_path / "guest.json"
+    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
+    key = tmp_path / ".ssh" / "id_ed25519.pub"
+
+    with asb.dashboard(
+        "create",
+        "--backend",
+        "hetzner",
+        "--name",
+        "sandbox",
+        "--ssh-key",
+        str(key),
+        width=80,
+        height=18,
+    ) as terminal:
+        terminal.wait_for("Hetzner Cloud project", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+        terminal.click("Review")
+        terminal.wait_for(
+            "Review machine", "> Create machine", "Enter or click select", frame=True
+        )
+        terminal.click("> Create machine")
+        terminal.wait_for(
+            "Waiting for host identity",
+            "https://console.hetzner.com/projects",
+            "Set Console project link",
+            "--host-key-console host-key.txt",
+            frame=True,
+        )
+        cloud = json.loads(cloud_file.read_text())
+        [server] = cloud["servers"]
+        machine_id = server["labels"]["dev.asb.machine"]
+        record = tmp_path / ".asb" / "machines" / f"{machine_id}.json"
+        terminal.click("Set Console project link")
+        terminal.wait_for("Hetzner Console project URL or ID", frame=True)
+        impostor_url = b"https://console.hetzner.com.evil.example/projects/123"
+        terminal.send(impostor_url + b"\r")
+        terminal.wait_for("Enter the numeric project ID", frame=True)
+        terminal.send(
+            b"\x7f" * len(impostor_url)
+            + b"https://console.hetzner.com/projects/123/servers\r"
+        )
+        terminal.wait_for(
+            f"https://console.hetzner.com/projects/123/servers/{server['id']}/overview",
+            "Enter console banner",
+            frame=True,
+        )
+
+        terminal.click("Enter console banner")
+        terminal.wait_for("Enter the ASB machine line", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Waiting for host identity", frame=True)
+        assert json.loads(guest.read_text())["commands"] == []
+
+        for fingerprint in ("Z", "y"):
+            terminal.click("Enter console banner")
+            terminal.wait_for("Enter the ASB machine line", frame=True)
+            terminal.send(
+                f"ASB machine {machine_id}\rASB host key "
+                f"SHA256:{fingerprint}Hw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\r".encode()
+            )
+            terminal.wait_for(
+                "Trust this Hetzner Console banner?",
+                "Verify host identity and continue",
+                frame=True,
+            )
+            assert not json.loads(record.read_text())["hetzner"]["host_public_key"]
+            terminal.click("Verify host identity and continue")
+            if fingerprint == "Z":
+                terminal.wait_for("Guest SSH host key fingerprint mismatch", frame=True)
+                assert json.loads(guest.read_text())["commands"] == ["keyscan"]
+                assert not json.loads(record.read_text())["hetzner"]["host_public_key"]
+
+        terminal.wait_for("Host ready", "Agent environment ready")
+        assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\x1b[?1049l") == 1
+    assert not (tmp_path / "host-key.txt").exists()
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"]
+    assert json.loads(cloud_file.read_text()) == cloud
+    assert cloud["applies"] == 1
+    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 0, stdout + stderr
+    assert stdout == "agent /home/agent sandbox\n"
+    assert json.loads(guest.read_text())["commands"].count("keyscan") == 2
 
 
 def test_review_changes_offer_and_cancels_with_one_compact_screen(
@@ -1217,14 +1311,286 @@ def test_first_boot_failure_preserves_the_pinned_allocation(tmp_path, subprocess
     assert json.loads(cloud_file.read_text()) == cloud
 
 
-def test_delete_guides_hetzner_operator_to_exact_cleanup_plan(ready_hetzner):
+def _deletion_paths(cloud_file, machine_id):
+    inventory = cloud_file.parent / ".asb"
+    return (
+        inventory / "machines" / f"{machine_id}.json",
+        inventory / "hetzner" / machine_id,
+    )
+
+
+def test_hetzner_delete_previews_exact_resources_and_bare_delete_defaults_to_no(
+    ready_hetzner,
+):
     asb, cloud_file, _, machine_id = ready_hetzner
-    before = cloud_file.read_bytes()
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    files = [cloud_file, record, tofu / "terraform.tfstate", tofu / "machine.tf.json"]
+    before = [path.read_bytes() for path in files]
+
     code, stdout, stderr = asb("delete", "sandbox", "--plan")
-    assert code == 1 and not stdout
-    assert "OpenTofu" in stderr and "plan -destroy" in stderr
-    assert machine_id in stderr
-    cloud = json.loads(before)
-    assert f"server {cloud['servers'][0]['id']}" in stderr
-    assert f"firewall {cloud['firewalls'][0]['id']}" in stderr
+    assert code == 0, stdout + stderr
+    for expected in (
+        machine_id,
+        str(tofu),
+        "Server      914 · running",
+        "Firewall    724 · present",
+        "Primary IPV4  110",
+        "Primary IPV6  112",
+        "erases its disk",
+        "Preview only",
+        f"delete {machine_id} --yes",
+    ):
+        assert expected in stdout
+    code, transcript, stderr = asb("delete", answers="\n")
+    assert code == 0, transcript + stderr
+    assert "Permanently delete sandbox" in transcript
+    assert "Cancelled." in transcript
+    assert [path.read_bytes() for path in files] == before
+    assert not list(tofu.glob("*destroy*"))
+
+
+def test_hetzner_delete_by_stable_id_retires_cloud_resources_and_local_state(
+    ready_hetzner,
+):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    note = tofu / "notes.txt"
+    note.write_text("operator notes")
+    code, stdout, stderr = asb("delete", "sandbox", "--yes")
+    assert code == 2, stdout + stderr
+    assert "requires the stable ASB ID" in stderr
+
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 0, stdout + stderr
+    assert f"Deleted sandbox ({machine_id})" in stdout
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["destroyed"] == [
+        ["hcloud_server.machine", "914"],
+        ["hcloud_firewall.ssh", "724"],
+    ]
+    assert cloud["servers"] == cloud["firewalls"] == cloud["primary_ips"] == []
+    assert not record.exists()
+    assert not (tofu / "terraform.tfstate").exists()
+    assert not (tofu / "machine.tf.json").exists()
+    assert not (tofu / "purchase.tfplan").exists()
+    assert note.read_text() == "operator notes"
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 0, stdout + stderr
+    assert "already absent" in stdout
+
+
+def test_hetzner_delete_picker_confirms_the_selected_machine(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    another_id = "0" * 32
+    another = record.with_name(f"{another_id}.json")
+    other = {**json.loads(record.read_text()), "id": another_id, "name": "second"}
+    another.write_text(json.dumps(other))
+    code, transcript, stderr = asb("delete", answers="2\ny\n")
+    assert code == 0, transcript + stderr
+    assert "1. second · Hetzner" in transcript
+    assert "2. sandbox · Hetzner" in transcript
+    assert f"Deleted sandbox ({machine_id})" in transcript
+    assert not record.exists()
+    assert json.loads(another.read_text()) == other
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("wrong-token", "Cannot verify absence"),
+        ("wrong-server", "ownership is ambiguous"),
+        ("renamed-unlabeled-firewall", "firewall 724"),
+        ("shared-firewall", "Firewall 724 has unverified attachments"),
+        ("protected", "Server 914 has Hetzner deletion protection enabled"),
+        ("reassigned-ip", "Attached Primary IPs differ"),
+        ("wrong-destroy-id", "OpenTofu deletion plan differs"),
+        ("extra-destroy-action", "OpenTofu deletion plan differs"),
+    ],
+)
+def test_hetzner_delete_preserves_ambiguous_allocations(ready_hetzner, case, expected):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    if case == "wrong-server":
+        cloud["servers"][0]["labels"]["dev.asb.inventory"] = "0" * 32
+    elif case == "renamed-unlabeled-firewall":
+        cloud["firewalls"][0].update(name="changed", labels={})
+    elif case == "shared-firewall":
+        cloud["firewalls"][0]["applied_to"].append(
+            {"type": "server", "server": {"id": 800}}
+        )
+    elif case == "protected":
+        cloud["servers"][0]["protection"]["delete"] = True
+    elif case == "reassigned-ip":
+        cloud["servers"][0]["public_net"]["ipv4"]["id"] = 999
+    else:
+        cloud["mode"] = case
+    cloud_file.write_text(json.dumps(cloud))
+    files = [cloud_file, record, tofu / "terraform.tfstate", tofu / "machine.tf.json"]
+    before = [path.read_bytes() for path in files]
+    token = "other-project-token" if case == "wrong-token" else None
+
+    code, stdout, stderr = asb("delete", machine_id, "--yes", token=token)
+    assert code == 1, stdout + stderr
+    assert expected in stderr
+    assert [path.read_bytes() for path in files] == before
+
+
+@pytest.mark.parametrize(
+    "mode", ["partial-destroy", "timeout-destroy", "lost-destroy-state"]
+)
+def test_hetzner_delete_retries_after_incomplete_apply(ready_hetzner, mode):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    cloud["mode"] = mode
+    cloud_file.write_text(json.dumps(cloud))
+
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 1, stdout + stderr
+    assert "Record preserved" in stderr
+    if mode == "timeout-destroy":
+        assert "OpenTofu apply timed out" in stderr
+    assert record.is_file()
+    assert (tofu / "terraform.tfstate").is_file()
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["servers"] == cloud["primary_ips"] == []
+    code, stdout, stderr = asb(
+        "delete", machine_id, "--yes", token="other-project-token"
+    )
+    assert code == 1 and "Cannot verify absence" in stderr, stdout + stderr
+
+    cloud["mode"] = "success"
+    cloud_file.write_text(json.dumps(cloud))
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 0, stdout + stderr
+    assert "Server      914 · missing" in stdout
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["destroyed"] == [
+        ["hcloud_server.machine", "914"],
+        ["hcloud_firewall.ssh", "724"],
+    ]
+    assert not record.exists()
+
+
+def test_hetzner_delete_reports_retained_primary_ip_and_preserves_state(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    cloud["primary_ips"][0]["auto_delete"] = False
+    cloud_file.write_text(json.dumps(cloud))
+
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 1, stdout + stderr
+    assert "Primary IPV4  110 · retained" in stdout
+    assert "Primary IPs still present: IPV4 110" in stderr
+    assert "Hetzner project in the Console" in stderr
+    assert record.is_file() and (tofu / "terraform.tfstate").is_file()
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["servers"] == cloud["firewalls"] == []
+    assert [item["id"] for item in cloud["primary_ips"]] == [110]
+
+    cloud["primary_ips"] = []
+    cloud_file.write_text(json.dumps(cloud))
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 0, stdout + stderr
+    assert "Removed the inventory record" in stdout
+    assert not record.exists()
+
+
+def test_hetzner_delete_forgets_missing_resources_with_the_verified_token(
+    ready_hetzner,
+):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    for key in ("servers", "firewalls", "primary_ips"):
+        cloud[key] = []
+    cloud_file.write_text(json.dumps(cloud))
+    before = cloud_file.read_bytes()
+
+    code, stdout, stderr = asb("delete", machine_id, "--plan")
+    assert code == 0, stdout + stderr
+    assert "Server      914 · missing" in stdout
+    assert "Firewall    724 · missing" in stdout
+    assert record.exists()
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 0, stdout + stderr
+    assert "Removed the inventory record" in stdout
+    assert not record.exists()
     assert cloud_file.read_bytes() == before
+
+
+def test_hetzner_delete_rechecks_firewall_after_interactive_confirmation(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    with asb.dashboard("delete", "sandbox", term="dumb") as terminal:
+        terminal.wait_for("Permanently delete sandbox")
+        cloud = json.loads(cloud_file.read_text())
+        cloud["firewalls"][0]["applied_to"].append(
+            {"type": "server", "server": {"id": 999}}
+        )
+        cloud_file.write_text(json.dumps(cloud))
+        terminal.send(b"y\n")
+        terminal.wait_for("Firewall 724 has unverified attachments", "Record preserved")
+        assert terminal.process.wait(timeout=3) == 1
+    assert record.exists()
+    assert json.loads(cloud_file.read_text()) == cloud
+
+
+def test_hetzner_delete_verifies_primary_ips_on_a_legacy_record(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    legacy = json.loads(record.read_text())
+    for key in ("primary_ip_ids", "project_token_digest", "deletion"):
+        legacy["hetzner"].pop(key)
+    record.write_text(json.dumps(legacy))
+
+    code, stdout, stderr = asb("delete", machine_id, "--yes", token="rotated-token")
+    assert code == 0, stdout + stderr
+    assert "Primary IPV4  110" in stdout
+    assert "Primary IPV6  112" in stdout
+    assert not record.exists()
+
+
+def test_hetzner_delete_holds_the_machine_lock_for_confirmation(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    before = cloud_file.read_bytes()
+    with record.with_suffix(".lock").open("a+") as held_lock:
+        fcntl.flock(held_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, stdout, stderr = asb("delete", machine_id, "--yes")
+        assert code == 1, stdout + stderr
+        assert "Machine inventory is busy" in stderr
+    assert record.is_file()
+    assert cloud_file.read_bytes() == before
+
+
+def test_hetzner_delete_preserves_the_firewall_of_an_unresolved_purchase(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    state_file = tofu / "terraform.tfstate"
+    state = json.loads(state_file.read_text())
+    state["values"]["root_module"]["resources"] = [
+        item
+        for item in state["values"]["root_module"]["resources"]
+        if item["address"] == "hcloud_firewall.ssh"
+    ]
+    state_file.write_text(json.dumps(state))
+    cloud = json.loads(cloud_file.read_text())
+    cloud["servers"] = []
+    cloud["primary_ips"] = []
+    cloud["firewalls"][0]["applied_to"] = []
+    cloud_file.write_text(json.dumps(cloud))
+    pending = json.loads(record.read_text())
+    pending.update(provider_id=None, step="intent")
+    pending["hetzner"].update(purchase_state="applying", primary_ip_ids={})
+    record.write_text(json.dumps(pending))
+
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 1, stdout + stderr
+    assert "prior Hetzner purchase may still be unresolved" in stderr
+    assert json.loads(cloud_file.read_text()) == cloud
+    assert json.loads(record.read_text()) == pending
+    assert json.loads(state_file.read_text()) == state

@@ -22,7 +22,8 @@ from asb.create_runtime import (
     prompt_value,
 )
 from asb.hetzner import PublicNetwork
-from asb.hetzner_cli import allocation_result, create_hetzner, show_allocation
+from asb.hetzner_cli import create_hetzner, show_allocation, verify_allocation
+from asb.hetzner_delete import HetznerDeletionPlan
 from asb.hetzner_guest import GuestSSHError
 from asb.hetzner_setup import last_verified_hetzner_step
 from asb.hetzner_visit import SSH_RECOVERY
@@ -257,8 +258,13 @@ def _create_new(
                         initial_catalog=preparation.offers if preparation else None,
                     )
                     if visual and record is not None:
-                        allocation_result(
-                            record, _resume_allocation_command(ctx, record)
+                        assert preparation is not None
+                        record = verify_allocation(
+                            inventory,
+                            record,
+                            preparation.token,
+                            _resume_allocation_command(ctx, record),
+                            verbose=verbose,
                         )
                 else:
                     docker = docker_target()
@@ -388,7 +394,7 @@ def create(
             raise typer.Exit(1) from error
     if record.backend == "hetzner":
         show_allocation(record)
-        if resume is None:
+        if resume is None and not record.provisioned:
             typer.echo(f"Resume with: {_resume_allocation_command(ctx, record)}")
     else:
         _ready(ctx, record)
@@ -483,6 +489,62 @@ def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
     return _choose_machine(ctx, "shell", candidates)
 
 
+def _delete_hetzner(
+    ctx: typer.Context,
+    inventory: Inventory,
+    deletion: HetznerDeletionPlan,
+    *,
+    preview: bool,
+    yes: bool,
+) -> None:
+    typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
+    typer.echo(f"  Project     {deletion.root}")
+    typer.echo(f"  Inventory   {deletion.root / '.asb'} · {deletion.inventory_id}")
+    typer.echo(f"  Hetzner     {deletion.project}")
+    typer.echo(f"  OpenTofu    {deletion.directory}")
+    typer.echo(
+        f"  Server      {deletion.server_id or 'none'} · {deletion.server_state}"
+    )
+    firewall_state = "present" if deletion.firewall_present else "missing"
+    typer.echo(f"  Firewall    {deletion.firewall_id or 'none'} · {firewall_state}")
+    for ip in deletion.primary_ips:
+        typer.echo(f"  Primary {ip.family.upper()}  {ip.native_id} · {ip.state}")
+    if deletion.requires_destroy:
+        typer.echo(
+            "  Impact      Permanently deletes the machine-managed resources. "
+            "Deleting the server erases its disk, sandbox files, and Hetzner Backups."
+        )
+    else:
+        typer.echo(
+            "  Impact      Removes the local machine state after verifying cleanup."
+        )
+    if preview:
+        typer.echo("Preview only. A later delete resolves and checks its target again.")
+        typer.echo(
+            f"To delete, run {_command(ctx, 'delete', deletion.machine_id, '--yes')}"
+        )
+        return
+    action = "Permanently delete" if deletion.requires_destroy else "Finish cleanup for"
+    if not yes and not typer.confirm(
+        f"{action} {deletion.name} ({deletion.machine_id}) in Hetzner "
+        f"project {deletion.project}?",
+        default=False,
+    ):
+        typer.echo("Cancelled.")
+        return
+    try:
+        delete_machine(inventory, deletion)
+    except MachineError as error:
+        command = _command(ctx, "delete", deletion.machine_id, project=inventory.root)
+        raise MachineError(
+            f"{error}\nRecord preserved. Retry with: {command}"
+        ) from error
+    result = (
+        "Deleted" if deletion.requires_destroy else "Removed the inventory record for"
+    )
+    typer.echo(f"{result} {deletion.name} ({deletion.machine_id}).")
+
+
 Selector = Annotated[
     str | None,
     typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices),
@@ -500,7 +562,7 @@ def delete(
         bool, typer.Option("--yes", help="Confirm deletion using a stable ASB ID.")
     ] = False,
 ) -> None:
-    """Permanently delete a sandbox and its container files."""
+    """Permanently delete a sandbox and its files."""
     if plan and yes:
         raise typer.BadParameter("Use --plan by itself to preview deletion.")
     if yes and (selector is None or not ID_PATTERN.fullmatch(selector)):
@@ -538,6 +600,9 @@ def delete(
             typer.echo(
                 f"ASB machine {selector} is already absent from {inventory_path}."
             )
+            return
+        if isinstance(deletion, HetznerDeletionPlan):
+            _delete_hetzner(ctx, inventory, deletion, preview=plan, yes=yes)
             return
         missing = deletion.state == "missing"
         action = "Remove the inventory record for" if missing else "Permanently delete"

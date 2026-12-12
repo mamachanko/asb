@@ -16,14 +16,55 @@ resources = (
     if state.exists()
     else []
 )
+server_address = "hcloud_server.machine"
+firewall_address = "hcloud_firewall.ssh"
+resource_types = {server_address: "servers", firewall_address: "firewalls"}
 
 
-def bind(address, resource_id):
-    resources.append({"address": address, "values": {"id": str(resource_id)}})
+def save_state():
     state.write_text(json.dumps({"values": {"root_module": {"resources": resources}}}))
 
 
-if operation == "plan":
+def bind(address, resource_id):
+    values = {"id": str(resource_id)}
+    if address == server_address:
+        (server,) = cloud["servers"]
+        values["public_net"] = [
+            {"ipv4_enabled": True, "ipv6_enabled": True, "ipv4": None, "ipv6": None}
+        ]
+        values["ipv4_address"] = (server["public_net"]["ipv4"] or {}).get("ip")
+        values["ipv6_network"] = (server["public_net"]["ipv6"] or {}).get("ip")
+    resources.append({"address": address, "values": values})
+    save_state()
+
+
+if operation == "plan" and "-destroy" in args:
+    changes = []
+    for resource in resources:
+        address = resource["address"]
+        values = resource["values"]
+        targets = cloud[resource_types.get(address, "servers")]
+        if address in resource_types and not any(
+            str(target["id"]) == values["id"] for target in targets
+        ):
+            continue
+        changes.append(
+            {
+                "address": address,
+                "mode": "managed",
+                "provider_name": "registry.opentofu.org/hetznercloud/hcloud",
+                "change": {"actions": ["delete"], "before": values, "after": None},
+            }
+        )
+    if cloud["mode"] == "wrong-destroy-id":
+        changes[0]["change"]["before"]["id"] = "999999"
+    if cloud["mode"] == "extra-destroy-action":
+        changes[0]["change"]["actions"] = ["delete", "create"]
+    plan_path = next(
+        arg.removeprefix("-out=") for arg in args if arg.startswith("-out=")
+    )
+    Path(plan_path).write_text(json.dumps({"resource_changes": changes}))
+elif operation == "plan":
     addresses = {resource["address"] for resource in resources}
     plan = {
         "resource_changes": [
@@ -47,6 +88,40 @@ elif operation == "show":
         print(state.read_text())
     else:
         print(Path(args[-1]).read_text())
+elif operation == "apply" and args[-1] != "purchase.tfplan":
+    commands = json.loads(Path(args[-1]).read_text())["resource_changes"]
+    cloud["destroyed"] = cloud.get("destroyed", [])
+    for change in sorted(
+        commands, key=lambda change: change["address"] != server_address
+    ):
+        address = change["address"]
+        if (
+            cloud["mode"] in {"partial-destroy", "timeout-destroy"}
+            and address == firewall_address
+        ):
+            break
+        before = change["change"]["before"]
+        cloud["destroyed"].append([address, before["id"]])
+        target_type = resource_types[address]
+        cloud[target_type] = [
+            target for target in cloud[target_type] if str(target["id"]) != before["id"]
+        ]
+        resources = [
+            resource for resource in resources if resource["address"] != address
+        ]
+        if address == server_address:
+            for firewall in cloud["firewalls"]:
+                firewall["applied_to"] = []
+            cloud["primary_ips"] = [
+                ip for ip in cloud["primary_ips"] if not ip["auto_delete"]
+            ]
+            for ip in cloud["primary_ips"]:
+                ip["assignee_id"] = None
+    if cloud["mode"] != "lost-destroy-state":
+        save_state()
+    cloud_file.write_text(json.dumps(cloud))
+    if cloud["mode"] in {"partial-destroy", "lost-destroy-state"}:
+        sys.exit(1)
 elif operation == "apply":
     assert args[-1] == "purchase.tfplan"
     config_path = Path("machine.tf.json")
@@ -85,6 +160,7 @@ elif operation == "apply":
                 "name": firewall["name"],
                 "labels": firewall["labels"],
                 "rules": firewall["rule"],
+                "applied_to": [],
             }
         )
         bind("hcloud_firewall.ssh", 724)
@@ -113,17 +189,31 @@ elif operation == "apply":
             "server_type": {"name": server["server_type"], "architecture": "x86"},
             "image": {"name": server["image"]},
             "public_net": {
-                "ipv4": {"ip": "192.0.2.10"}
+                "ipv4": {"id": 110, "ip": "192.0.2.10"}
                 if server["public_net"]["ipv4_enabled"]
                 else None,
-                "ipv6": {"ip": "2001:db8:0:1::/64"}
+                "ipv6": {"id": 112, "ip": "2001:db8:0:1::/64"}
                 if server["public_net"]["ipv6_enabled"]
                 else None,
                 "firewalls": [{"id": 724, "status": "applied"}],
             },
             "status": "running",
+            "protection": {"delete": False},
         }
     )
+    cloud["firewalls"][0]["applied_to"] = [{"type": "server", "server": {"id": 914}}]
+    cloud["primary_ips"] = [
+        {
+            "id": entry["id"],
+            "ip": entry["ip"],
+            "type": family,
+            "assignee_type": "server",
+            "assignee_id": 914,
+            "auto_delete": True,
+        }
+        for family in ("ipv4", "ipv6")
+        if (entry := cloud["servers"][0]["public_net"][family]) is not None
+    ]
     cloud["rules"] = firewall["rule"]
     cloud_file.write_text(json.dumps(cloud))
     if cloud["mode"] == "lose-response":

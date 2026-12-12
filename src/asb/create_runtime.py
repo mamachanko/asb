@@ -39,12 +39,14 @@ class HetznerPreparation:
 
 
 def _wrapped_detail(
-    console: Console, detail: Sequence[str], size: os.terminal_size
+    console: Console, detail: Sequence[str | Text], size: os.terminal_size
 ) -> list[Text]:
     return [
         line
         for paragraph in detail
-        for line in Text(paragraph, _MUTED).wrap(console, size.columns, overflow="fold")
+        for line in (
+            Text(paragraph, _MUTED) if isinstance(paragraph, str) else paragraph
+        ).wrap(console, size.columns, overflow="fold")
     ]
 
 
@@ -53,7 +55,7 @@ def choose_menu(
     choices: Sequence[str],
     *,
     selected: int = 0,
-    detail: Sequence[str] = (),
+    detail: Sequence[str | Text] = (),
     footer: str = _MENU_FOOTER,
 ) -> int | None:
     console = Console(force_terminal=True)

@@ -63,11 +63,11 @@ class _Operation:
 
 
 class _Display:
-    def __init__(self, console: Console, verbose: bool, *, screen: bool):
+    def __init__(self, console: Console, verbose: bool, screen_title: str | None):
         self.console = console
         self.verbose = verbose
-        self.screen = screen
-        self.interactive = screen or (
+        self.screen_title = screen_title
+        self.interactive = screen_title is not None or (
             console.is_interactive and sys.stdout.isatty() and not os.getenv("CI")
         )
         self.active: _Operation | None = None
@@ -77,18 +77,18 @@ class _Display:
     def render(self) -> Group:
         assert self.active is not None
         operation = self.active.render(self.console.get_time(), self.spinner)
-        if self.screen:
-            return Group(Text("Allocating on Hetzner Cloud", "bold"), Text(), operation)
+        if self.screen_title is not None:
+            return Group(Text(self.screen_title, "bold"), Text(), operation)
         return operation
 
     def step(self, label: str, *, polling: bool = False) -> None:
-        if not self.screen:
+        if self.screen_title is None:
             self.finish()
         self.active = _Operation(label, self.console.get_time(), polling)
         if self.live is not None:
             self.live.refresh()
         elif self.interactive:
-            if self.screen:
+            if self.screen_title is not None:
                 clear_screen()
             self.live = Live(
                 console=self.console,
@@ -96,7 +96,7 @@ class _Display:
                 refresh_per_second=10,
                 redirect_stdout=False,
                 redirect_stderr=False,
-                transient=self.screen,
+                transient=self.screen_title is not None,
             )
             self.live.start(refresh=True)
         else:
@@ -131,15 +131,19 @@ class _Display:
         if self.live is not None:
             self.live.stop()
             self.live = None
-            if self.screen:
+            if self.screen_title is not None:
                 clear_screen()
         self.active = None
 
 
 @contextmanager
-def setup_display(verbose: bool) -> Iterator[SetupProgress]:
+def setup_display(
+    verbose: bool, *, screen_title: str = "Allocating on Hetzner Cloud"
+) -> Iterator[SetupProgress]:
     screen = current_screen_fd() is not None
-    display = _Display(Console(stderr=not screen), verbose, screen=screen)
+    display = _Display(
+        Console(stderr=not screen), verbose, screen_title if screen else None
+    )
     try:
         yield display
     except BaseException:
