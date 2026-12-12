@@ -1681,7 +1681,10 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     paused["context"] = "old-local-project-label"
     paused["hetzner"].pop("project_token_digest")
     record.write_text(json.dumps(paused))
-    guest_state = {**guest_state, "mode": "boot-active", "unavailable_scans": 0}
+    guest_state = json.loads(guest.read_text())
+    interrupted_commands = guest_state["commands"]
+    assert all(command == "keyscan" for command in interrupted_commands)
+    guest_state.update(mode="boot-active", unavailable_scans=0)
     guest.write_text(json.dumps(guest_state))
     with asb.dashboard("create", "--resume", "sandbox", "--verbose") as terminal:
         terminal.wait_for(
@@ -1704,7 +1707,8 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     assert pin.startswith("ssh-ed25519 ")
     assert pinned["hetzner"]["host_verified_at"] is None
     guest_state = json.loads(guest.read_text())
-    assert guest_state["commands"][:2] == ["keyscan", "observe"]
+    first_observation = [*interrupted_commands, "keyscan", "observe"]
+    assert guest_state["commands"][: len(first_observation)] == first_observation
 
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stdout + stderr

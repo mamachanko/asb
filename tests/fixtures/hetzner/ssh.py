@@ -36,7 +36,9 @@ commands = state["commands"]
 
 def record(command):
     commands.append(command)
-    state_file.write_text(json.dumps(state))
+    temporary = state_file.with_suffix(f".{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(state))
+    temporary.replace(state_file)
 
 
 if binary == "ssh-keyscan":
