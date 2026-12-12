@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from asb.command_stream import stream_command
+from asb.setup_output import ssh_identity_conflict
 
 if TYPE_CHECKING:
     from asb.hetzner_delete import HetznerDeletionPlan
@@ -204,6 +205,19 @@ class MachineRecord:
         return self.step == "ready"
 
     @property
+    def hetzner_setup_issue(self) -> Literal["ssh", "identity", "unknown"] | None:
+        allocation = self.hetzner
+        assert allocation is not None
+        if allocation.setup_issue is not None:
+            return allocation.setup_issue
+        detail = self.error or ""
+        if detail.startswith(("Guest SSH ", "Agent environment unknown: ")):
+            return "identity" if ssh_identity_conflict(detail) else "ssh"
+        if detail.startswith("Guest first boot unverified: "):
+            return "unknown"
+        return None
+
+    @property
     def setup_detail(self) -> str:
         detail = next(
             (
@@ -215,6 +229,7 @@ class MachineRecord:
         )
         allocation = self.hetzner
         if allocation is not None:
+            issue = self.hetzner_setup_issue
             if detail and detail not in (
                 "Setup monitoring interrupted.",
                 "Agent environment unknown: furnishing was interrupted.",
@@ -226,7 +241,7 @@ class MachineRecord:
                         detail.startswith(
                             "Timed out waiting for an Ed25519 guest SSH host key"
                         )
-                        or allocation.setup_issue == "ssh"
+                        or issue == "ssh"
                     )
                 ):
                     return "First SSH connection pending. Guest health is unknown."
@@ -234,7 +249,7 @@ class MachineRecord:
                     "ssh": "SSH unreachable when last checked. ",
                     "identity": "SSH identity check blocked setup. ",
                     "unknown": "Guest setup could not be verified. ",
-                }.get(allocation.setup_issue, "Saved setup failure: ")
+                }.get(issue, "Saved setup failure: ")
                 detail = prefix + detail
             elif self.step == "allocated":
                 if not allocation.host_public_key:

@@ -18,7 +18,7 @@ from time import monotonic, sleep
 
 from asb.command_stream import stream_command
 from asb.machine import ID_PATTERN, NAME_PATTERN, MachineError
-from asb.setup_output import scrub_setup_detail
+from asb.setup_output import scrub_setup_detail, ssh_identity_conflict
 from asb.ssh_identity import OPERATOR_KEY_TYPES, AgentIdentity
 
 _LOGIN_USERS = ("admin", "agent")
@@ -193,16 +193,7 @@ class GuestSSHIdentityError(GuestSSHError):
 
 
 def guest_ssh_failure(detail: str) -> GuestSSHError:
-    message = detail.lower()
-    if any(
-        reason in message
-        for reason in (
-            "host key verification failed",
-            "host key fingerprint mismatch",
-            "remote host identification has changed",
-            "permission denied (publickey",
-        )
-    ):
+    if ssh_identity_conflict(detail):
         return GuestSSHIdentityError(detail)
     return GuestSSHError(detail)
 

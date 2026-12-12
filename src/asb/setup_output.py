@@ -18,6 +18,19 @@ _OPAQUE_VALUE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}")
 _URL = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*://|www\.)\S+")
 
 
+def ssh_identity_conflict(detail: str) -> bool:
+    message = detail.lower()
+    return any(
+        reason in message
+        for reason in (
+            "host key verification failed",
+            "host key fingerprint mismatch",
+            "remote host identification has changed",
+            "permission denied (publickey",
+        )
+    )
+
+
 def package_progress(line: str) -> str | None:
     if match := _APT_INDEX.match(line):
         item = (
