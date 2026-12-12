@@ -108,6 +108,8 @@ app()
 
 @pytest.fixture
 def terminal(tmp_path, request):
+    # These journeys end before allocation; only the prerequisite probe sees tofu.
+    (tmp_path / "tofu").touch(mode=0o700)
     public_key = tmp_path / "test.pub"
     public_key.write_text(
         "ssh-ed25519 "
@@ -120,6 +122,7 @@ def terminal(tmp_path, request):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
     env = {
         **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
         "HCLOUD_TOKEN": "simulated",
         "HCLOUD_PROJECT": "test Hetzner project",
         "TERM": "xterm-256color",

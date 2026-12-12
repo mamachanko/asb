@@ -95,7 +95,7 @@ Status exits with `0` on success, including stopped containers, incomplete setup
 
 ## Create from a script
 
-In guided creation, press Enter to accept the preview. Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Completed operations collapse to their names and durations. On failure, the terminal keeps the tail and prints the error and resume command. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream progress on stderr. Hetzner setup filters provider and guest output before displaying it.
+Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Completed operations collapse to their names and durations. On failure, the terminal keeps the tail and prints the error and resume command. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream progress on stderr. Hetzner setup filters provider and guest output before displaying it.
 
 Specify the Docker backend and name to create without prompts.
 
@@ -114,7 +114,9 @@ ASB keeps the inventory in `.asb/` in the project directory. Later commands find
 
 ## Delete a sandbox
 
-Run `uv run asb machine delete` in a terminal to choose from the current project’s sandboxes. With one sandbox, ASB goes straight to its deletion preview. Enter at the confirmation prompt cancels. You can also preview or delete a specific sandbox by name or ID.
+For Hetzner, this command prints the OpenTofu cleanup preview for the recorded machine. Follow [Find the resources for cleanup](#find-the-resources-for-cleanup) to review the plan and clean up the VPS.
+
+Run `uv run asb machine delete` in a terminal to choose a Docker sandbox from the current project. With one sandbox, ASB goes straight to its deletion preview. Enter at the confirmation prompt cancels. You can also preview or delete a specific sandbox by name or ID.
 
 ```sh
 uv run asb machine delete sandbox --plan
