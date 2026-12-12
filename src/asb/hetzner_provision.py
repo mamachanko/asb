@@ -13,7 +13,6 @@ from pathlib import Path
 from asb.command_stream import stream_command
 from asb.hetzner import (
     Offer,
-    OperatorKey,
     PublicNetwork,
     cloud_token,
     firewall_name,
@@ -36,6 +35,7 @@ from asb.machine import (
     _atomic_json,
     _save,
 )
+from asb.ssh_identity import OperatorKey
 
 _SERVER = "hcloud_server.machine"
 _FIREWALL = "hcloud_firewall.ssh"
@@ -475,8 +475,9 @@ def purchase_hetzner(
         ipv6_monthly=str(offer.ipv6_monthly),
         ipv4_enabled=network.ipv4,
         ipv6_enabled=network.ipv6,
-        ssh_public_key_path=str(key.path),
+        ssh_public_key_path=str(key.path) if key.path is not None else None,
         ssh_key_fingerprint=key.fingerprint,
+        ssh_agent_public_key=key.public_key if key.path is None else None,
     )
 
     def make_record(machine_id: str, inventory_id: str) -> MachineRecord:

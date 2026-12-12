@@ -1,10 +1,8 @@
 import json
 import os
-import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from urllib import request
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -48,39 +46,6 @@ class PublicNetwork:
             ipv4_monthly=offer.ipv4_monthly if self.ipv4 else Decimal(0),
             ipv6_monthly=offer.ipv6_monthly if self.ipv6 else Decimal(0),
         )
-
-
-@dataclass(frozen=True)
-class OperatorKey:
-    path: Path
-    public_key: str
-    fingerprint: str
-
-
-def load_operator_key(path: Path | None) -> OperatorKey:
-    path = (path or Path("~/.ssh/id_ed25519.pub")).expanduser().resolve()
-    try:
-        key = path.read_text().strip()
-    except (OSError, UnicodeError) as error:
-        raise MachineError(
-            f"Cannot read SSH public key at {path}. Pass --ssh-key."
-        ) from error
-    if len(key.splitlines()) != 1 or not key.startswith(("ssh-", "ecdsa-", "sk-")):
-        raise MachineError(f"Use a single OpenSSH public key at {path}.")
-    try:
-        fields = subprocess.run(
-            ["ssh-keygen", "-l", "-E", "sha256", "-f", "-"],
-            input=f"{key}\n",
-            text=True,
-            capture_output=True,
-            check=True,
-            timeout=10,
-        ).stdout.split()
-    except (OSError, subprocess.SubprocessError) as error:
-        raise MachineError(f"Cannot fingerprint SSH public key at {path}.") from error
-    if len(fields) < 2 or not fields[1].startswith("SHA256:"):
-        raise MachineError(f"Cannot fingerprint SSH public key at {path}.")
-    return OperatorKey(path, key, fields[1])
 
 
 def cloud_token() -> str:

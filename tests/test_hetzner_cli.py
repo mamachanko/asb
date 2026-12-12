@@ -6,6 +6,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -27,6 +28,7 @@ runner = CliRunner()
 @pytest.fixture
 def catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    monkeypatch.setattr("asb.hetzner_cli.configured_agent", lambda _: None)
     monkeypatch.setenv("HCLOUD_TOKEN", "simulated-token")
     monkeypatch.setenv("HCLOUD_PROJECT", "team-workbench")
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
@@ -193,7 +195,15 @@ def test_changed_price_reopens_offer_selection_and_requires_new_confirmation(
 @pytest.fixture
 def subprocess_cloud(tmp_path, catalog):
     fixture_files = Path(__file__).parent / "fixtures" / "hetzner"
-    for binary, fixture in (("tofu", "tofu"), ("ssh", "ssh"), ("ssh-keyscan", "ssh")):
+    ssh = shutil.which("ssh")
+    assert ssh is not None
+    binaries = (
+        ("tofu", "tofu"),
+        ("ssh", "ssh"),
+        ("ssh-keyscan", "ssh"),
+        ("ssh-add", "ssh"),
+    )
+    for binary, fixture in binaries:
         executable = tmp_path / binary
         executable.write_text(
             f"#!{sys.executable}\n" + (fixture_files / f"{fixture}.py").read_text()
@@ -209,12 +219,14 @@ def subprocess_cloud(tmp_path, catalog):
     env = {
         **os.environ,
         "ASB_HETZNER_FIXTURE": str(tmp_path),
+        "ASB_REAL_SSH": ssh,
         "PYTHONPATH": str(fixture_files),
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
         "HCLOUD_TOKEN": "fixture-token",
         "COLUMNS": "120",
         "NO_COLOR": "1",
         "TERM": "dumb",
+        "SSH_AUTH_SOCK": str(tmp_path / "ambient agent.sock"),
     }
 
     def asb(*args, answers=None, input=None, token=None):
@@ -285,6 +297,159 @@ def subprocess_cloud(tmp_path, catalog):
 
     asb.dashboard = interactive
     return asb, cloud_file
+
+
+@pytest.mark.parametrize("choose_with_mouse", [False, True])
+def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
+    tmp_path, subprocess_cloud, choose_with_mouse
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    args = ("create", "--backend", "hetzner", "--name", "sandbox")
+    disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
+    first = " ".join(disk_key.read_text().split()[:2])
+    disk_key.unlink()
+    chosen = (
+        "ssh-ed25519 "
+        "AAAAC3NzaC1lZDI1NTE5AAAAIB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgEA"
+    )
+    fingerprint = subprocess.run(
+        ["ssh-keygen", "-l", "-E", "sha256", "-f", "-"],
+        input=f"{chosen}\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.split()[1]
+    socket = tmp_path / "configured agent.sock"
+    socket.write_text(f"{first} First key\n{chosen} Work key\n")
+    ambient = tmp_path / "ambient agent.sock"
+    ambient.write_text(f"{first} Other agent\n")
+    config = tmp_path / "ssh_config"
+
+    def configure_agent(socket):
+        config.write_text(
+            f'Host sandbox\n  IdentityAgent "{socket}"\nHost *\n  IdentityAgent none\n'
+        )
+
+    configure_agent(socket)
+    code, stdout, stderr = asb(*args)
+    assert code == 0, stdout + stderr
+    assert "Preview only" in stdout
+    assert not (tmp_path / "agent-queries").exists()
+
+    with asb.dashboard(*args) as terminal:
+        terminal.wait_for("Hetzner Cloud", "Esc", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Choose an SSH key", "First key", "Work key", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (tmp_path / ".asb").exists()
+    assert json.loads(cloud_file.read_text())["applies"] == 0
+
+    with asb.dashboard(*args) as terminal:
+        terminal.wait_for("Hetzner Cloud", "Esc", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "Choose an SSH key", "First key", "Work key", fingerprint, frame=True
+        )
+        if choose_with_mouse:
+            terminal.click("Work key")
+        else:
+            terminal.send(b"\x1b[B\r")
+        transcript = terminal.wait_for("Purchase this VPS?")
+        review = transcript.rsplit("Hetzner purchase review", 1)[-1]
+        assert "Work key" in review
+        assert fingerprint in review
+        terminal.send(b"y\n")
+        terminal.wait_for("sandbox allocated on Hetzner Cloud.")
+        assert terminal.process.wait(timeout=5) == 0
+
+    [record] = (tmp_path / ".asb" / "machines").glob("*.json")
+    saved = json.loads(record.read_text())
+    assert saved["hetzner"]["ssh_public_key_path"] is None
+    assert saved["hetzner"]["ssh_agent_public_key"] == chosen
+    assert saved["hetzner"]["ssh_key_fingerprint"] == fingerprint
+    assert str(socket) not in record.read_text()
+    machine_id = saved["id"]
+    console = tmp_path / "host-key.txt"
+    console.write_text(
+        f"ASB machine {machine_id}\n"
+        "ASB host key SHA256:yHw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\n"
+    )
+
+    new_socket = tmp_path / "new agent.sock"
+    socket.rename(new_socket)
+    configure_agent(new_socket)
+    guest = tmp_path / "guest.json"
+    guest.write_text(
+        json.dumps(
+            {
+                "mode": "completed",
+                "commands": [],
+                "identity": chosen,
+                "socket": str(new_socket),
+            }
+        )
+    )
+    code, stdout, stderr = asb(
+        "create", "--resume", machine_id, "--host-key-console", str(console)
+    )
+    assert code == 0, stdout + stderr
+    assert "Agent environment ready" in stdout
+    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 0, stdout + stderr
+    assert stdout == "agent /home/agent sandbox\n"
+    commands = json.loads(guest.read_text())["commands"]
+    assert {"admin-policy", "agent-policy", "agent-shell"} <= set(commands)
+    queries = (tmp_path / "agent-queries").read_text().splitlines()
+    assert queries == [str(socket), str(socket), str(new_socket), str(new_socket)]
+
+    new_socket.write_text(f"{first} First key\n")
+    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 1
+    assert stdout == ""
+    assert fingerprint in stderr
+    assert "Unlock the agent" in stderr
+    assert json.loads(guest.read_text())["commands"] == commands
+
+
+@pytest.mark.parametrize(
+    ("agent_option", "explicit_key", "query_count", "expected_source"),
+    [
+        ("none", False, 0, "disk"),
+        ("SSH_AUTH_SOCK", False, 1, "agent"),
+        (None, False, 1, "agent"),
+        ("SSH_AUTH_SOCK", True, 0, "disk"),
+    ],
+)
+def test_hetzner_agent_defaults_and_explicit_key_precedence(
+    tmp_path, subprocess_cloud, agent_option, explicit_key, query_count, expected_source
+):
+    asb, _ = subprocess_cloud
+    disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
+    ambient = tmp_path / "ambient agent.sock"
+    ambient.write_text(
+        f"{' '.join(disk_key.read_text().split()[:2])} Default agent key\n"
+    )
+    if agent_option is not None:
+        (tmp_path / "ssh_config").write_text(
+            f"Host sandbox\n  IdentityAgent {agent_option}\n"
+        )
+    options = ["--ssh-key", str(disk_key)] if explicit_key else []
+    code, stdout, stderr = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", *options, answers="\nn\n"
+    )
+    assert code == 0, stdout + stderr
+    assert "SSH key fingerprint" in stdout
+    assert ("Default agent key" in stdout) == (expected_source == "agent")
+    assert "Cancelled." in stdout
+    assert not (tmp_path / ".asb").exists()
+    queries = tmp_path / "agent-queries"
+    assert queries.exists() == (query_count > 0)
+    if query_count:
+        assert queries.read_text().splitlines() == [str(ambient)]
 
 
 @pytest.fixture

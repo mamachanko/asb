@@ -9,7 +9,27 @@ from pathlib import Path
 HOST_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHpj4ghnVu6aNHGpnGO2WFo7SCEM2p0kVUVV7ZuuirII"
 )
-state_file = Path(os.environ["ASB_HETZNER_FIXTURE"]) / "guest.json"
+fixture = Path(os.environ["ASB_HETZNER_FIXTURE"])
+binary = Path(sys.argv[0]).name
+if binary == "ssh-add":
+    assert sys.argv[1:] == ["-L"]
+    agent = Path(os.environ["SSH_AUTH_SOCK"])
+    with (fixture / "agent-queries").open("a") as queries:
+        queries.write(f"{agent}\n")
+    if not agent.is_file():
+        sys.exit(2)
+    print(agent.read_text(), end="")
+    sys.exit(0)
+
+if binary == "ssh" and sys.argv[1] == "-G":
+    ssh = os.environ["ASB_REAL_SSH"]
+    config = fixture / "ssh_config"
+    os.execv(
+        ssh,
+        [ssh, "-F", str(config) if config.is_file() else "/dev/null", *sys.argv[1:]],
+    )
+
+state_file = fixture / "guest.json"
 state = json.loads(state_file.read_text())
 commands = state["commands"]
 
@@ -19,13 +39,24 @@ def record(command):
     state_file.write_text(json.dumps(state))
 
 
-if Path(sys.argv[0]).name == "ssh-keyscan":
+if binary == "ssh-keyscan":
     assert "ed25519" in sys.argv
     record("keyscan")
     print(f"{sys.argv[-1]} {HOST_KEY}")
 else:
+    assert sys.argv[1:3] == ["-F", "/dev/null"]
     assert "StrictHostKeyChecking=yes" in sys.argv
     assert "ForwardAgent=no" in sys.argv
+    expected_identity = state.get("identity")
+    if expected_identity:
+        assert "IdentityAgent=SSH_AUTH_SOCK" in sys.argv
+        assert "IdentitiesOnly=yes" in sys.argv
+        assert os.environ["SSH_AUTH_SOCK"] == state["socket"]
+        identity = Path(sys.argv[sys.argv.index("-i") + 1])
+        assert identity.name == "identity.pub"
+        assert identity.read_text() == f"{expected_identity}\n"
+    else:
+        assert "IdentityAgent=SSH_AUTH_SOCK" not in sys.argv
     host_alias = next(
         arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("HostKeyAlias=")
     )

@@ -116,7 +116,7 @@ class HetznerAllocation:
     ipv6_monthly: str
     ipv4_enabled: bool
     ipv6_enabled: bool
-    ssh_public_key_path: str
+    ssh_public_key_path: str | None
     ssh_key_fingerprint: str
     firewall_id: str | None = None
     address: str | None = None
@@ -127,6 +127,7 @@ class HetznerAllocation:
     reboot_pending: bool | None = None
     agent_verified_at: str | None = None
     purchase_token_digest: str | None = None
+    ssh_agent_public_key: str | None = None
 
 
 @dataclass
@@ -382,8 +383,19 @@ def _valid_provider_record(record: MachineRecord) -> bool:
                 allocation.server_monthly,
                 allocation.ipv4_monthly,
                 allocation.ipv6_monthly,
-                allocation.ssh_public_key_path,
                 allocation.ssh_key_fingerprint,
+            )
+        )
+        and (
+            (
+                isinstance(allocation.ssh_public_key_path, str)
+                and bool(allocation.ssh_public_key_path)
+                and allocation.ssh_agent_public_key is None
+            )
+            or (
+                allocation.ssh_public_key_path is None
+                and isinstance(allocation.ssh_agent_public_key, str)
+                and bool(allocation.ssh_agent_public_key)
             )
         )
         and type(allocation.ipv4_enabled) is bool

@@ -6,14 +6,13 @@ from pathlib import Path
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from asb.hetzner import (
     Offer,
-    OperatorKey,
     PublicNetwork,
     cloud_token,
     load_catalog,
-    load_operator_key,
     recommend_offer,
 )
 from asb.hetzner_map import location_name
@@ -26,7 +25,20 @@ from asb.hetzner_provision import (
 )
 from asb.machine import HETZNER_IMAGE, Inventory, MachineError, MachineRecord
 from asb.setup_display import setup_display
-from asb.terminal_ui import supports_interactive_screen
+from asb.ssh_identity import (
+    OperatorKey,
+    agent_keys,
+    configured_agent,
+    load_operator_key,
+)
+from asb.terminal_ui import (
+    Click,
+    draw_frame,
+    interactive_screen,
+    output_size,
+    read_event,
+    supports_interactive_screen,
+)
 
 
 def _project_label(terminal: bool) -> str:
@@ -61,6 +73,70 @@ def select_offer(offers: list[Offer], selected: Offer | None = None) -> Offer | 
         f" · {offer.total_monthly:.2f} {offer.currency}/month"
     )
     return offer if typer.confirm("Review this offer?", default=True) else None
+
+
+def _pick_agent_key(keys: list[OperatorKey]) -> OperatorKey | None:
+    if not supports_interactive_screen():
+        console = Console(highlight=False, markup=False)
+        for number, key in enumerate(keys, 1):
+            console.print(f"{number}. {key.label} · {key.fingerprint}")
+        choices = {str(number): key for number, key in enumerate(keys, 1)}
+        while True:
+            answer = typer.prompt("Choose an SSH key (number or q to cancel)").strip()
+            if answer.lower() == "q":
+                return None
+            if answer in choices:
+                return choices[answer]
+
+    console = Console(force_terminal=True)
+    selected = 0
+    try:
+        with interactive_screen() as fd:
+            while True:
+                size = output_size()
+                visible = max(1, size.lines - 4)
+                first = min(
+                    max(0, selected - visible // 2), max(0, len(keys) - visible)
+                )
+                rows = keys[first : first + visible]
+                lines = [Text("Choose an SSH key", "bold"), Text()]
+                for index, key in enumerate(rows, first):
+                    label = Text(key.label)
+                    label.truncate(
+                        max(8, size.columns - len(key.fingerprint) - 5),
+                        overflow="ellipsis",
+                    )
+                    active = index == selected
+                    line = Text("> " if active else "  ", "reverse" if active else "")
+                    line.append(label)
+                    line.append(f" · {key.fingerprint}")
+                    lines.append(line)
+                lines.append(
+                    Text("↑ ↓ move · Enter or click select · Esc cancel", "dim")
+                )
+                draw_frame(console, lines, size)
+                event = read_event(fd)
+                if event == "cancel":
+                    return None
+                if event == "activate":
+                    return keys[selected]
+                if isinstance(event, Click) and 3 <= event.y < 3 + len(rows):
+                    return rows[event.y - 3]
+                if event in ("up", "previous"):
+                    selected = max(0, selected - 1)
+                if event in ("down", "next"):
+                    selected = min(len(keys) - 1, selected + 1)
+    except KeyboardInterrupt:
+        return None
+
+
+def _select_operator_key(name: str, path: Path | None) -> OperatorKey | None:
+    if path is not None:
+        return load_operator_key(path)
+    keys = agent_keys(configured_agent(name))
+    if not keys:
+        return load_operator_key(None)
+    return keys[0] if len(keys) == 1 else _pick_agent_key(keys)
 
 
 def _review(
@@ -101,6 +177,8 @@ def _review(
     )
     table.add_row("Image", f"Ubuntu 24.04 LTS ({HETZNER_IMAGE})")
     if key is not None:
+        if key.label:
+            table.add_row("SSH agent key", key.label)
         table.add_row("SSH key fingerprint", key.fingerprint)
     table.add_row("Server", money(offer.server_monthly))
     table.add_row("Public IPv4", money(offer.ipv4_monthly) if network.ipv4 else "Off")
@@ -168,7 +246,9 @@ def create_hetzner(
     key = None
     while (offer := select_offer(offers, selected)) is not None:
         if key is None:
-            key = load_operator_key(ssh_key)
+            key = _select_operator_key(name, ssh_key)
+            if key is None:
+                break
         _review(inventory, name, project, offer, network, key, token)
         decision = _decision()
         if decision in {"n", "no"}:

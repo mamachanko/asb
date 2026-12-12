@@ -16,17 +16,9 @@ from pathlib import Path
 from asb.command_stream import stream_command
 from asb.machine import ID_PATTERN, NAME_PATTERN, MachineError
 from asb.setup_output import scrub_setup_detail
+from asb.ssh_identity import OPERATOR_KEY_TYPES, AgentIdentity
 
 _LOGIN_USERS = ("admin", "agent")
-_OPERATOR_KEY_TYPES = {
-    "ssh-ed25519",
-    "ssh-rsa",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "sk-ssh-ed25519@openssh.com",
-    "sk-ecdsa-sha2-nistp256@openssh.com",
-}
 _SSH_POLICY = """\
 AllowUsers admin agent
 AuthenticationMethods publickey
@@ -69,7 +61,7 @@ class GuestIdentity:
             raise MachineError("Invalid guest hostname.")
         if not ID_PATTERN.fullmatch(self.machine_id):
             raise MachineError("Invalid guest machine ID.")
-        public_key, _ = _public_key(self.operator_public_key, _OPERATOR_KEY_TYPES)
+        public_key, _ = _public_key(self.operator_public_key, OPERATOR_KEY_TYPES)
         object.__setattr__(self, "operator_public_key", public_key)
 
 
@@ -173,7 +165,7 @@ class GuestSSH:
 
     machine_id: str
     address: str
-    identity_file: Path
+    identity: Path | AgentIdentity
     host_public_key: str
     port: int = 22
 
@@ -189,7 +181,7 @@ class GuestSSH:
         cls,
         machine_id: str,
         address: str,
-        identity_file: Path,
+        identity: Path | AgentIdentity,
         console_banner: str,
         *,
         port: int = 22,
@@ -215,7 +207,7 @@ class GuestSSH:
             except MachineError:
                 continue
             if fingerprint == pin[2]:
-                return cls(machine_id, address, identity_file, public_key, port)
+                return cls(machine_id, address, identity, public_key, port)
             raise GuestSSHError(
                 "Guest SSH host key fingerprint mismatch. Check the recorded guest "
                 "and its console before connecting."
@@ -223,13 +215,17 @@ class GuestSSH:
         raise GuestSSHError(f"No Ed25519 guest SSH host key received from {address}.")
 
     @contextmanager
-    def _command(self, user: str, tty: str, command: str) -> Iterator[list[str]]:
+    def _command(
+        self, user: str, tty: str, command: str
+    ) -> Iterator[tuple[list[str], dict[str, str] | None]]:
         if user not in _LOGIN_USERS:
             raise MachineError("Guest SSH requires the admin or agent login.")
         alias = f"asb-{self.machine_id}"
         with tempfile.TemporaryDirectory(prefix="asb-ssh-") as temporary:
             known_hosts = Path(temporary) / "known_hosts"
             known_hosts.write_text(f"{alias} {self.host_public_key}\n")
+            identity = self.identity
+            env = None
             options = (
                 "BatchMode=yes",
                 "IdentitiesOnly=yes",
@@ -249,6 +245,13 @@ class GuestSSH:
                 "VerifyHostKeyDNS=no",
                 "ConnectTimeout=10",
             )
+            if isinstance(identity, AgentIdentity):
+                identity_file = Path(temporary) / "identity.pub"
+                identity_file.write_text(f"{identity.public_key}\n")
+                options += ("IdentityAgent=SSH_AUTH_SOCK",)
+                env = identity.environment()
+            else:
+                identity_file = identity.expanduser().absolute()
             argv = [
                 "ssh",
                 "-F",
@@ -257,12 +260,12 @@ class GuestSSH:
                 "-p",
                 str(self.port),
                 "-i",
-                str(self.identity_file.expanduser().absolute()),
+                str(identity_file),
             ]
             for option in options:
                 argv.extend(("-o", option))
             argv.extend(("-l", user, self.address, command))
-            yield argv
+            yield argv, env
 
     def run(
         self,
@@ -272,8 +275,10 @@ class GuestSSH:
         timeout: float = 30,
         output: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        with self._command(user, "-T", command) as argv:
-            result = _ssh_process(argv, self.address, timeout=timeout, output=output)
+        with self._command(user, "-T", command) as (argv, env):
+            result = _ssh_process(
+                argv, self.address, timeout=timeout, output=output, env=env
+            )
         if result.returncode == 255:
             detail = scrub_setup_detail(result.stderr).splitlines()
             raise GuestSSHError(
@@ -285,9 +290,12 @@ class GuestSSH:
     def agent_shell(self, *, terminal: bool) -> int:
         """Stream a shell on the pinned endpoint without forwarding credentials."""
         command = "exec /bin/bash -l" if terminal else "exec /bin/bash"
-        with self._command("agent", "-tt" if terminal else "-T", command) as argv:
+        with self._command("agent", "-tt" if terminal else "-T", command) as (
+            argv,
+            env,
+        ):
             try:
-                return subprocess.call(argv)
+                return subprocess.call(argv, env=env)
             except OSError as exc:
                 raise GuestSSHError(f"Could not open agent shell: {exc}") from exc
 
@@ -298,11 +306,12 @@ def _ssh_process(
     *,
     timeout: float,
     output: Callable[[str], None] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         if output is not None:
             return stream_command(
-                argv, output, timeout=timeout, stdin=subprocess.DEVNULL
+                argv, output, timeout=timeout, stdin=subprocess.DEVNULL, env=env
             )
         return subprocess.run(
             argv,
@@ -312,6 +321,7 @@ def _ssh_process(
             errors="replace",
             timeout=timeout,
             check=False,
+            env=env,
         )
     except subprocess.TimeoutExpired as exc:
         raise GuestSSHError(f"Guest SSH timed out at {address}.") from exc

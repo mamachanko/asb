@@ -188,7 +188,7 @@ def create(
     ] = False,
     ssh_key: Annotated[
         Path | None,
-        typer.Option(help="Hetzner SSH public key (default ~/.ssh/id_ed25519.pub)."),
+        typer.Option(help="Use this Hetzner SSH public key instead of choosing one."),
     ] = None,
     host_key_console: Annotated[
         Path | None,

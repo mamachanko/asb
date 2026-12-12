@@ -23,6 +23,17 @@ Use a fresh project and pass the Docker check. Run guided and scripted creation 
 - **Script.** Run `"$ASB_BIN" machine --project "$ASB_PROJECT" create </dev/null`. Expect exit 2 and a create example. Then run `"$ASB_BIN" machine --project "$ASB_PROJECT" create --backend docker --name sandbox </dev/null` in an inventory without that name. Expect exit 0 and `sandbox is ready.`. Run `"$ASB_BIN" machine --project "$ASB_PROJECT" ls` and check for the new stable ID, `Running`, and `Passed`.
 - **Resume.** If setup leaves a recovery command, record the machine ID and original Docker context. Restore the failed prerequisite, then run `"$ASB_BIN" machine --project "$ASB_PROJECT" create --resume sandbox` or use the printed ID. Check that the stable ID stays the same and any previously allocated container is reused. If the run has no interrupted record, record that missing precondition for the real recovery journey.
 
+## Verify Hetzner SSH key selection
+
+Run the CLI subprocess tests with a simulated provider and SSH agent.
+
+```sh
+uv run --locked pytest -q tests/test_hetzner_cli.py \
+  -k 'agent_key_is_chosen or agent_defaults'
+```
+
+The terminal tests cancel before allocation, then select the second key by keyboard or mouse. Fresh CLI processes resume and open a shell using the recorded key after the configured socket changes. The final login attempt fails with the selected fingerprint after that key is removed.
+
 ## Gotchas
 
 - On Linux with util-linux, record the guide in a PTY with `script -eq -c '"$ASB_BIN" machine --project "$ASB_PROJECT" create' "$ASB_EVIDENCE/guided-create.tty"`. Use a distinct transcript for each run.

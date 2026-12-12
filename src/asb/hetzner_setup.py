@@ -4,7 +4,6 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from asb.hetzner import load_operator_key
 from asb.hetzner_first_boot import FirstBootObservation, observe_first_boot
 from asb.hetzner_furnishing import furnish_agent
 from asb.hetzner_guest import (
@@ -21,36 +20,48 @@ from asb.machine import (
     SetupProgress,
     _save,
 )
+from asb.ssh_identity import AgentIdentity, load_operator_key, saved_agent_identity
 
 
 class HostKeyRequired(MachineError):
     """The operator needs to obtain the fingerprint from the provider console."""
 
 
-def _guest_endpoint(record: MachineRecord) -> tuple[HetznerAllocation, str, Path]:
+def _guest_endpoint(record: MachineRecord) -> tuple[HetznerAllocation, str]:
     allocation = record.hetzner
     if allocation is None or allocation.address is None or record.provider_id is None:
         raise MachineError("No verified Hetzner allocation is recorded.")
+    return allocation, allocation.address
+
+
+def _login_identity(
+    record: MachineRecord, allocation: HetznerAllocation
+) -> Path | AgentIdentity:
+    if allocation.ssh_agent_public_key is not None:
+        return saved_agent_identity(
+            record.name, allocation.ssh_agent_public_key, allocation.ssh_key_fingerprint
+        )
+    assert allocation.ssh_public_key_path is not None
     public_key = Path(allocation.ssh_public_key_path)
     private_key = public_key.with_suffix("") if public_key.suffix == ".pub" else None
-    identity = private_key if private_key and private_key.is_file() else public_key
-    return allocation, allocation.address, identity
+    return private_key if private_key and private_key.is_file() else public_key
 
 
 def guest_session(record: MachineRecord) -> GuestSSH:
     """Construct the pinned session for a machine with verified provider identity."""
-    allocation, address, identity_file = _guest_endpoint(record)
+    allocation, address = _guest_endpoint(record)
     if allocation.host_public_key is None:
         raise HostKeyRequired(
             "Open this server in the authenticated Hetzner Console. Save the two "
             "login banner lines beginning 'ASB machine' and 'ASB host key' in a file "
             "and pass it with --host-key-console. Wait for the banner on first boot."
         )
-    return GuestSSH(record.id, address, identity_file, allocation.host_public_key)
+    identity = _login_identity(record, allocation)
+    return GuestSSH(record.id, address, identity, allocation.host_public_key)
 
 
 def _pin_guest(record: MachineRecord, console_path: Path | None) -> GuestSSH:
-    allocation, address, identity_file = _guest_endpoint(record)
+    allocation, address = _guest_endpoint(record)
     if allocation.host_public_key is not None or console_path is None:
         return guest_session(record)
     try:
@@ -59,7 +70,8 @@ def _pin_guest(record: MachineRecord, console_path: Path | None) -> GuestSSH:
         raise MachineError(
             f"Cannot read the host key console lines at {console_path}."
         ) from error
-    ssh = GuestSSH.from_console(record.id, address, identity_file, banner)
+    identity = _login_identity(record, allocation)
+    ssh = GuestSSH.from_console(record.id, address, identity, banner)
     allocation.host_public_key = ssh.host_public_key
     _save(record)
     return ssh
@@ -68,12 +80,16 @@ def _pin_guest(record: MachineRecord, console_path: Path | None) -> GuestSSH:
 def _verify_access(record: MachineRecord, ssh: GuestSSH) -> None:
     allocation = record.hetzner
     assert allocation is not None
-    key = load_operator_key(Path(allocation.ssh_public_key_path))
-    if key.fingerprint != allocation.ssh_key_fingerprint:
-        raise MachineError(
-            "Restore the operator SSH public key from the purchase review."
-        )
-    verify_guest_access(ssh, GuestIdentity(record.name, key.public_key, record.id))
+    public_key = allocation.ssh_agent_public_key
+    if public_key is None:
+        assert allocation.ssh_public_key_path is not None
+        key = load_operator_key(Path(allocation.ssh_public_key_path))
+        if key.fingerprint != allocation.ssh_key_fingerprint:
+            raise MachineError(
+                "Restore the operator SSH public key from the purchase review."
+            )
+        public_key = key.public_key
+    verify_guest_access(ssh, GuestIdentity(record.name, public_key, record.id))
 
 
 def _boot_detail(boot: FirstBootObservation) -> str:
