@@ -1,8 +1,11 @@
 """Rich terminal offer picker for guided Hetzner creation."""
 
 import select
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from math import sqrt
+from operator import attrgetter
 from queue import Empty, Queue
 from threading import Thread
 
@@ -12,6 +15,7 @@ from rich.text import Text
 from asb.hetzner import Offer, recommend_offer
 from asb.hetzner_map import distance_km, location_chart, location_name
 from asb.ip_location import IpLocation, lookup_ip_location
+from asb.machine import MachineError
 from asb.terminal_ui import (
     Click,
     draw_frame,
@@ -21,6 +25,7 @@ from asb.terminal_ui import (
 )
 
 _CPU, _RAM, _COST, _ARCH = "#ffb369", "#65d8ff", "#9ae79e", "#c5a1ff"
+_DISK = "#d8ca79"
 _INK, _MUTED, _EDGE, _HIGHLIGHT = "#e9f4f4", "#9bb6bd", "#477681", "#152b33"
 _PREFERRED = ("fsn1", "nbg1", "hel1")
 
@@ -33,21 +38,32 @@ class _Hit:
     target: Offer | str
 
 
-def _offer_order(offer: Offer) -> tuple[int, str, Decimal, str]:
-    location_order = (
-        _PREFERRED.index(offer.location)
-        if offer.location in _PREFERRED
-        else len(_PREFERRED)
-    )
-    return location_order, offer.location, offer.total_monthly, offer.server_type
+_SORTS: tuple[tuple[str, Callable[[Offer], Decimal | float]], ...] = (
+    ("Price ↑", attrgetter("total_monthly")),
+    ("CPU ↓", lambda offer: -offer.cores),
+    ("RAM ↓", lambda offer: -offer.memory_gb),
+    ("Disk ↓", lambda offer: -offer.disk_gb),
+)
+_CAPACITIES = (
+    ("cores", "{} vCPU", "{} CPU", _CPU),
+    ("memory_gb", "{} GB RAM", "{}G RAM", _RAM),
+    ("disk_gb", "{} GB disk", "{}G disk", _DISK),
+)
+
+
+def _price_order(offer: Offer) -> tuple[Decimal, str, str]:
+    return offer.total_monthly, offer.location, offer.server_type
 
 
 def _add_meter(
     line: Text, value: float, maximum: float, width: int, color: str
 ) -> None:
-    filled = max(1, round(width * value / maximum)) if value > 0 else 0
-    line.append("━" * filled, style=f"bold {color}")
-    line.append("─" * (width - filled), style="#4c6672")
+    # The square-root scale gives small offers room to differ in fractional cells.
+    units = round(width * 8 * sqrt(value / maximum)) if maximum else 0
+    whole, eighths = divmod(max(1, units) if value > 0 else 0, 8)
+    partial = "▏▎▍▌▋▊▉"[eighths - 1] if eighths else ""
+    line.append("█" * whole + partial, style=f"bold {color}")
+    line.append("─" * (width - whole - bool(partial)), style="#4c6672")
 
 
 class _LocationOverlay:
@@ -95,14 +111,35 @@ class _LocationOverlay:
 
 
 class _Picker:
-    def __init__(self, offers: list[Offer], selected: Offer | None) -> None:
-        self.recommended = recommend_offer(offers)
-        self.offers = sorted(offers, key=_offer_order)
+    def __init__(
+        self,
+        offers: list[Offer],
+        selected: Offer | None,
+        *,
+        reloadable: bool,
+        notice: str,
+    ) -> None:
+        self.expanded = False
+        self.sort = 0
+        self.focus = "rows"
+        self.hits: list[_Hit] = []
+        self.overlay = _LocationOverlay()
+        self.reloadable = reloadable
+        self.notice = notice
+        self._set_offers(offers, selected)
+
+    def _set_offers(self, offers: list[Offer], anchor: Offer | None) -> None:
+        self.offers = sorted(offers, key=_price_order)
+        self.recommended = (
+            recommend_offer(offers)
+            if any(offer.available for offer in offers)
+            else None
+        )
         self.selected = next(
             (
                 offer
                 for offer in self.offers
-                if selected and offer.available and offer.identity == selected.identity
+                if anchor and offer.available and offer.identity == anchor.identity
             ),
             self.recommended,
         )
@@ -112,32 +149,45 @@ class _Picker:
             in_location.sort(key=lambda offer: not offer.available)
             self.preferred.extend(in_location[:3])
         for offer in (self.recommended, self.selected):
-            if offer not in self.preferred:
+            if offer is not None and offer not in self.preferred:
                 self.preferred.append(offer)
-        self.expanded = False
-        self.focus = "rows"
-        self.hits: list[_Hit] = []
-        self.overlay = _LocationOverlay()
-        self.cpu_max = max(offer.cores for offer in self.offers)
-        self.ram_max = max(offer.memory_gb for offer in self.offers)
+        self.name_width = max((len(offer.server_type) for offer in offers), default=0)
+        self.price_width = max((len(self._price(offer)) for offer in offers), default=0)
+        self.capacity_max = {}
+        self.capacity_digits = {}
+        for name, *_ in _CAPACITIES:
+            values = [getattr(offer, name) for offer in offers]
+            self.capacity_max[name] = max(values, default=0)
+            self.capacity_digits[name] = max(
+                (len(f"{value:g}") for value in values), default=0
+            )
+
+    def refresh(self, offers: list[Offer]) -> None:
+        previous = self.selected
+        self._set_offers(offers, previous)
+        if self.selected is None:
+            self.notice = "No available offers. Press R to refresh."
+        elif previous and previous.identity != self.selected.identity:
+            self.notice = "Previous offer unavailable. Selected the recommendation."
+        else:
+            self.notice = "Prices and availability refreshed."
 
     @property
     def choices(self) -> list[Offer]:
-        return self.offers if self.expanded else self.preferred
+        _, sort_key = _SORTS[self.sort]
+        offers = self.offers if self.expanded else self.preferred or self.offers
+        return sorted(offers, key=lambda offer: (sort_key(offer), _price_order(offer)))
 
-    def _actions(self, width: int) -> list[tuple[str, str]]:
-        compact = width < 50
-        expansion = "Preferred" if self.expanded else "All offers"
-        if compact:
-            locate = "Hide IP" if self.overlay.origin else "IP"
-        else:
-            locate = "Hide my location" if self.overlay.origin else "Locate me by IP"
-        return [
-            ("review", "Review"),
-            ("toggle", expansion),
-            ("locate", locate),
-            ("cancel", "Cancel"),
-        ]
+    def _actions(self) -> list[tuple[str, str]]:
+        expansion = "Show preferred offers" if self.expanded else "Show all offers"
+        sort, _ = _SORTS[self.sort]
+        actions = [("toggle", expansion), ("sort", f"Sort: {sort}")]
+        if self.selected is not None:
+            actions.insert(0, ("review", "Review"))
+        if self.reloadable:
+            actions.append(("refresh", "Refresh"))
+        actions.append(("cancel", "Cancel"))
+        return actions
 
     def handle(self, event: str | Click | None) -> Offer | str | None:
         if isinstance(event, Click):
@@ -157,10 +207,12 @@ class _Picker:
             event = self.focus
         if event in {"rows", "review"}:
             return self.selected
-        if event == "cancel":
-            return "cancel"
+        if event in {"cancel", "refresh"}:
+            return event
         if event == "locate":
             self.overlay.toggle()
+        if event == "sort":
+            self.sort = (self.sort + 1) % len(_SORTS)
         if event == "toggle":
             self.expanded = not self.expanded
             if self.selected not in self.choices:
@@ -168,9 +220,12 @@ class _Picker:
             self.focus = "rows"
         if event in {"next", "previous"}:
             step = 1 if event == "next" else -1
-            actions = ["rows", *(target for target, _ in self._actions(0))]
+            actions = [
+                "rows",
+                *(hit.target for hit in self.hits if isinstance(hit.target, str)),
+            ]
             self.focus = actions[(actions.index(self.focus) + step) % len(actions)]
-        if event in {"up", "down"}:
+        if event in {"up", "down"} and self.selected is not None:
             available = [offer for offer in self.choices if offer.available]
             step = 1 if event == "down" else -1
             self.selected = available[
@@ -179,35 +234,89 @@ class _Picker:
             self.focus = "rows"
         return None
 
-    def _offer_rows(self, offer: Offer, width: int, compact: bool) -> list[Text]:
+    def _location_label(self, code: str) -> Text:
+        city = location_name(code)
+        if city == code:
+            return Text(f" {code} · map unavailable", _MUTED)
+        return Text(f" ◆ {city} · {code}", _CPU)
+
+    def _location_rows(self, width: int, chart_height: int) -> list[Text]:
+        if self.selected is None:
+            return []
+        code = self.selected.location
+        labels = [self._location_label(code), *self.overlay.labels(code)]
+        if chart_height == 0:
+            return labels
+        inner = width - 2
+        chart = location_chart(code, self.overlay.origin, inner, chart_height)
+
+        def frame(line: Text) -> Text:
+            line.truncate(inner, overflow="ellipsis", pad=True)
+            return Text.assemble(("│", _EDGE), line, ("│", _EDGE))
+
+        return [
+            Text("╭" + "─" * inner + "╮", _EDGE),
+            *(frame(line) for line in chart),
+            *(frame(line) for line in labels),
+            Text("╰" + "─" * inner + "╯", _EDGE),
+        ]
+
+    @staticmethod
+    def _price(offer: Offer) -> str:
+        return f"{offer.total_monthly:.2f} {offer.currency}"
+
+    def _offer_head(self, offer: Offer, width: int) -> Text:
         marker = " ▸ " if offer == self.selected else "   "
-        display_location = (
-            location_name(offer.location) if width >= 46 else offer.location
-        )
-        price = (
-            f"{offer.total_monthly:.2f} {offer.currency}"
-            if offer.available
-            else "Sold out"
-        )
+        location = location_name(offer.location) if width >= 55 else offer.location
         head = Text.assemble(
             (marker, _RAM),
-            (offer.server_type, f"bold {_INK}"),
-            (f"  {display_location}", _INK),
-            (f"  {offer.architecture}", _ARCH),
+            (f"{offer.server_type:{self.name_width}}  ", f"bold {_INK}"),
+            (f"{self._price(offer):>{self.price_width}}", f"bold {_COST}"),
         )
-        if offer == self.recommended:
-            head.append("  ★ Recommended" if width >= 64 else " ★", _CPU)
-        head.truncate(max(1, width - len(price) - 3), overflow="ellipsis")
-        head.append(" " * max(1, width - head.cell_len - len(price) - 2))
-        head.append(price, f"bold {_COST}" if offer.available else _MUTED)
+        if not offer.available:
+            head.append(f"  {location}  Sold out", _MUTED)
+        else:
+            head.append(f"  {location}", _INK)
+            if offer == self.recommended:
+                head.append("  ★ Recommended" if width >= 54 else "  ★", _CPU)
+            if width >= 42:
+                head.append(f"  {offer.architecture}", _ARCH)
+        return head
 
-        detail = Text.assemble(("   ", _INK), (f"{offer.cores} vCPU ", _CPU))
-        bar_width = min(12, max(2, (width - 44) // 2))
-        _add_meter(detail, offer.cores, self.cpu_max, bar_width, _CPU)
-        detail.append(f"   {offer.memory_gb:g} GB RAM ", _RAM)
-        _add_meter(detail, offer.memory_gb, self.ram_max, bar_width, _RAM)
-        detail.append(f"   {offer.disk_gb} GB disk", _MUTED)
-        rows = [head] if compact else [head, detail]
+    def _capacity_row(self, offer: Offer, width: int) -> Text:
+        indent = 3
+        for abbreviated, gap in ((False, 2), (True, 1)):
+            labels = []
+            for name, full, short, _ in _CAPACITIES:
+                template = short if abbreviated else full
+                value = getattr(offer, name)
+                padding = self.capacity_digits[name]
+                labels.append(template.format(f"{value:>{padding}g}"))
+            label_width = sum(map(len, labels))
+            bar_width = min(12, (width - indent - 2 * gap - label_width - 3) // 3)
+            if bar_width >= 4:
+                break
+        row = Text(" " * indent)
+        for (name, _, _, color), label in zip(_CAPACITIES, labels, strict=True):
+            if row.cell_len > indent:
+                row.append(" " * gap)
+            row.append(label, color)
+            if bar_width >= 4:
+                row.append(" ")
+                _add_meter(
+                    row, getattr(offer, name), self.capacity_max[name], bar_width, color
+                )
+        return row
+
+    def _offer_rows(self, offer: Offer, width: int, detail: bool) -> list[Text]:
+        head = self._offer_head(offer, width)
+        if detail:
+            rows = [head, self._capacity_row(offer, width)]
+        else:
+            capacity = f"{offer.cores}C {offer.memory_gb:g}G RAM {offer.disk_gb}G disk"
+            if head.cell_len + len(capacity) + 2 <= width:
+                head.append(f"  {capacity}", _MUTED)
+            rows = [head]
         for row in rows:
             row.truncate(width, overflow="ellipsis", pad=True)
             if offer == self.selected:
@@ -216,34 +325,19 @@ class _Picker:
                 row.stylize("dim")
         return rows
 
-    def _location_label(self) -> Text:
-        code = self.selected.location
-        city = location_name(code)
-        if city == code:
-            return Text(f" {code} · map unavailable", _MUTED)
-        return Text(f" ◆ {city} · {code}", _CPU)
-
-    def _map_rows(self, width: int, height: int) -> list[Text]:
-        inner = width - 2
-        code = self.selected.location
-        chart = location_chart(code, self.overlay.origin, inner, height)
-
-        def frame(line: Text) -> Text:
-            line.truncate(inner, overflow="ellipsis", pad=True)
-            return Text.assemble(("│", _EDGE), line, ("│", _EDGE))
-
-        return [
-            Text("╭" + "─" * inner + "╮", _EDGE),
-            frame(Text("  SERVER LOCATION", f"bold {_INK}")),
-            *(frame(line) for line in chart),
-            frame(self._location_label()),
-            *(frame(line) for line in self.overlay.labels(code)),
-            Text("╰" + "─" * inner + "╯", _EDGE),
-        ]
-
-    def _buttons(self, width: int, row_number: int) -> Text:
-        buttons = Text("  " if width >= 50 else "")
-        for target, label in self._actions(width):
+    def _buttons(self, width: int, height: int) -> list[tuple[Text, list[_Hit]]]:
+        rows: list[tuple[Text, list[_Hit]]] = [(Text(), [])]
+        padding = " " if width >= 70 else ""
+        for target, label in self._actions():
+            if width < 35 and height < 14 and target not in {"review", "toggle"}:
+                continue
+            button = f"{padding}{label}{padding}"
+            buttons, hits = rows[-1]
+            if buttons and buttons.cell_len + 1 + len(button) > width:
+                buttons, hits = Text(), []
+                rows.append((buttons, hits))
+            if buttons:
+                buttons.append(" ")
             active = self.focus == target or (
                 target == "review" and self.focus == "rows"
             )
@@ -253,91 +347,108 @@ class _Picker:
                 else f"bold {_INK} on #31434e"
             )
             start = buttons.cell_len + 1
-            buttons.append(f" {label} " if width >= 50 else label, style)
-            self.hits.append(_Hit(start, buttons.cell_len, row_number, target))
-            buttons.append(" ")
-        return buttons
+            buttons.append(button, style)
+            buttons.truncate(width, overflow="ellipsis")
+            hits.append(_Hit(start, buttons.cell_len, 0, target))
+        return rows
+
+    def _help(self, width: int) -> Text:
+        reload = " · R refresh" if self.reloadable else ""
+        short_reload = " R" if self.reloadable else ""
+        for label in (
+            f"↑ ↓ browse · Enter · Tab focus · A offers · S sort{reload}"
+            " · L locate · Esc cancel",
+            f"↑ ↓ · Enter · A offers · S sort{reload} · L locate · Esc cancel",
+            f"↑ ↓ · Enter · Tab · A S{short_reload} · L locate · Esc",
+            f"↑↓ · Enter · A S{short_reload} · L locate · Esc",
+            f"↑↓ · Enter · A S{short_reload} L · Esc",
+            f"↑↓ · A S{short_reload} L · Esc",
+        ):
+            if len(label) + 2 <= width:
+                break
+        return Text(f"  {label}", _MUTED)
 
     def frame(self, width: int, height: int) -> list[Text]:
         self.hits.clear()
-        side = min(40, max(23, width // 3)) if width >= 78 and height >= 14 else 0
-        left = width - side - 3 if side else width
-        stacked = not side and width >= 26 and height >= 23
-        choices = self.choices
-        lines = [
-            Text.assemble(
-                ("  asb", f"bold {_RAM}"), ("   /   machine create", f"bold {_INK}")
-            ),
-            Text("  Hetzner Cloud", _MUTED),
-        ]
-        if height >= 14:
-            lines.append(Text())
-        pane = [
-            Text.assemble(
-                ("  MACHINE CAPACITY", f"bold {_INK}"),
-                ("    Monthly incl. public IPs", _MUTED),
-            ),
-            Text(),
-        ]
-        footer_rows = 3
-        body_height = height - len(lines) - footer_rows - 1
-        map_height = min(12, max(1, body_height - 5 - bool(self.overlay.origin)))
-        map_rows = self._map_rows(side, map_height) if side else []
-        if not side and height >= 11:
-            location_rows = (
-                self._map_rows(width - 2, 3)
-                if stacked
-                else [
-                    self._location_label(),
-                    *self.overlay.labels(self.selected.location),
-                ]
-            )
-        else:
-            location_rows = []
-        # Keep the location and navigation controls visible when the catalog scrolls.
-        pane_limit = body_height - len(location_rows)
-        compact = pane_limit - len(pane) < 4
-        limit = max(1, (pane_limit - len(pane)) // (1 if compact else 2))
-        offset = min(
-            max(0, choices.index(self.selected) - limit // 2),
-            max(0, len(choices) - limit),
+        side = min(39, max(24, width // 4)) if width >= 77 and height >= 8 else 0
+        left = width - side - 2 if side else width
+        header = Text.assemble(
+            ("  asb", f"bold {_RAM}"),
+            ("  /  machine create", f"bold {_INK}"),
         )
+        subtitle = "Hetzner Cloud · Monthly incl. public IPs"
+        lines = [header]
+        if width >= 67:
+            header.append(f"    {subtitle}", _MUTED)
+        elif height >= 12:
+            lines.append(Text(f"  {subtitle}", _MUTED))
+        buttons = self._buttons(width, height)
+        footer_height = len(buttons) + 1
+        status = self.notice or ("No available offers" if self.selected is None else "")
+        # Reserve a line for provider feedback even when the catalog must scroll.
+        if status and height >= footer_height + 3:
+            footer_height += 1
+        body_height = max(1, height - 1 - len(lines) - footer_height)
+        locations: list[Text] = []
+        if side:
+            chart_height = min(9, max(0, body_height - 4 - bool(self.overlay.origin)))
+            side_rows = self._location_rows(side, chart_height)
+        else:
+            side_rows = []
+            if height >= 10:
+                chart_height = 3 if body_height >= 14 and width >= 27 else 0
+                locations = self._location_rows(min(40, width), chart_height)
+
+        choices = self.choices
+        available_rows = max(1, body_height - len(locations))
+        pane: list[Text] = []
+        detail = available_rows >= 2
+        row_height = 2 if detail else 1
+        limit = max(1, available_rows // row_height)
+        selected_index = choices.index(self.selected) if self.selected in choices else 0
+        offset = min(max(0, selected_index - limit // 2), max(0, len(choices) - limit))
         for offer in choices[offset : offset + limit]:
-            for line in self._offer_rows(offer, left, compact):
+            for line in self._offer_rows(offer, left, detail):
                 if offer.available:
                     self.hits.append(_Hit(1, left, len(lines) + len(pane) + 1, offer))
                 pane.append(line)
 
-        for index in range(max(len(pane), len(map_rows))):
+        for index in range(min(body_height, max(len(pane), len(side_rows)))):
             line = pane[index] if index < len(pane) else Text()
-            line.truncate(left, overflow="ellipsis", pad=True)
-            if index < len(map_rows):
+            if index < len(side_rows):
+                line.truncate(left, overflow="ellipsis", pad=True)
                 line.append("  ")
-                line.append_text(map_rows[index])
+                line.append_text(side_rows[index])
             lines.append(line)
-        lines.extend(location_rows)
-        lines.append(
-            Text.assemble(
-                (f"  {self.selected.server_type}", _INK),
-                (f"  {self.selected.cores} vCPU", _CPU),
-                (f"  {self.selected.memory_gb:g} GB RAM", _RAM),
-                (f"  {self.selected.disk_gb} GB disk", _MUTED),
-            ),
-        )
-        lines.append(self._buttons(width, len(lines) + 1))
-        help_text = (
-            "Click to select · ↑ ↓ browse · Enter · Tab focus · A offers "
-            "· L locate · Esc cancel"
-            if width >= 88
-            else "↑ ↓ · Enter · Tab · A · L · Esc"
-        )
-        lines.append(Text(f"  {help_text}", _MUTED))
+        lines.extend(locations)
+        if status and footer_height > len(buttons) + 1:
+            lines.append(Text(f"  {status}", _CPU))
+        for button_row, hits in buttons:
+            number = len(lines) + 1
+            if number <= height - 1:
+                self.hits.extend(
+                    _Hit(hit.left, hit.right, number, hit.target) for hit in hits
+                )
+            lines.append(button_row)
+        lines.append(self._help(width))
+        if self.focus != "rows" and not any(
+            hit.target == self.focus for hit in self.hits
+        ):
+            self.focus = "rows"
         return lines[: max(1, height - 1)]
 
 
-def select_offer(offers: list[Offer], selected: Offer | None = None) -> Offer | None:
+def select_offer(
+    offers: list[Offer],
+    selected: Offer | None = None,
+    *,
+    reload_catalog: Callable[[], list[Offer]] | None = None,
+    notice: str = "",
+) -> Offer | None:
     """Choose one available offer or cancel in a mouse-enabled POSIX terminal."""
-    picker = _Picker(offers, selected)
+    picker = _Picker(
+        offers, selected, reloadable=reload_catalog is not None, notice=notice
+    )
     console = Console(highlight=False, force_terminal=True)
     try:
         with interactive_screen() as fd:
@@ -346,12 +457,22 @@ def select_offer(offers: list[Offer], selected: Offer | None = None) -> Offer | 
                 draw_frame(console, picker.frame(size.columns, size.lines), size)
                 while size == output_size() and not picker.overlay.update():
                     timeout = 0.1 if picker.overlay.pending else 0.25
-                    if select.select([fd], [], [], timeout)[0]:
-                        result = picker.handle(read_event(fd))
-                        if result == "cancel":
-                            return None
-                        if isinstance(result, Offer):
-                            return result
-                        break
+                    if not select.select([fd], [], [], timeout)[0]:
+                        continue
+                    result = picker.handle(read_event(fd))
+                    if result == "cancel":
+                        return None
+                    if isinstance(result, Offer):
+                        return result
+                    if result == "refresh" and reload_catalog:
+                        picker.notice = "Refreshing prices and availability…"
+                        draw_frame(
+                            console, picker.frame(size.columns, size.lines), size
+                        )
+                        try:
+                            picker.refresh(reload_catalog())
+                        except MachineError as error:
+                            picker.notice = str(error)
+                    break
     except KeyboardInterrupt:
         return None

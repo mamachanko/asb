@@ -51,7 +51,14 @@ def simulated_urlopen(req, *, timeout):
     assert url.startswith("https://api.hetzner.cloud/v1"), url
     assert req.get_method() == "GET"
     assert req.get_header("Authorization") == "Bearer simulated"
+    mode_file = Path("catalog-mode")
+    mode = mode_file.read_text() if mode_file.exists() else "initial"
+    with Path("catalog-reads").open("a") as reads:
+        reads.write("pricing\n" if "/pricing" in url else "server_types\n")
+    if mode == "unreachable":
+        raise OSError("Simulated temporary cloud failure")
     if "/pricing" in url:
+        ipv4 = "0.60" if mode == "initial" else "0.90"
         response = {
             "pricing": {
                 "currency": "EUR",
@@ -63,7 +70,7 @@ def simulated_urlopen(req, *, timeout):
                             for city in ("fsn1", "nbg1", "hel1", "ash")
                         ],
                     }
-                    for ip, amount in (("ipv4", "0.60"), ("ipv6", "0.20"))
+                    for ip, amount in (("ipv4", ipv4), ("ipv6", "0.20"))
                 ],
             }
         }
@@ -77,11 +84,20 @@ def simulated_urlopen(req, *, timeout):
                 }),
                 server("ccx13", 2, 8, 80, {"fsn1": ("9.20", True)}),
                 server(
-                    "cax21", 8, 16, 160, {"ash": ("9.95", True)}, architecture="arm",
+                    "cax21", 8, 16, 160, {"ash": ("9.95", mode != "sold-out")},
+                    architecture="arm",
                 ),
+                server("cpx11", 1, 1, 20, {"ash": ("11.95", True)}),
+                server("cpx12", 2, 2, 40, {"ash": ("12.95", True)}),
+                server("cpx14", 2, 4, 80, {"ash": ("13.95", True)}),
+                server("ccx63", 48, 192, 960, {"ash": ("128.95", True)}),
             ],
             "meta": {"pagination": {"next_page": None}},
         }
+        if mode == "unavailable":
+            for server_type in response["server_types"]:
+                for location in server_type["locations"]:
+                    location["available"] = False
     return io.BytesIO(json.dumps(response).encode())
 
 
@@ -99,16 +115,18 @@ def terminal(tmp_path, request):
         "test@example\n"
     )
     master, slave = os.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 25, 118, 0, 0))
+    settings = getattr(request, "param", {})
+    width, height = settings.get("size", (118, 25))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
     env = {
         **os.environ,
         "HCLOUD_TOKEN": "simulated",
         "HCLOUD_PROJECT": "test Hetzner project",
         "TERM": "xterm-256color",
-        "COLUMNS": "118",
-        "LINES": "25",
+        "COLUMNS": str(width),
+        "LINES": str(height),
         "NO_COLOR": "1",
-        "ASB_TEST_IP_OVERLAY": getattr(request, "param", "failure"),
+        "ASB_TEST_IP_OVERLAY": settings.get("ip_overlay", "failure"),
         "DOCKER_HOST": "unix:///unreachable-docker.sock",
     }
     process = subprocess.Popen(
@@ -135,7 +153,10 @@ def terminal(tmp_path, request):
     )
     os.close(slave)
     try:
-        yield Terminal(process, master)
+        terminal = Terminal(process, master)
+        terminal.wait_for("test Hetzner project", frame=True)
+        terminal.send(b"\r")
+        yield terminal
     finally:
         if process.poll() is None:
             process.kill()
@@ -146,7 +167,7 @@ def terminal(tmp_path, request):
 
 def test_enter_reviews_the_available_recommendation(terminal):
     picker = terminal.wait_for(
-        "MACHINE CAPACITY",
+        "Monthly incl. public IPs",
         "Recommended",
         "Falkenstein",
         "cx33",
@@ -157,19 +178,15 @@ def test_enter_reviews_the_available_recommendation(terminal):
         "Sold out",
         "Esc cancel",
     )
-    bars = {
-        int(cores): (len(filled), len(filled + remainder))
-        for cores, filled, remainder in re.findall(r"(\d+) vCPU (━+)(─*)", picker)
-    }
-    assert bars[4][0] == 2 * bars[2][0]
-    assert bars[4][1] == bars[2][1]
+    rows = re.findall(r"(?:cx23|cx33|ccx13) +([.\d]+ EUR)", picker)
+    assert rows == ["4.80 EUR", "8.00 EUR", "9.00 EUR", "10.00 EUR"]
 
     start = len(terminal.output)
     terminal.send(b"\r")
     terminal.wait_for(
         "Falkenstein (fsn1)",
         "cx33",
-        "Estimated monthly total",
+        "Estimated total",
         "8.00 EUR",
         from_byte=start,
     )
@@ -187,7 +204,7 @@ def test_lookup_failure_keeps_the_offer_selectable(terminal, tmp_path):
     terminal.send(b"\r")
     terminal.wait_for(
         "Falkenstein (fsn1)",
-        "Estimated monthly total",
+        "Estimated total",
         "8.00 EUR",
         from_byte=start,
     )
@@ -198,18 +215,22 @@ def test_arrow_keys_skip_an_unavailable_offer(terminal):
 
     start = len(terminal.output)
     terminal.send(b"\x1b[A")
-    terminal.wait_for("◆ Helsinki · hel1", from_byte=start)
+    terminal.wait_for("▸ ccx13", from_byte=start)
 
     start = len(terminal.output)
-    terminal.send(b"\x1b[A")
-    terminal.wait_for("▸ ccx13", from_byte=start)
+    terminal.send(b"\x1b[B")
+    terminal.wait_for("▸ cx33", "◆ Falkenstein · fsn1", from_byte=start)
+
+    start = len(terminal.output)
+    terminal.send(b"\x1b[B")
+    terminal.wait_for("▸ cx33", "◆ Helsinki · hel1", from_byte=start)
 
     start = len(terminal.output)
     terminal.send(b"\r")
     terminal.wait_for(
-        "Falkenstein (fsn1) · ccx13",
-        "Estimated monthly total",
-        "10.00 EUR",
+        "cx33 · Helsinki (hel1)",
+        "Estimated total",
+        "9.00 EUR",
         from_byte=start,
     )
 
@@ -223,8 +244,8 @@ def test_mouse_browses_the_full_catalog_and_carries_offer_into_review(terminal):
     terminal.wait_for("▸ cx33", "◆ Falkenstein · fsn1", "Esc cancel", from_byte=start)
 
     start = len(terminal.output)
-    terminal.click("All offers")
-    terminal.wait_for("cax21", "Preferred", "Esc cancel", from_byte=start)
+    terminal.click("Show all offers")
+    terminal.wait_for("cax21", "Show preferred offers", "Esc cancel", from_byte=start)
 
     start = len(terminal.output)
     terminal.click("cax21")
@@ -233,10 +254,9 @@ def test_mouse_browses_the_full_catalog_and_carries_offer_into_review(terminal):
     start = len(terminal.output)
     terminal.click("Review")
     terminal.wait_for(
-        "Ashburn (ash) · cax21",
-        "arm",
+        "cax21 · Ashburn (ash)",
         "160 GB disk",
-        "Estimated monthly total",
+        "Estimated total",
         "10.75 EUR",
         from_byte=start,
     )
@@ -246,7 +266,7 @@ def test_back_keeps_the_highlight_and_cancel_closes_the_picker(terminal):
     terminal.wait_for("Esc cancel")
     start = len(terminal.output)
     terminal.send(b"\t\t\r")
-    terminal.wait_for("cax21", "Preferred", "Esc cancel", from_byte=start)
+    terminal.wait_for("cax21", "Show preferred offers", "Esc cancel", from_byte=start)
 
     start = len(terminal.output)
     terminal.click("cax21")
@@ -254,12 +274,10 @@ def test_back_keeps_the_highlight_and_cancel_closes_the_picker(terminal):
 
     start = len(terminal.output)
     terminal.send(b"\r")
-    terminal.wait_for(
-        "Purchase this VPS?", "b to choose another offer", from_byte=start
-    )
+    terminal.wait_for("Review machine", "Change offer", from_byte=start, frame=True)
 
     start = len(terminal.output)
-    terminal.send(b"b\r")
+    terminal.click("Change offer")
     terminal.wait_for("▸ cax21", "◆ Ashburn · ash", "Esc cancel", from_byte=start)
 
     start = len(terminal.output)
@@ -268,20 +286,161 @@ def test_back_keeps_the_highlight_and_cancel_closes_the_picker(terminal):
     assert terminal.process.wait(timeout=3) == 0
 
 
-@pytest.mark.parametrize("terminal", ["success"], indirect=True)
+@pytest.mark.parametrize("terminal", [{"ip_overlay": "success"}], indirect=True)
 def test_ip_overlay_can_be_hidden(terminal):
-    terminal.wait_for("Your location is off", "Esc cancel")
+    picker = terminal.wait_for("Your location is off", "L locate", "Esc cancel")
+    assert "Locate me by IP" not in picker
 
     start = len(terminal.output)
-    terminal.click("Locate me by IP")
-    terminal.wait_for(
-        "Berlin · IP estimate", "km apart", "Hide my location", from_byte=start
+    terminal.send(b"L")
+    terminal.wait_for("Berlin · IP estimate", "km apart", from_byte=start)
+
+    start = len(terminal.output)
+    terminal.send(b"l")
+    terminal.wait_for("Your location is off", "L locate", from_byte=start)
+
+    start = len(terminal.output)
+    terminal.send(b"\x1b")
+    terminal.wait_for("Cancelled.", from_byte=start)
+    assert terminal.process.wait(timeout=3) == 0
+
+
+def _meters(picker, offer):
+    details = next(
+        line
+        for head, line in zip(
+            picker.splitlines(), picker.splitlines()[1:], strict=False
+        )
+        if re.match(rf"^ [ ▸] {offer}\s", head)
     )
+    return re.findall(r"[█▏▎▍▌▋▊▉─]+", details.split("│", 1)[0])
+
+
+def test_catalog_filters_share_a_scale_that_distinguishes_small_offers(terminal):
+    preferred = terminal.wait_for("Show all offers", "ccx13", frame=True)
+    start = len(terminal.output)
+    terminal.send(b"A")
+    full = terminal.wait_for(
+        "Show preferred offers", "ccx63", from_byte=start, frame=True
+    )
+    assert _meters(preferred, "cx33") == _meters(full, "cx33")
+    small, medium, large = [_meters(full, name) for name in ("cpx11", "cpx12", "cpx14")]
+    assert len(small) == len(medium) == len(large) == 3
+    assert small[0] != medium[0] == large[0]
+    for index in (1, 2):
+        assert len({small[index], medium[index], large[index]}) == 3
+        assert len(small[index]) == len(medium[index]) == len(large[index])
 
     start = len(terminal.output)
-    terminal.click("Hide my location")
-    terminal.wait_for("Your location is off", "Locate me by IP", from_byte=start)
+    terminal.send(b"a")
+    preferred = terminal.wait_for("Show all offers", from_byte=start, frame=True)
+    assert "ccx63" not in preferred
 
+
+def test_sort_cycles_through_capacity_and_price(terminal):
+    terminal.wait_for("Sort: Price ↑", frame=True)
+    start = len(terminal.output)
+    terminal.send(b"a")
+    terminal.wait_for("Show preferred offers", from_byte=start, frame=True)
+
+    for label, ordered in (
+        ("CPU ↓", "ccx63 cax21 cx33 cx33 cx23 ccx13 cpx12 cpx14 cpx11"),
+        ("RAM ↓", "ccx63 cax21 cx33 cx33 ccx13 cx23 cpx14 cpx12 cpx11"),
+        ("Disk ↓", "ccx63 cax21 cx33 cx33 ccx13 cpx14 cx23 cpx12 cpx11"),
+        ("Price ↑", "cx23 cx33 cx33 ccx13 cax21 cpx11 cpx12 cpx14 ccx63"),
+    ):
+        start = len(terminal.output)
+        terminal.click("Sort:")
+        picker = terminal.wait_for(f"Sort: {label}", from_byte=start, frame=True)
+        offers = re.findall(r"^ [ ▸] (\w+) +\d+\.\d+ EUR", picker, re.MULTILINE)
+        assert offers == ordered.split()
+        assert "▸ cx33" in picker
+
+
+def test_explicit_refresh_fetches_prices_and_availability(terminal, tmp_path):
+    terminal.wait_for("Show all offers", frame=True)
+    reads = tmp_path / "catalog-reads"
+    mode = tmp_path / "catalog-mode"
+    start = len(terminal.output)
+    terminal.send(b"a")
+    terminal.wait_for("cax21", "Show preferred offers", from_byte=start, frame=True)
+    start = len(terminal.output)
+    terminal.click("cax21")
+    terminal.wait_for("▸ cax21", "10.75 EUR", from_byte=start, frame=True)
+    mode.write_text("repriced")
+    start = len(terminal.output)
+    terminal.send(b"S")
+    terminal.wait_for("Sort: CPU ↓", "10.75 EUR", from_byte=start, frame=True)
+    assert reads.read_text().splitlines() == ["pricing", "server_types"]
+
+    start = len(terminal.output)
+    terminal.send(b"R")
+    terminal.wait_for(
+        "▸ cax21",
+        "11.05 EUR",
+        "Prices and availability refreshed.",
+        "Sort: CPU ↓",
+        "Show preferred offers",
+        from_byte=start,
+        frame=True,
+    )
+    assert reads.read_text().splitlines() == ["pricing", "server_types"] * 2
+
+    mode.write_text("sold-out")
+    start = len(terminal.output)
+    terminal.click("Refresh")
+    picker = terminal.wait_for(
+        "Previous offer unavailable", "▸ cx33", "8.30 EUR", from_byte=start, frame=True
+    )
+    assert re.search(r"cax21\s+11\.05 EUR.+Sold out", picker)
+    assert reads.read_text().splitlines() == ["pricing", "server_types"] * 3
+
+    mode.write_text("unreachable")
+    start = len(terminal.output)
+    terminal.send(b"r")
+    terminal.wait_for(
+        "Could not reach Hetzner Cloud",
+        "▸ cx33",
+        "8.30 EUR",
+        from_byte=start,
+        frame=True,
+    )
+    assert reads.read_text().splitlines() == ["pricing", "server_types"] * 3 + [
+        "pricing"
+    ]
+
+    mode.write_text("unavailable")
+    start = len(terminal.output)
+    terminal.send(b"r")
+    picker = terminal.wait_for(
+        "No available offers", "Sold out", from_byte=start, frame=True
+    )
+    assert "Review" not in picker
+    assert "▸" not in picker
+
+    mode.write_text("initial")
+    start = len(terminal.output)
+    terminal.send(b"r")
+    terminal.wait_for("▸ cx33", "8.00 EUR", "Review", from_byte=start, frame=True)
+
+
+@pytest.mark.parametrize(
+    "terminal", [{"size": (80, 12)}, {"size": (43, 14)}], indirect=True
+)
+def test_short_picker_keeps_the_offer_and_controls_visible(terminal):
+    picker = terminal.wait_for(
+        "▸ cx33",
+        "8.00 EUR",
+        "◆ Falkenstein · fsn1",
+        "Show all offers",
+        "Esc",
+        frame=True,
+    )
+    assert re.search(r"4 (?:vCPU|CPU) [█▏▎▍▌▋▊▉─]+", picker)
+    assert re.search(r"80 ?G(?:B)? disk [█▏▎▍▌▋▊▉─]+", picker)
+    start = len(terminal.output)
+    terminal.send(b"a")
+    terminal.wait_for("Show preferred offers", "Esc", from_byte=start, frame=True)
     start = len(terminal.output)
     terminal.send(b"\x1b")
     terminal.wait_for("Cancelled.", from_byte=start)
