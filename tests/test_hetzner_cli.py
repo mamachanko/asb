@@ -436,6 +436,23 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
     ] == before
 
 
+def test_status_refreshes_the_selected_id_after_waiting_at_the_picker(status_inventory):
+    asb, _, docker, hetzner = status_inventory
+    with asb.dashboard(
+        "--project", str(docker.root), "status", "--json", capture_stdout=True
+    ) as terminal:
+        label = f"{hetzner.name} · Hetzner"
+        terminal.wait_for("Inspect a sandbox", label, frame=True)
+        for record, new_name in ((hetzner, "renamed"), (docker, hetzner.id)):
+            saved = json.loads(record.path.read_text())
+            record.path.write_text(json.dumps({**saved, "name": new_name}))
+        terminal.click(label)
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 0
+    status = json.loads(stdout)
+    assert (status["id"], status["name"]) == (hetzner.id, "renamed")
+
+
 @pytest.mark.parametrize("backend", ["docker", "hetzner"])
 def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     status_inventory, backend
@@ -1265,6 +1282,44 @@ def test_text_setup_points_to_the_agent_shell_without_prompting(ready_hetzner):
     before = json.loads(guest.read_text())["commands"]
     assert "agent-shell" not in before
     code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 0, stdout + stderr
+    assert stdout == "agent /home/agent sandbox\n"
+
+
+def test_text_setup_shell_hint_uses_id_when_name_collides(subprocess_cloud):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    name = "a" * 32
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", name, answers="\ny\n"
+    )
+    assert code == 0, transcript
+    [server] = json.loads(cloud_file.read_text())["servers"]
+    machine_id = server["labels"]["dev.asb.machine"]
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    other = machine.MachineRecord(
+        id=name,
+        name="another",
+        context="fixture",
+        daemon_id="fixture-engine",
+        endpoint="unix:///fixture.sock",
+        inventory_id=json.loads(record.read_text())["inventory_id"],
+        root=cloud_file.parent,
+    )
+    saved = asdict(other)
+    del saved["root"]
+    other.path.write_text(json.dumps(saved))
+
+    with asb.dashboard("create", "--resume-id", machine_id, term="dumb") as terminal:
+        transcript = terminal.wait_for("Enter it with: ")
+        assert terminal.process.wait(timeout=5) == 0
+    command = next(
+        line for line in transcript.splitlines() if "Enter it with: " in line
+    )
+    args = shlex.split(command.split("Enter it with: ", 1)[1])
+    assert args[-3:] == ["machine", "shell", machine_id]
+    code, stdout, stderr = asb(*args[-2:], input="exit\n")
     assert code == 0, stdout + stderr
     assert stdout == "agent /home/agent sandbox\n"
 
