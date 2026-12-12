@@ -9,7 +9,8 @@ import typer
 
 from asb.hetzner_guest import GuestSSHError
 from asb.machine import Inventory, MachineError, ReadinessCheck
-from asb.machine_cli import _report_error, asb_command, require_command
+from asb.machine_cli import _report_error, require_command
+from asb.machine_recovery import asb_command
 from asb.openclaw import (
     GATEWAY,
     install_openclaw,

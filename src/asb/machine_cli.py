@@ -1,5 +1,4 @@
 import json
-import os
 import shlex
 import sys
 from collections.abc import Iterator
@@ -53,6 +52,7 @@ from asb.machine import (
     run_machine_command,
     validate_name,
 )
+from asb.machine_recovery import asb_command, resume_command, setup_diagnostic
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
     clear_screen_input,
@@ -65,11 +65,6 @@ machine_app = typer.Typer(
     help="Create, find, enter, and delete sandboxes.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
-
-
-def asb_command(*args: str) -> str:
-    prefix = ("uv", "run", "asb") if os.getenv("UV_RUN_RECURSION_DEPTH") else ("asb",)
-    return shlex.join((*prefix, *args))
 
 
 def require_command(ctx: typer.Context, *next_command: str) -> None:
@@ -114,53 +109,6 @@ def _command(ctx: typer.Context, *args: str, project: Path | None = None) -> str
     return asb_command("machine", *options, *args)
 
 
-def resume_command(
-    inventory: Inventory,
-    record: MachineRecord,
-    *,
-    explicit_project: bool,
-    host_key_console: Path | None = None,
-) -> str:
-    records = inventory.records()
-    if any(other.id == record.name and other.id != record.id for other in records):
-        option = (
-            "--resume-id"
-            if any(
-                other.name == record.id and other.id != record.id for other in records
-            )
-            else "--resume"
-        )
-        selector = record.id
-    else:
-        option, selector = "--resume", record.name
-    project = ("--project", str(inventory.root)) if explicit_project else ()
-    evidence = (
-        ("--host-key-console", str(host_key_console))
-        if host_key_console is not None
-        else ()
-    )
-    return asb_command("machine", *project, "create", option, selector, *evidence)
-
-
-def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | None:
-    allocation = record.hetzner
-    assert allocation is not None
-    if record.hetzner_setup_issue == "identity":
-        return SSH_IDENTITY_RECOVERY
-    if allocation.deletion is not None:
-        return "Review the recorded deletion with machine delete --plan."
-    if state == "missing":
-        return (
-            "Check the original Hetzner project and recorded server in Hetzner Console."
-        )
-    if record.provider_id is None and allocation.purchase_state in {
-        "confirmed",
-        "rejected",
-    }:
-        return "Review and confirm a current offer with machine create in a terminal."
-    return None
-
-
 def _setup_action(
     ctx: typer.Context,
     inventory: Inventory,
@@ -171,19 +119,7 @@ def _setup_action(
         diagnostic = setup_diagnostic(record, state)
         if diagnostic:
             return diagnostic
-        command = resume_command(
-            inventory, record, explicit_project=ctx.obj is not None
-        )
-    else:
-        option = (
-            "--resume-id"
-            if any(
-                other.name == record.id and other.id != record.id
-                for other in inventory.records()
-            )
-            else "--resume"
-        )
-        command = _command(ctx, "create", option, record.id)
+    command = resume_command(inventory, record, explicit_project=ctx.obj is not None)
     return f"Resume with: {command}"
 
 
