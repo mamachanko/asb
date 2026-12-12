@@ -17,7 +17,7 @@ runner = CliRunner()
 
 @pytest.mark.parametrize("json_args", [[], ["--json"]])
 def test_status_domain_errors_are_stderr_only(monkeypatch, json_args):
-    def unavailable(*_):
+    def unavailable(*_, **__):
         raise MachineError("Container ownership does not match the machine record.")
 
     monkeypatch.setattr(machine_cli, "status_machine", unavailable)
@@ -28,12 +28,40 @@ def test_status_domain_errors_are_stderr_only(monkeypatch, json_args):
     assert "ownership" in result.stderr
 
 
-def test_status_requires_selector():
-    result = runner.invoke(app, ["machine", "status"])
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_status_requires_selector_outside_terminal(flags):
+    result = runner.invoke(app, ["machine", "status", *flags])
 
     assert result.exit_code == 2
     assert result.stdout == ""
-    assert "Missing argument" in result.stderr
+    assert "Provide a sandbox name or ID outside a terminal." in result.stderr
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_status_with_empty_inventory_guides_terminal_user(
+    monkeypatch, tmp_path, json_output
+):
+    project = tmp_path / "chosen project"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+
+    def unexpected_provider_call(*args, **kwargs):
+        pytest.fail("Empty inventory must not contact a provider.")
+
+    monkeypatch.setattr(machine, "_run", unexpected_provider_call)
+    result = runner.invoke(
+        app,
+        ["machine", "--project", str(project), "status"]
+        + (["--json"] if json_output else []),
+    )
+
+    assert result.exit_code == 0, result.output
+    guidance = result.stderr if json_output else result.stdout
+    assert f"No sandboxes in {project / '.asb'}." in guidance
+    assert f"machine --project {quote(str(project))} create" in guidance
+    assert (result.stdout if json_output else result.stderr) == ""
+    assert not (project / ".asb").exists()
 
 
 @pytest.mark.parametrize("args", [[], ["machine"]])

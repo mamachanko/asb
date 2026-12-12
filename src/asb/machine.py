@@ -358,8 +358,12 @@ class Inventory:
             _verify_inventory(self, record.inventory_id)
             yield record
 
-    def resolve(self, selector: str) -> MachineRecord:
-        matches = [r for r in self.records() if selector in (r.name, r.id)]
+    def resolve(self, selector: str, *, stable_id_only: bool = False) -> MachineRecord:
+        matches = [
+            record
+            for record in self.records()
+            if selector == record.id or (not stable_id_only and selector == record.name)
+        ]
         if len(matches) != 1:
             raise MachineError(f"No unique recorded machine matches {selector!r}.")
         return matches[0]
@@ -622,8 +626,10 @@ def observe_machine(record: MachineRecord) -> str:
     return info["State"]["Status"]
 
 
-def status_machine(inventory: Inventory, selector: str) -> MachineStatus:
-    record = inventory.resolve(selector)
+def status_machine(
+    inventory: Inventory, selector: str, *, stable_id_only: bool = False
+) -> MachineStatus:
+    record = inventory.resolve(selector, stable_id_only=stable_id_only)
     if record.backend == "hetzner":
         state = observe_machine(record)
         return MachineStatus(
