@@ -3,7 +3,7 @@ import os
 import shlex
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -54,7 +54,12 @@ from asb.machine import (
     validate_name,
 )
 from asb.setup_display import setup_display
-from asb.terminal_ui import interactive_screen, supports_interactive_screen
+from asb.terminal_ui import (
+    clear_screen_input,
+    current_screen_fd,
+    interactive_screen,
+    supports_interactive_screen,
+)
 
 machine_app = typer.Typer(
     help="Create, find, enter, and delete sandboxes.",
@@ -290,55 +295,39 @@ def _create_new(
     *,
     guided: bool,
     terminal: bool,
+    visual: bool,
+    screen: ExitStack,
     ssh_key: Path | None,
     network: PublicNetwork,
     verbose: bool,
 ) -> MachineRecord | None:
-    visual = (
-        terminal
-        and (guided or backend == Backend.hetzner)
-        and supports_interactive_screen()
+    selection = _choose_creation(
+        inventory, backend, name, terminal=terminal, visual=visual
     )
-    record = None
-    target = None
-    try:
-        with interactive_screen() if visual else nullcontext():
-            selection = _choose_creation(
-                inventory, backend, name, terminal=terminal, visual=visual
-            )
-            if selection is not None:
-                runtime, name, preparation = selection
-                if runtime == Backend.hetzner:
-                    record = create_hetzner(
-                        inventory,
-                        name,
-                        terminal=terminal,
-                        ssh_key=ssh_key,
-                        network=network,
-                        verbose=verbose,
-                        token=preparation.token if preparation else None,
-                        initial_catalog=preparation.offers if preparation else None,
-                    )
-                else:
-                    docker = docker_target()
-                    if not guided or _confirm_docker(
-                        inventory, docker, name, visual=visual
-                    ):
-                        target = docker
-    except KeyboardInterrupt:
-        if not visual:
-            raise
-        typer.echo("Cancelled.")
-        return None
-
     if selection is None:
+        screen.close()
         typer.echo("Cancelled.")
         return None
+    runtime, name, preparation = selection
     if runtime == Backend.hetzner:
+        record = create_hetzner(
+            inventory,
+            name,
+            terminal=terminal,
+            ssh_key=ssh_key,
+            network=network,
+            verbose=verbose,
+            token=preparation.token if preparation else None,
+            initial_catalog=preparation.offers if preparation else None,
+        )
         if visual and record is None:
+            screen.close()
             typer.echo("Cancelled.")
         return record
-    if target is None:
+    target = docker_target()
+    confirmed = not guided or _confirm_docker(inventory, target, name, visual=visual)
+    screen.close()
+    if not confirmed:
         typer.echo("Cancelled.")
         return None
     typer.echo(f"Setting up {name} on Docker context {target.context}.", err=True)
@@ -346,14 +335,96 @@ def _create_new(
         return create_machine(inventory, name, target, progress)
 
 
+def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
+    allocation = record.hetzner
+    assert allocation is not None
+    detail = ["Host ready", "Agent environment ready"]
+    if allocation.reboot_pending:
+        detail.append("Reboot pending after security updates.")
+    clear_screen_input(fd)
+    return (
+        choose_menu(
+            f"{record.name} is ready",
+            ("Open agent shell", "Finish"),
+            selected=1,
+            detail=detail,
+            footer="↑ ↓ move · Enter or click select · Esc finish",
+        )
+        == 0
+    )
+
+
+def _show_setup_error(
+    ctx: typer.Context,
+    inventory: Inventory,
+    error: ProvisionError,
+    host_key_console: Path | None,
+    *,
+    visual: bool,
+) -> None:
+    record = error.record
+    hetzner = record.backend == "hetzner"
+    outcome = "paused" if error.interrupted else "failed"
+    typer.echo(f"Setup {outcome} for {record.name}: {error}", err=True)
+    if not (hetzner and visual):
+        typer.echo(f"Record: {record.path}", err=True)
+        if record.provider_id is not None:
+            label = "Hetzner server" if hetzner else "Docker container"
+            typer.echo(f"{label}: {record.provider_id}", err=True)
+    if not hetzner:
+        typer.echo(_setup_action(ctx, inventory, record), err=True)
+        return
+
+    allocation = record.hetzner
+    assert allocation is not None
+    if visual or error.interrupted:
+        if record.provider_id is not None:
+            billing = "Hetzner allocation is billable while it exists."
+        elif allocation.purchase_state == "applying":
+            billing = "Allocation unconfirmed. Resources may already be billable."
+        else:
+            billing = "No server allocation recorded."
+        typer.echo(f"Billing: {billing}", err=True)
+    verified = last_verified_hetzner_step(record)
+    if verified or error.interrupted:
+        typer.echo(f"Last verified: {verified or 'No allocation verified'}", err=True)
+    if error.interrupted and record.provider_id is not None:
+        if record.step == "allocated":
+            if allocation.first_boot_detail:
+                typer.echo(
+                    f"Last observed first boot: {allocation.first_boot_detail}",
+                    err=True,
+                )
+            typer.echo(
+                "Cloud-init and Ubuntu security updates run on the guest "
+                "independently of ASB.",
+                err=True,
+            )
+        elif record.step == "baseline":
+            typer.echo("Resume to continue agent furnishing and checks.", err=True)
+
+    diagnostic = error.diagnostic or setup_diagnostic(record)
+    if diagnostic:
+        typer.echo(diagnostic, err=True)
+        if host_key_console is not None:
+            option = shlex.join(("--host-key-console", str(host_key_console)))
+            typer.echo(f"Verify the evidence supplied with {option}.", err=True)
+    else:
+        command = resume_command(
+            inventory,
+            record,
+            explicit_project=ctx.obj is not None,
+            host_key_console=host_key_console,
+        )
+        typer.echo(f"Resume with: {command}", err=True)
+
+
 @machine_app.command("create")
 def create(
     ctx: typer.Context,
     name: Annotated[str | None, typer.Option(help="Name for the new sandbox.")] = None,
     backend: Annotated[Backend | None, typer.Option(help="Machine backend.")] = None,
-    verbose: Annotated[
-        bool, typer.Option(help="Show full setup command output.")
-    ] = False,
+    verbose: Annotated[bool, typer.Option(help="Show detailed setup output.")] = False,
     ssh_key: Annotated[
         Path | None,
         typer.Option(help="Use this Hetzner SSH public key instead of choosing one."),
@@ -381,7 +452,11 @@ def create(
         ),
     ] = None,
 ) -> None:
-    """Create and verify a sandbox, or resume its setup."""
+    """Create and verify a sandbox, or resume its setup.
+
+    When Hetzner setup completes in an interactive screen, choose to open
+    the agent shell or finish. Press Ctrl+C during setup to pause.
+    """
     if resume is not None and resume_id is not None:
         raise typer.BadParameter("Use either --resume or --resume-id.")
     if resume_id is not None:
@@ -405,18 +480,29 @@ def create(
     if name is not None:
         _new_name(name)
 
-    with _report_error():
+    with _report_error(), ExitStack() as screen:
         inventory = Inventory.discover(ctx.obj)
+        visual = supports_interactive_screen()
+        selected = None
+        if visual and resume is not None:
+            selected = inventory.resolve(resume, stable_id_only=resume_id is not None)
+            visual = selected.backend == "hetzner"
+        elif visual:
+            visual = guided or backend == Backend.hetzner
         try:
+            fd = screen.enter_context(interactive_screen()) if visual else None
             if resume is not None:
-                typer.echo(f"Resuming setup for {resume}.", err=True)
-                with setup_display(verbose) as progress:
+                if not visual:
+                    typer.echo(f"Resuming setup for {resume}.", err=True)
+                name_to_show = selected.name if selected is not None else resume
+                title = f"Setting up Hetzner machine · {name_to_show}"
+                with setup_display(verbose, screen_title=title) as progress:
                     record = resume_machine(
                         inventory,
-                        resume,
+                        selected.id if selected is not None else resume,
                         progress,
                         host_key_console=host_key_console,
-                        stable_id_only=resume_id is not None,
+                        stable_id_only=selected is not None or resume_id is not None,
                     )
             else:
                 record = _create_new(
@@ -425,51 +511,41 @@ def create(
                     name,
                     guided=guided,
                     terminal=terminal,
+                    visual=visual,
+                    screen=screen,
                     ssh_key=ssh_key,
                     network=PublicNetwork(public_ipv4, public_ipv6),
                     verbose=verbose,
                 )
-                if record is None:
-                    return
+            if record is None:
+                return
+            open_shell = (
+                record.backend == "hetzner"
+                and fd is not None
+                and _show_setup_ready(record, fd)
+            )
+        except KeyboardInterrupt:
+            if current_screen_fd() is None:
+                raise
+            screen.close()
+            typer.echo("Cancelled.")
+            return
         except ProvisionError as error:
-            typer.echo(f"Setup failed for {error.record.name}: {error}", err=True)
-            typer.echo(f"Record: {error.record.path}", err=True)
-            if error.record.provider_id is not None:
-                label = (
-                    "Hetzner server"
-                    if error.record.backend == "hetzner"
-                    else "Docker container"
-                )
-                typer.echo(f"{label}: {error.record.provider_id}", err=True)
-            if error.record.backend == "hetzner":
-                verified = last_verified_hetzner_step(error.record)
-                if verified:
-                    typer.echo(f"Last verified: {verified}", err=True)
-                diagnostic = error.diagnostic or setup_diagnostic(error.record)
-                if diagnostic:
-                    typer.echo(diagnostic, err=True)
-                    if host_key_console is not None:
-                        option = shlex.join(
-                            ("--host-key-console", str(host_key_console))
-                        )
-                        typer.echo(
-                            f"Verify the evidence supplied with {option}.", err=True
-                        )
-                else:
-                    command = resume_command(
-                        inventory,
-                        error.record,
-                        explicit_project=ctx.obj is not None,
-                        host_key_console=host_key_console,
-                    )
-                    typer.echo(f"Resume with: {command}", err=True)
-            else:
-                typer.echo(_setup_action(ctx, inventory, error.record), err=True)
+            screen.close()
+            _show_setup_error(ctx, inventory, error, host_key_console, visual=visual)
             raise typer.Exit(1) from error
-    if record.backend == "hetzner":
-        show_allocation(record)
-    else:
-        _ready(ctx, record)
+        screen.close()
+        if open_shell:
+            raise typer.Exit(_open_machine_shell(record, start=False, terminal=True))
+        if record.backend == "hetzner":
+            if visual:
+                typer.echo(
+                    f"{record.name} is ready. Host and agent environment verified."
+                )
+            else:
+                show_allocation(record)
+        else:
+            _ready(ctx, record)
 
 
 _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
@@ -843,6 +919,15 @@ def status(
             typer.echo(f"Resume with: {command}")
 
 
+def _open_machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
+    try:
+        return machine_shell(record, start=start, terminal=terminal)
+    except GuestSSHIdentityError as error:
+        raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
+    except GuestSSHError as error:
+        raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
+
+
 @machine_app.command()
 def shell(
     ctx: typer.Context,
@@ -881,12 +966,7 @@ def shell(
             if not start:
                 typer.echo("Cancelled.")
                 return
-        try:
-            code = machine_shell(record, start=start, terminal=terminal)
-        except GuestSSHIdentityError as error:
-            raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
-        except GuestSSHError as error:
-            raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
+        code = _open_machine_shell(record, start=start, terminal=terminal)
     raise typer.Exit(code)
 
 

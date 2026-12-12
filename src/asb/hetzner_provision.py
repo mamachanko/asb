@@ -486,7 +486,7 @@ def _reconcile(
 def _setup_failure(record: MachineRecord, error: BaseException) -> ProvisionError:
     detail = str(error) or "Setup monitoring interrupted."
     if isinstance(error, (KeyboardInterrupt, HetznerSetupInterrupted)):
-        return ProvisionError(record, detail)
+        return ProvisionError(record, detail, interrupted=True)
     allocation = record.hetzner
     assert allocation is not None
     diagnostic = None
@@ -624,7 +624,7 @@ def resume_hetzner(
                 progress.step("Checking the recorded Hetzner machine")
             _reconcile(record, token, _OpenTofu(record, token, progress), resuming=True)
         except KeyboardInterrupt as error:
-            raise ProvisionError(record, "Setup monitoring interrupted.") from error
+            raise _setup_failure(record, error) from error
         except MachineError as error:
             # A failed reconciliation has no new guest setup result to record.
             raise ProvisionError(

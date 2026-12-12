@@ -158,6 +158,7 @@ def _complete_host(
     """Continue by observing cloud-init. Neither this run nor resume starts updates."""
     allocation, _ = _guest_endpoint(record)
     if progress:
+        progress.verified("Hetzner allocation verified")
         progress.step(
             "Using the recorded SSH host key"
             if allocation.host_public_key is not None
@@ -166,6 +167,7 @@ def _complete_host(
     ssh = _pin_guest(record, host_key_console)
 
     if progress:
+        progress.verified("SSH host key recorded")
         progress.step(
             "Waiting for cloud-init and checking security updates", polling=True
         )
@@ -207,6 +209,7 @@ def _complete_host(
         record.error = None
         _save(record)
     if progress:
+        progress.verified("Cloud-init and Ubuntu security updates verified")
         progress.step("Verifying guest accounts, SSH policy and fresh logins")
     _verify_access(record, ssh)
     allocation.host_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -217,6 +220,8 @@ def _complete_host(
     record.checked_at = allocation.host_verified_at
     record.error = None
     _save(record)
+    if progress:
+        progress.verified("Host ready")
     return ssh
 
 

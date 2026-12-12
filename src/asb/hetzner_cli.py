@@ -465,7 +465,9 @@ def create_hetzner(
                 picker.refresh(offers, notice=notice)
             continue
         try:
-            with setup_display(verbose) as progress:
+            with setup_display(
+                verbose, screen_title=f"Setting up Hetzner machine · {name}"
+            ) as progress:
                 return purchase_hetzner(
                     inventory, name, token, offer, key, network, progress
                 )
