@@ -43,6 +43,20 @@ The allocation output shows the server ID, firewall ID, and OpenTofu directory. 
 
 For approved cleanup, use the original project token and the recorded OpenTofu directory. Run `tofu -chdir=PATH plan -destroy -out=cleanup.tfplan`. Inspect the plan and match its server and firewall IDs to the record. To perform the deletion, apply that plan with `tofu -chdir=PATH apply cleanup.tfplan`. In the Hetzner Console, verify that the server, firewall, and assigned Primary IPs are gone.
 
+## Install the OpenClaw gateway
+
+After ASB verifies the Hetzner host, run the workload commands from the same project directory. Use the machine name or its ASB ID.
+
+```sh
+asb openclaw install sandbox
+asb openclaw status sandbox
+asb openclaw status sandbox --json
+```
+
+ASB installs OpenClaw 2026.11.12 with its private Node 24.22.1 and npm under `/home/agent/.local/share/asb/openclaw`. The user service `asb-openclaw.service` starts at boot and listens on guest loopback port 18789. OpenClaw configuration lives in `state/openclaw.json` under that directory. ASB generates the initial local gateway token on the guest.
+
+Run `asb openclaw install sandbox` again to recover the gateway. The command keeps its existing configuration. To inspect startup output, run `journalctl --user -u asb-openclaw.service` from the agent shell. Gateway status reports this workload independently of host and agent setup.
+
 ## Inspect a sandbox
 
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.

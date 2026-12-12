@@ -10,6 +10,7 @@ from rich.table import Table
 
 from asb.diagnostics import RuntimeInfo, probe_runtime
 from asb.machine_cli import machine_app, require_command
+from asb.openclaw_cli import openclaw_app
 
 app = typer.Typer(
     help="Agent sandboxes.",
@@ -17,6 +18,7 @@ app = typer.Typer(
 )
 
 app.add_typer(machine_app, name="machine")
+app.add_typer(openclaw_app, name="openclaw")
 
 
 @app.callback(invoke_without_command=True)
