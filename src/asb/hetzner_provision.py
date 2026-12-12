@@ -563,7 +563,7 @@ def resume_hetzner(
     selector: str,
     token: str,
     progress: SetupProgress | None = None,
-    host_key_console: Path | None = None,
+    host_key_console: Path | str | None = None,
 ) -> MachineRecord:
     with inventory.locked_record(selector, "resume") as record:
         try:

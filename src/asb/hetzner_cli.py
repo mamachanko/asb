@@ -1,7 +1,7 @@
 import os
+import re
 import select
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import replace
 from decimal import Decimal
 from enum import StrEnum
@@ -13,6 +13,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from asb.create_runtime import choose_menu, prompt_value
 from asb.hetzner import (
     Offer,
     PublicNetwork,
@@ -27,9 +28,16 @@ from asb.hetzner_provision import (
     OfferChanged,
     OfferSoldOut,
     purchase_hetzner,
+    resume_hetzner,
     tofu_directory,
 )
-from asb.machine import HETZNER_IMAGE, Inventory, MachineError, MachineRecord
+from asb.machine import (
+    HETZNER_IMAGE,
+    Inventory,
+    MachineError,
+    MachineRecord,
+    ProvisionError,
+)
 from asb.setup_display import setup_display
 from asb.ssh_identity import (
     OperatorKey,
@@ -48,6 +56,7 @@ from asb.terminal_ui import (
 )
 
 _CONSOLE_HOST = "console.hetzner.com"
+_CONSOLE_PROJECTS = f"https://{_CONSOLE_HOST}/projects"
 _REVIEW_QUIET_SECONDS = 1.0
 
 
@@ -514,61 +523,98 @@ def create_hetzner(
         typer.echo("Cancelled.")
 
 
-_HOST_IDENTITY_STEPS = (
-    f"Open the server's web console at {_CONSOLE_HOST} and wait for its login banner.",
-    "Save the 'ASB machine' and 'ASB host key' lines in host-key.txt.",
-    "Cloud-init runs independently on the server. ASB verification is pending.",
-)
+def _console_project_id(value: str) -> str:
+    value = value.strip()
+    if re.fullmatch(r"[1-9][0-9]*", value):
+        return value
+    url = re.fullmatch(
+        r"https://console\.hetzner\.(?:com|cloud)/projects/([1-9][0-9]*)(?:/[^?#]*)?",
+        value,
+    )
+    if url is not None:
+        return url[1]
+    raise MachineError("Enter the numeric project ID or its Hetzner Console URL.")
 
 
-def allocation_result(record: MachineRecord, resume_command: str) -> None:
-    fd = current_screen_fd()
-    if fd is None:
-        return
+def _read_console_banner() -> str | None:
+    lines = []
+    for prefix in ("ASB machine", "ASB host key"):
+        value = prompt_value(
+            f"Enter the {prefix} line",
+            detail=("Use the login banner in the authenticated Hetzner Console.",),
+        )
+        if value is None:
+            return None
+        lines.append(f"{prefix} {value.strip().removeprefix(prefix + ' ')}")
+    confirmed = choose_menu(
+        "Trust this Hetzner Console banner?",
+        ("Back", "Verify host identity and continue"),
+        detail=lines,
+    )
+    return "\n".join(lines) if confirmed == 1 else None
+
+
+def verify_allocation(
+    inventory: Inventory,
+    record: MachineRecord,
+    token: str,
+    resume_command: str,
+    *,
+    verbose: bool,
+) -> MachineRecord:
     allocation = record.hetzner
-    assert allocation is not None
-    console = Console(force_terminal=True)
-    with suppress(KeyboardInterrupt):
-        while True:
-            size = output_size()
-            summary = [
-                Text(f"{record.name} allocated on Hetzner Cloud.", "bold #9ae79e"),
-            ]
-            identity = Text(
+    assert allocation is not None and record.provider_id is not None
+    console_url = _CONSOLE_PROJECTS
+    notice = ""
+    while True:
+        choice = choose_menu(
+            "Waiting for host identity",
+            ("Enter console banner", "Set Console project link", "Finish later"),
+            detail=(
+                f"{record.name} allocated on Hetzner Cloud.",
                 f"Project {record.context} · Server {record.provider_id}"
-                f" · {allocation.address}"
+                f" · {allocation.address}",
+                Text(console_url, f"link {console_url}"),
+                "Match the project and server, then open its Console icon.",
+                "Cloud-init runs on the server. ASB verification is pending.",
+                notice or "Wait for the login banner to show both ASB lines.",
+                "To resume from a file, save both lines as host-key.txt.",
+                resume_command,
+            ),
+            footer="↑ ↓ move · Enter or click select · Esc finish later",
+        )
+        if choice in (None, 2):
+            return record
+        if choice == 1:
+            project_id = prompt_value(
+                "Hetzner Console project URL or ID",
+                detail=(
+                    "Copy the URL of the project you confirmed in Hetzner Console.",
+                    f"{_CONSOLE_PROJECTS}/<project-id>/servers",
+                ),
+                validate=_console_project_id,
             )
-            summary.extend(identity.wrap(console, size.columns))
-            instructions = [Text("Waiting for host identity", "bold #c5a1ff")]
-            for step in _HOST_IDENTITY_STEPS:
-                instructions.extend(Text(step).wrap(console, size.columns))
-            resume = [
-                Text("Resume with", "bold"),
-                *Text(resume_command, "#65d8ff").wrap(console, size.columns),
-            ]
-            available = max(0, size.lines - 3)
-            content = [*summary, *instructions, *resume]
-            if len(content) + 3 <= available:
-                content = [*summary, Text(), *instructions, Text(), *resume, Text()]
-            content = content[:available]
-            done = len(content) + 1
-            draw_frame(
-                console,
-                [
-                    *content,
-                    Text("> Done ", "bold black on #65d8ff"),
-                    Text("Enter or click Done · Esc exit", "dim"),
-                ],
-                size,
-            )
-            while size == output_size():
-                if not select.select([fd], [], [], 0.25)[0]:
-                    continue
-                event = read_event(fd)
-                if event in ("activate", "cancel") or (
-                    isinstance(event, Click) and event.y == done and event.x <= 7
-                ):
-                    return
+            if project_id is not None:
+                console_url = (
+                    f"{_CONSOLE_PROJECTS}/{project_id}"
+                    f"/servers/{record.provider_id}/overview"
+                )
+            continue
+        banner = _read_console_banner()
+        if banner is None:
+            continue
+        try:
+            with setup_display(
+                verbose, screen_title="Verifying Hetzner setup"
+            ) as progress:
+                return resume_hetzner(inventory, record.id, token, progress, banner)
+        except ProvisionError as error:
+            allocation = error.record.hetzner
+            assert allocation is not None
+            if allocation.host_public_key is not None:
+                raise
+            record = error.record
+            notice = str(error)
 
 
 def show_allocation(record: MachineRecord) -> None:
@@ -591,5 +637,9 @@ def show_allocation(record: MachineRecord) -> None:
             )
     else:
         typer.echo("Waiting for host identity.")
-        for step in _HOST_IDENTITY_STEPS:
-            typer.echo(step)
+        typer.echo(
+            f"Go to {_CONSOLE_PROJECTS}, choose the project, and select server "
+            f"{record.provider_id}. Open its Console icon and wait for the banner."
+        )
+        typer.echo("Save the 'ASB machine' and 'ASB host key' lines in host-key.txt.")
+        typer.echo("Cloud-init runs on the server. ASB verification is pending.")

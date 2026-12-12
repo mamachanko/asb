@@ -22,7 +22,7 @@ from asb.create_runtime import (
     prompt_value,
 )
 from asb.hetzner import PublicNetwork
-from asb.hetzner_cli import allocation_result, create_hetzner, show_allocation
+from asb.hetzner_cli import create_hetzner, show_allocation, verify_allocation
 from asb.hetzner_guest import GuestSSHError
 from asb.hetzner_setup import last_verified_hetzner_step
 from asb.hetzner_visit import SSH_RECOVERY
@@ -256,8 +256,13 @@ def _create_new(
                         initial_catalog=preparation.offers if preparation else None,
                     )
                     if visual and record is not None:
-                        allocation_result(
-                            record, _resume_allocation_command(ctx, record)
+                        assert preparation is not None
+                        record = verify_allocation(
+                            inventory,
+                            record,
+                            preparation.token,
+                            _resume_allocation_command(ctx, record),
+                            verbose=verbose,
                         )
                 else:
                     docker = docker_target()
@@ -387,7 +392,7 @@ def create(
             raise typer.Exit(1) from error
     if record.backend == "hetzner":
         show_allocation(record)
-        if resume is None:
+        if resume is None and not record.provisioned:
             typer.echo(f"Resume with: {_resume_allocation_command(ctx, record)}")
     else:
         _ready(ctx, record)

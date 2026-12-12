@@ -60,16 +60,18 @@ def guest_session(record: MachineRecord) -> GuestSSH:
     return GuestSSH(record.id, address, identity, allocation.host_public_key)
 
 
-def _pin_guest(record: MachineRecord, console_path: Path | None) -> GuestSSH:
+def _pin_guest(record: MachineRecord, host_key_console: Path | str | None) -> GuestSSH:
     allocation, address = _guest_endpoint(record)
-    if allocation.host_public_key is not None or console_path is None:
+    if allocation.host_public_key is not None or host_key_console is None:
         return guest_session(record)
-    try:
-        banner = console_path.expanduser().read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as error:
-        raise MachineError(
-            f"Cannot read the host key console lines at {console_path}."
-        ) from error
+    banner = host_key_console
+    if isinstance(host_key_console, Path):
+        try:
+            banner = host_key_console.expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise MachineError(
+                f"Cannot read the host key console lines at {host_key_console}."
+            ) from error
     identity = _login_identity(record, allocation)
     ssh = GuestSSH.from_console(record.id, address, identity, banner)
     allocation.host_public_key = ssh.host_public_key
@@ -129,12 +131,12 @@ def last_verified_hetzner_step(record: MachineRecord) -> str | None:
 def _complete_host(
     record: MachineRecord,
     progress: SetupProgress | None,
-    console_path: Path | None,
+    host_key_console: Path | str | None,
 ) -> GuestSSH:
     """Continue by observing cloud-init. Neither this run nor resume starts updates."""
     if progress:
         progress.step("Verifying the recorded SSH host key")
-    ssh = _pin_guest(record, console_path)
+    ssh = _pin_guest(record, host_key_console)
 
     if progress:
         progress.step(
@@ -177,9 +179,10 @@ def _complete_host(
 def complete_hetzner_setup(
     record: MachineRecord,
     progress: SetupProgress | None,
-    console_path: Path | None,
+    host_key_console: Path | str | None,
 ) -> None:
-    ssh = _complete_host(record, progress, console_path)
+    """Verify setup with the pinned key or trusted banner text or file."""
+    ssh = _complete_host(record, progress, host_key_console)
     try:
         agent = furnish_agent(ssh.run, progress)
     except KeyboardInterrupt as error:

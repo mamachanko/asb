@@ -10,13 +10,18 @@ their own machine. The provider API token stays with the provider client.
 ## First connection
 
 1. Match the project, server ID and current SSH address to the machine record.
-   Open the VNC console of that server in the authenticated Hetzner Cloud
-   Console. In a disposable VM, use the hypervisor console for the VM you booted.
+   The guide links to the authenticated Hetzner Console. Choose **Set Console
+   project link** and enter the Console project URL or numeric ID to get a
+   direct link to the server overview. Open the VNC console using the Console
+   icon on that page. In a disposable VM, use the console for the VM you booted.
 2. Read the `ASB machine` and `ASB host key` lines from the login screen. You can read these public lines before logging in. The host key identifies the server. The SSH key you chose during creation identifies you to that server. The
    first line must contain the stable asb ID from the record. The second line
    contains the SHA256 fingerprint of the guest's Ed25519 host public key.
-3. Save both lines in `host-key.txt`. From the same project directory, run
-   `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`.
+3. Choose **Enter console banner** in the guide. Type or paste both lines and
+   choose **Verify host identity and continue**. To finish later, save both
+   lines in `host-key.txt` and run
+   `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`
+   from the same project directory.
    ASB compares the console fingerprint to the candidate key from the SSH probe.
    If the ID or key differs, recheck the selected server and its console.
 4. If monitoring is interrupted after the key is verified, run

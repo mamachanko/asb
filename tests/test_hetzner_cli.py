@@ -403,12 +403,12 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
             "console.hetzner.com",
             "ASB verification is pending",
             "--host-key-console host-key.txt",
-            "Done",
+            "Finish later",
             frame=True,
         )
         assert b"\x1b[?1049l" not in terminal.output
         start = len(terminal.output)
-        terminal.send(b"\r")
+        terminal.click("Finish later")
         terminal.wait_for(
             "Resume with:", "--host-key-console host-key.txt", from_byte=start
         )
@@ -464,6 +464,100 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert fingerprint in stderr
     assert "Unlock the agent" in stderr
     assert json.loads(guest.read_text())["commands"] == commands
+
+
+def test_guided_hetzner_create_can_verify_the_console_banner_without_a_file(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    guest = tmp_path / "guest.json"
+    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
+    key = tmp_path / ".ssh" / "id_ed25519.pub"
+
+    with asb.dashboard(
+        "create",
+        "--backend",
+        "hetzner",
+        "--name",
+        "sandbox",
+        "--ssh-key",
+        str(key),
+        width=80,
+        height=18,
+    ) as terminal:
+        terminal.wait_for("Hetzner Cloud project", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+        terminal.click("Review")
+        terminal.wait_for(
+            "Review machine", "> Create machine", "Enter or click select", frame=True
+        )
+        terminal.click("> Create machine")
+        terminal.wait_for(
+            "Waiting for host identity",
+            "https://console.hetzner.com/projects",
+            "Set Console project link",
+            "--host-key-console host-key.txt",
+            frame=True,
+        )
+        cloud = json.loads(cloud_file.read_text())
+        [server] = cloud["servers"]
+        machine_id = server["labels"]["dev.asb.machine"]
+        record = tmp_path / ".asb" / "machines" / f"{machine_id}.json"
+        terminal.click("Set Console project link")
+        terminal.wait_for("Hetzner Console project URL or ID", frame=True)
+        impostor_url = b"https://console.hetzner.com.evil.example/projects/123"
+        terminal.send(impostor_url + b"\r")
+        terminal.wait_for("Enter the numeric project ID", frame=True)
+        terminal.send(
+            b"\x7f" * len(impostor_url)
+            + b"https://console.hetzner.com/projects/123/servers\r"
+        )
+        terminal.wait_for(
+            f"https://console.hetzner.com/projects/123/servers/{server['id']}/overview",
+            "Enter console banner",
+            frame=True,
+        )
+
+        terminal.click("Enter console banner")
+        terminal.wait_for("Enter the ASB machine line", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Waiting for host identity", frame=True)
+        assert json.loads(guest.read_text())["commands"] == []
+
+        for fingerprint in ("Z", "y"):
+            terminal.click("Enter console banner")
+            terminal.wait_for("Enter the ASB machine line", frame=True)
+            terminal.send(
+                f"ASB machine {machine_id}\rASB host key "
+                f"SHA256:{fingerprint}Hw/12f/yeZbRWRA82CRAFX9qvonoe38vGbXYb2Fc/s\r".encode()
+            )
+            terminal.wait_for(
+                "Trust this Hetzner Console banner?",
+                "Verify host identity and continue",
+                frame=True,
+            )
+            assert not json.loads(record.read_text())["hetzner"]["host_public_key"]
+            terminal.click("Verify host identity and continue")
+            if fingerprint == "Z":
+                terminal.wait_for("Guest SSH host key fingerprint mismatch", frame=True)
+                assert json.loads(guest.read_text())["commands"] == ["keyscan"]
+                assert not json.loads(record.read_text())["hetzner"]["host_public_key"]
+
+        terminal.wait_for("Host ready", "Agent environment ready")
+        assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\x1b[?1049l") == 1
+    assert not (tmp_path / "host-key.txt").exists()
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"]
+    assert json.loads(cloud_file.read_text()) == cloud
+    assert cloud["applies"] == 1
+    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 0, stdout + stderr
+    assert stdout == "agent /home/agent sandbox\n"
+    assert json.loads(guest.read_text())["commands"].count("keyscan") == 2
 
 
 def test_review_changes_offer_and_cancels_with_one_compact_screen(
