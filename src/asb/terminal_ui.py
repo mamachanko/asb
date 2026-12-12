@@ -38,6 +38,23 @@ def supports_interactive_screen() -> bool:
     )
 
 
+def _read_paste(fd: int) -> TypedText | None:
+    end = b"\x1b[201~"
+    data = bytearray()
+    while not data.endswith(end):
+        if not select.select([fd], [], [], 0.25)[0]:
+            return None
+        byte = os.read(fd, 1)
+        if not byte:
+            return None
+        data.extend(byte)
+    # Pasted line endings belong to the field, never to the confirm action.
+    pasted = data[: -len(end)].decode(errors="replace")
+    line = " ".join(pasted.splitlines()).replace("\t", " ")
+    value = "".join(filter(str.isprintable, line))
+    return TypedText(value) if value else None
+
+
 def read_event(fd: int, *, text: bool = False) -> str | Click | TypedText | None:
     data = os.read(fd, 1)
     if data == b"\x1b":
@@ -55,8 +72,14 @@ def read_event(fd: int, *, text: bool = False) -> str | Click | TypedText | None
             return Click(x, y)
         return {64: "up", 65: "down"}.get(button)
     if text:
+        if data == b"\x1b[200~":
+            return _read_paste(fd)
         if data in (b"\x08", b"\x7f"):
             return "backspace"
+        if data in (b"\x1b[D", b"\x1bOD"):
+            return "left"
+        if data in (b"\x1b[C", b"\x1bOC"):
+            return "right"
         if b" " <= data <= b"~" and len(data) == 1:
             return TypedText(data.decode())
         if b"\xc2" <= data <= b"\xf4" and len(data) == 1:
@@ -125,6 +148,17 @@ def interactive_screen() -> Iterator[int]:
         _screen_fd.reset(token)
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         sys.stdout.write(_CLOSE_SCREEN)
+        sys.stdout.flush()
+
+
+@contextmanager
+def bracketed_paste() -> Iterator[None]:
+    sys.stdout.write("\x1b[?2004h")
+    sys.stdout.flush()
+    try:
+        yield
+    finally:
+        sys.stdout.write("\x1b[?2004l")
         sys.stdout.flush()
 
 

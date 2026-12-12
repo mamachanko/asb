@@ -15,7 +15,9 @@ uv run asb machine shell sandbox
 uv run asb machine doctor sandbox
 ```
 
-At **Where should this machine run?**, Enter selects Hetzner Cloud. Select Docker to use a container. Pass `--backend docker` or `--backend hetzner` to skip runtime selection. If you already passed `--name`, the guide uses that name.
+At **Where should this machine run?**, Enter selects Hetzner Cloud. Select Docker to use a container. Pass `--backend docker` or `--backend hetzner` to skip runtime selection.
+
+At **Machine name**, press Enter to accept the highlighted suggestion. Type or paste to replace it, or use the arrow keys and Backspace to edit it in place. Press Esc to go back. Pass `--name` to skip this prompt.
 
 The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 

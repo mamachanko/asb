@@ -88,8 +88,18 @@ def create_terminal(tmp_path):
     return create, binaries
 
 
+@pytest.mark.parametrize(
+    ("keys", "name"),
+    [
+        (b"\r", "sandbox"),
+        (b"trial-name\r", "trial-name"),
+        (b"\x7f\r", "sandbo"),
+        (b"\x1b[D\x7fi\r", "sandbix"),
+        (b"\x1b[C-2\r", "sandbox-2"),
+    ],
+)
 def test_default_hetzner_blocks_before_name_and_back_can_choose_docker(
-    tmp_path, create_terminal
+    tmp_path, create_terminal, keys, name
 ):
     create, binaries = create_terminal
     _executable(
@@ -112,17 +122,30 @@ def test_default_hetzner_blocks_before_name_and_back_can_choose_docker(
         terminal.click("Back to runtimes")
         terminal.wait_for("Where should this machine run?", frame=True)
         terminal.click("Docker · container")
-        terminal.wait_for("Machine name", frame=True)
-        terminal.send(b"trial-name\r")
-        terminal.wait_for(
-            "Create this sandbox?", "trial-name", "test-context", frame=True
-        )
+        terminal.wait_for("Machine name", "sandbox", frame=True)
+        terminal.send(keys)
+        terminal.wait_for("Create this sandbox?", name, "test-context", frame=True)
         terminal.click("Cancel")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
         assert terminal.output.count(b"\x1b[?1049l") == 1
     assert not (tmp_path / "cloud-reads.txt").exists()
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_clearing_docker_name_stays_empty_and_escape_cancels(tmp_path, create_terminal):
+    create, _ = create_terminal
+
+    with create("--backend", "docker") as terminal:
+        terminal.wait_for("Machine name", "sandbox", frame=True)
+        terminal.send(b"\x7f" * len("sandbox") + b"\r")
+        cleared = terminal.wait_for("Machine name", "Name must start", frame=True)
+        assert "sandbox" not in cleared
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=2) == 0
+
     assert not (tmp_path / ".asb").exists()
 
 
