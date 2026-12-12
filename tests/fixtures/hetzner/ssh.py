@@ -39,6 +39,9 @@ def record(command):
     temporary = state_file.with_suffix(f".{os.getpid()}.tmp")
     temporary.write_text(json.dumps(state))
     temporary.replace(state_file)
+    if error := state.get("ssh_errors", {}).get(command):
+        print(error, file=sys.stderr)
+        sys.exit(255)
 
 
 if binary == "ssh-keyscan":

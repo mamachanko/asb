@@ -1401,6 +1401,42 @@ def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner
         assert terminal.process.wait(timeout=5) == 0
 
 
+@pytest.mark.parametrize("check", ["observe", "agent-readiness", "gateway"])
+@pytest.mark.parametrize(
+    ("error", "title", "diagnostic"),
+    [
+        ("Connection closed by remote host", "SSH unreachable", "Retry SSH"),
+        (
+            "Host key verification failed.",
+            "Agent shell unavailable",
+            "Check the selected SSH login key",
+        ),
+    ],
+)
+def test_dashboard_blocks_shell_after_ssh_fails_during_readiness_checks(
+    ready_hetzner, check, error, title, diagnostic
+):
+    asb, cloud_file, guest, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    saved = record.read_bytes()
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, "ssh_errors": {check: error}}))
+
+    with asb.dashboard() as terminal:
+        frame = terminal.wait_for("Last successful check", "Esc close", frame=True)
+        assert title in frame
+        assert diagnostic in frame
+        assert "Open agent shell" not in frame
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+    assert record.read_bytes() == saved
+    commands = json.loads(guest.read_text())["commands"][len(ready["commands"]) :]
+    assert commands[0] == "agent-policy"
+    assert commands[-1] == check
+    assert "agent-shell" not in commands
+
+
 @pytest.mark.parametrize("height", [18, 20, 25])
 def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(
     ready_hetzner, height
