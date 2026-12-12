@@ -398,7 +398,7 @@ def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner
         assert terminal.process.wait(timeout=5) == 0
 
 
-def test_purchase_resume_recovers_the_same_server_across_processes(
+def test_purchase_resume_recovers_host_and_agent_across_processes(
     tmp_path, subprocess_cloud
 ):
     asb, cloud_file = subprocess_cloud
@@ -439,13 +439,48 @@ def test_purchase_resume_recovers_the_same_server_across_processes(
 
     previous = json.loads(guest.read_text())
     assert previous["commands"] == ["keyscan", "observe", "observe"]
-    guest.write_text(json.dumps({**previous, "mode": "completed"}))
-    for _ in range(2):
-        code, stdout, stderr = asb("create", "--resume", "sandbox")
-        assert code == 0, stdout + stderr
-        assert "914" in stdout
-        assert "Host ready" in stdout
-        assert "Reboot pending" in stdout
+    failure = "yq release checksum mismatch."
+    guest.write_text(
+        json.dumps(
+            {
+                **previous,
+                "mode": "completed",
+                "agent_ready": False,
+                "furnish_error": failure,
+            }
+        )
+    )
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "Agent environment incomplete" in stderr
+    assert failure in stderr
+    assert "Last verified: Host ready" in stderr
+    resume_line = next(
+        line for line in stderr.splitlines() if line.startswith("Resume with:")
+    )
+    assert resume_line.endswith(f"asb machine create --resume {machine_id}")
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stderr
+    incomplete = json.loads(stdout)
+    assert incomplete["provider_id"] == "914"
+    assert incomplete["setup_step"] == "baseline"
+    assert incomplete["readiness"] == "failed"
+    assert failure in incomplete["setup_detail"]
+
+    previous = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**previous, "furnish_error": None}))
+    code, stdout, stderr = asb("create", "--resume", "sandbox", "--verbose")
+    assert code == 0, stdout + stderr
+    assert "914" in stdout
+    assert "Host ready" in stdout
+    assert "Agent environment ready" in stdout
+    assert "Reboot pending" in stdout
+    assert "yq 4.52.2 installed." in stderr
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 0, stdout + stderr
+    assert "Agent environment ready" in stdout
+    assert "Install agent tools" not in stderr
     assert json.loads(guest.read_text())["commands"] == [
         "keyscan",
         "observe",
@@ -453,9 +488,20 @@ def test_purchase_resume_recovers_the_same_server_across_processes(
         "observe",
         "admin-policy",
         "agent-policy",
+        "agent-readiness",
+        "agent-dependencies",
+        "agent-install",
         "observe",
         "admin-policy",
         "agent-policy",
+        "agent-readiness",
+        "agent-dependencies",
+        "agent-install",
+        "agent-readiness",
+        "observe",
+        "admin-policy",
+        "agent-policy",
+        "agent-readiness",
     ]
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
@@ -463,7 +509,8 @@ def test_purchase_resume_recovers_the_same_server_across_processes(
     assert status["backend"] == "hetzner"
     assert status["provider_id"] == "914"
     assert status["state"] == "running"
-    assert status["setup_step"] in {"baseline", "ready"}
+    assert status["setup_step"] == "ready"
+    assert status["readiness"] == "ready"
     assert status["checked_at"] is not None
     assert json.loads(cloud_file.read_text()) == cloud
     for path in (tmp_path / ".asb").rglob("*"):

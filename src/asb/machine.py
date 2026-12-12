@@ -115,6 +115,7 @@ class HetznerAllocation:
     host_verified_at: str | None = None
     last_visit_success_at: str | None = None
     reboot_pending: bool | None = None
+    agent_verified_at: str | None = None
 
 
 @dataclass
@@ -373,6 +374,7 @@ def _valid_provider_record(record: MachineRecord) -> bool:
             for value in (
                 allocation.host_public_key,
                 allocation.host_verified_at,
+                allocation.agent_verified_at,
                 allocation.last_visit_success_at,
             )
         )
@@ -589,7 +591,9 @@ def status_machine(inventory: Inventory, selector: str) -> MachineStatus:
             if state == "missing" and record.step == "intent"
             else state,
             setup_step=record.step,
-            setup_detail=None if record.provisioned else record.setup_detail,
+            setup_detail=record.setup_detail
+            if record.error or not record.provisioned
+            else None,
             readiness=record.readiness,
             checked_at=record.checked_at,
         )

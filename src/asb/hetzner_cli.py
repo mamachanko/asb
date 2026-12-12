@@ -217,6 +217,10 @@ def show_allocation(record: MachineRecord) -> None:
         typer.echo(f"Host ready · verified at {allocation.host_verified_at}")
         if allocation.reboot_pending:
             typer.echo("Reboot pending after security updates.")
+        if record.step == "ready" and allocation.agent_verified_at:
+            typer.echo(
+                f"Agent environment ready · verified at {allocation.agent_verified_at}"
+            )
     else:
         typer.echo(
             "In the authenticated Hetzner Console, open this server and wait for its "

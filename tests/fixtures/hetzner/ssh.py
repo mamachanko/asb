@@ -69,7 +69,23 @@ else:
         record(f"{role}-policy")
     elif "Worktrunk Bash function is missing" in command:
         assert role == "agent"
-        record("agent-environment")
+        assert "--login -ic" in command
+        record("agent-readiness")
+        if not state.get("agent_ready", True):
+            print("Worktrunk Bash function is missing.", file=sys.stderr)
+            sys.exit(1)
+    elif "asb-agent-dependencies-" in command:
+        assert role == "admin"
+        record("agent-dependencies")
+    elif "Install" in command and "install_tool" in command:
+        assert role == "agent"
+        record("agent-install")
+        if state.get("furnish_error"):
+            print(state["furnish_error"], file=sys.stderr)
+            sys.exit(1)
+        state["agent_ready"] = True
+        state_file.write_text(json.dumps(state))
+        print("yq 4.52.2 installed.")
     elif "_gateway" in command and "install" in command and command.endswith("observe"):
         assert role == "agent"
         record("gateway")

@@ -190,6 +190,9 @@ def furnish_agent(
             result = run(user, command, timeout=timeout)
         except GuestSSHError as error:
             return ReadinessCheck(_NAME, None, f"{step}: {error}")
+        if progress is not None:
+            for line in result.stdout.splitlines():
+                progress.output(line)
         if result.returncode:
             return ReadinessCheck(_NAME, False, f"{step}: {_detail(result)}")
         if progress is not None:

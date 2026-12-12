@@ -20,7 +20,7 @@ from asb.hetzner import (
 )
 from asb.hetzner_first_boot import first_boot_cloud_config
 from asb.hetzner_guest import GuestIdentity, GuestSSH, render_guest_cloud_config
-from asb.hetzner_setup import complete_hetzner_host, guest_session
+from asb.hetzner_setup import complete_hetzner_setup, guest_session
 from asb.machine import (
     HETZNER_IMAGE,
     HetznerAllocation,
@@ -476,7 +476,7 @@ def resume_hetzner(
             if progress:
                 progress.step("Reconciling the recorded Hetzner purchase")
             _reconcile(record, token, _OpenTofu(record, token), initialize=True)
-            complete_hetzner_host(record, progress, host_key_console)
+            complete_hetzner_setup(record, progress, host_key_console)
         except (KeyboardInterrupt, MachineError) as error:
             raise _setup_failure(record, error) from error
     return record
