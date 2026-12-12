@@ -31,11 +31,11 @@ Install OpenTofu and OpenSSH. Put `tofu`, `ssh`, `ssh-keyscan`, and `ssh-keygen`
 
 In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the project, name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
 
-Confirm in the Hetzner Console that the project issued the token you loaded for this review. The review shows the public token prefix you can compare with Hetzner Console activity. The Cloud API does not expose the project name. Enter `y` at **Purchase this VPS?** to attest to that check and authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
+Confirm in the Hetzner Console that the project issued the token you loaded for this review. The review shows the public identifier prefix for tokens in Hetzner's documented format. The Cloud API does not expose the project name. Enter `y` at **Purchase this VPS?** to attest to that check and authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply the backend, name, and both environment variables. A read-only token is sufficient.
 
 After allocation, verify the host key using the two login banner lines from the authenticated Hetzner Console. Save the lines in `host-key.txt` and run `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`. ASB saves the verified host key, verifies cloud-init and package setup, then furnishes the agent login. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
 
-If setup stops, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. If the purchase response was lost, restore the same token used at review until ASB reconciles the recorded purchase and OpenTofu binding. After the host key is pinned, resume uses the saved key and checks the guest before continuing. ASB reports Host and Agent environment readiness separately. If furnishing fails, use the printed resume command to retry on the same host.
+If setup stops, run `asb machine create --resume NAME_OR_ID` in the same project directory with a token for the original Hetzner project. If the purchase response was lost, ASB can reconcile the recorded purchase with a valid token for the original project after verifying the owned resources and OpenTofu binding. If the offer can be reviewed and retried, ASB requires the token bound to the pending purchase and a new confirmation. After the host key is pinned, resume uses the saved key and checks the guest before continuing. ASB reports Host and Agent environment readiness separately. If furnishing fails, use the printed resume command to retry on the same host.
 
 ### Find the resources for cleanup
 
@@ -67,7 +67,7 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
-Incomplete setup shows its stage or the saved failure and a command to resume setup. The `baseline` checkpoint means setup completed, even if readiness verification failed afterward.
+Incomplete setup shows its stage or the saved failure and a command to resume setup. For Docker, `baseline` means setup completed and readiness verification can be retried. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
 
 Use `--json` for a single JSON object on stdout.
 
@@ -93,7 +93,7 @@ Status exits with `0` on success, including stopped containers, incomplete setup
 
 ## Create from a script
 
-In guided creation, press Enter to accept the preview. Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Completed operations collapse to their names and durations. On failure, the terminal keeps the tail and prints the error and resume command. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream the full setup output.
+In guided creation, press Enter to accept the preview. Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Completed operations collapse to their names and durations. On failure, the terminal keeps the tail and prints the error and resume command. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream progress on stderr. Hetzner setup filters provider and guest output before displaying it.
 
 Specify the Docker backend and name to create without prompts.
 

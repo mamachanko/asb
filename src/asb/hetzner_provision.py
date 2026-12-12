@@ -400,7 +400,7 @@ def _verify_purchase_token(record: MachineRecord, token: str) -> None:
     if digest and not hmac.compare_digest(digest, _token_digest(record.id, token)):
         raise MachineError(
             "Restore the HCLOUD_TOKEN used for the purchase review in "
-            f"{record.context!r} before continuing."
+            f"{record.context!r}, then review a current offer for {record.name!r}."
         )
 
 
@@ -409,7 +409,8 @@ def _reconcile(
 ) -> MachineRecord:
     allocation = record.hetzner
     assert allocation is not None
-    _verify_purchase_token(record, token)
+    if allocation.purchase_state in {"confirmed", "rejected"}:
+        _verify_purchase_token(record, token)
     server = get_owned_server(record, token)
     if allocation.purchase_state in {"confirmed", "rejected"} and server is None:
         raise MachineError(

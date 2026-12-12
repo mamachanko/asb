@@ -336,6 +336,8 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     assert "PASS  Host" in stdout
     assert "PASS  Agent environment" in stdout
     assert "FAIL  OpenClaw gateway" in stdout
+    assert "asb openclaw install sandbox" in stderr
+    assert "machine create --resume" not in stderr
 
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
@@ -419,6 +421,20 @@ def test_hetzner_commands_keep_saved_status_during_an_ssh_timeout(ready_hetzner)
     assert code == 0, stderr
     assert stdout == "agent /home/agent sandbox\n"
     assert cloud_file.read_text() == cloud
+
+
+def test_shell_requires_a_nonempty_host_verification_timestamp(tmp_path, ready_hetzner):
+    asb, _, guest, machine_id = ready_hetzner
+    record = tmp_path / ".asb" / "machines" / f"{machine_id}.json"
+    value = json.loads(record.read_text())
+    value["hetzner"]["host_verified_at"] = ""
+    record.write_text(json.dumps(value))
+    previous = guest.read_text()
+
+    code, stdout, stderr = asb("shell", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "machine create --resume" in stderr
+    assert guest.read_text() == previous
 
 
 def test_hetzner_shell_checks_the_recorded_network_before_ssh(ready_hetzner):
@@ -630,7 +646,9 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
         assert b"guest-private-secret" not in terminal.output
 
 
-def test_unresolved_purchase_requires_the_same_project_token(subprocess_cloud):
+def test_uncertain_purchase_can_reconcile_owned_resources_with_a_rotated_token(
+    subprocess_cloud,
+):
     asb, cloud_file = subprocess_cloud
     code, transcript, _ = asb(
         "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
@@ -645,9 +663,37 @@ def test_unresolved_purchase_requires_the_same_project_token(subprocess_cloud):
         "create", "--resume", "sandbox", token="other-project-token"
     )
     assert code == 1, stdout + stderr
-    assert "Restore the HCLOUD_TOKEN used for the purchase review" in stderr
+    assert "Cannot establish ownership of an allocated server" in stderr
     assert "other-project-token" not in stdout + stderr
+
+    code, stdout, stderr = asb("create", "--resume", "sandbox", token="rotated-token")
+    assert code == 1, stdout + stderr
+    assert "Open this server in the authenticated Hetzner Console" in stderr
+    code, stdout, stderr = asb("status", "sandbox", "--json", token="rotated-token")
+    assert code == 0, stdout + stderr
+    status = json.loads(stdout)
+    assert (status["provider_id"], status["setup_step"]) == ("914", "allocated")
     assert cloud_file.read_text() == cloud
+
+
+def test_pre_apply_purchase_cannot_be_retried_with_another_project_token(
+    subprocess_cloud,
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "price-after-plan"}))
+    args = ("create", "--backend", "hetzner", "--name", "sandbox")
+    code, transcript, _ = asb(*args, answers="\ny\n\nn\n")
+    assert code == 0, transcript
+    assert "Offer changed" in transcript
+    assert "Cancelled." in transcript
+
+    code, transcript, _ = asb(*args, token="other-project-token", answers="\ny\n")
+    assert code == 1, transcript
+    assert "Restore the HCLOUD_TOKEN used for the purchase review" in transcript
+    assert "review a current offer" in " ".join(transcript.split())
+    assert "other-project-token" not in transcript
+    assert json.loads(cloud_file.read_text())["applies"] == 0
 
 
 def test_purchase_resume_recovers_host_and_agent_across_processes(

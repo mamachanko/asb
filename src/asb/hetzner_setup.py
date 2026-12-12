@@ -101,7 +101,7 @@ def observe_host(record: MachineRecord, ssh: GuestSSH) -> ReadinessCheck:
 def last_verified_hetzner_step(record: MachineRecord) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
-    if allocation.host_verified_at:
+    if record.provisioned:
         return f"Host ready · {allocation.host_verified_at}"
     if record.step == "packages":
         return "Cloud-init and Ubuntu security updates"

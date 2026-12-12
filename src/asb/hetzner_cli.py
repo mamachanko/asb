@@ -90,7 +90,7 @@ def _review(
     )
     table.add_row("Hetzner project (operator label)", project_label)
     # Hetzner documents the first 32 characters of its 64-character tokens as
-    # a public identifier that can be compared with the Console's activity log.
+    # a public identifier separate from the secret portion.
     if key is not None and len(token) == 64 and token.isascii() and token.isalnum():
         table.add_row("Public API token prefix", token[:32])
     table.add_row("Available offer", f"{_location(offer)} · {offer.server_type}")
@@ -214,7 +214,7 @@ def show_allocation(record: MachineRecord) -> None:
     typer.echo(f"  Address     {allocation.address}")
     typer.echo(f"  Record      {record.path}")
     typer.echo(f"  OpenTofu    {tofu_directory(record)}")
-    if allocation.host_verified_at:
+    if record.provisioned:
         typer.echo(f"Host ready · verified at {allocation.host_verified_at}")
         if allocation.reboot_pending:
             typer.echo("Reboot pending after security updates.")

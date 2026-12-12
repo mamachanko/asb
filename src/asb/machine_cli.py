@@ -629,12 +629,16 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         detail = f" · {check.detail}" if check.detail else ""
         typer.echo(f"  {result}  {check.name}{detail}")
     if not diagnosis.passed:
-        if diagnosis.recovery == "ssh":
+        if "ssh" in diagnosis.recovery:
             typer.echo(SSH_RECOVERY, err=True)
-        elif diagnosis.recovery == "setup":
+        elif "setup" in diagnosis.recovery:
             command = _command(ctx, "create", "--resume", record.id)
             typer.echo(f"{record.name} needs setup. Resume with: {command}", err=True)
         else:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
+        if "openclaw" in diagnosis.recovery:
+            project = ("--project", str(inventory.root)) if ctx.obj is not None else ()
+            command = asb_command("openclaw", *project, "install", record.name)
+            typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")

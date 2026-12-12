@@ -14,6 +14,7 @@ from asb.machine import (
     MachineError,
     MachineRecord,
     ReadinessCheck,
+    RecoveryAction,
     _save,
 )
 from asb.openclaw import GATEWAY, observe_openclaw
@@ -54,7 +55,13 @@ def _last_success(record: MachineRecord) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
     return max(
-        filter(None, (allocation.last_visit_success_at, allocation.host_verified_at)),
+        filter(
+            None,
+            (
+                allocation.last_visit_success_at,
+                allocation.host_verified_at if record.provisioned else None,
+            ),
+        ),
         default=None,
     )
 
@@ -109,7 +116,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         visit,
         provider=ReadinessCheck("Hetzner", running, server["status"].capitalize()),
     )
-    if not running or not allocation.host_verified_at:
+    if not running or not record.provisioned:
         return visit
 
     try:
@@ -167,9 +174,14 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
         check.passed is True or (check is visit.gateway and visit.gateway_absent)
         for check in checks
     )
+    recovery: list[RecoveryAction] = []
     if visit.ssh_unreachable:
-        return MachineDiagnosis(checks, passed, "ssh")
-    return MachineDiagnosis(checks, passed, None if record.setup_complete else "setup")
+        recovery.append("ssh")
+    elif not record.setup_complete:
+        recovery.append("setup")
+    if visit.gateway.passed is False:
+        recovery.append("openclaw")
+    return MachineDiagnosis(checks, passed, tuple(recovery))
 
 
 def open_hetzner_shell(record: MachineRecord, *, terminal: bool) -> int:

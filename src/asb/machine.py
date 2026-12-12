@@ -81,11 +81,14 @@ class ReadinessCheck:
     detail: str
 
 
+type RecoveryAction = Literal["setup", "ssh", "openclaw"]
+
+
 @dataclass(frozen=True)
 class MachineDiagnosis:
     checks: tuple[ReadinessCheck, ...]
     passed: bool
-    recovery: Literal["setup", "ssh"] | None = None
+    recovery: tuple[RecoveryAction, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -173,7 +176,7 @@ class MachineRecord:
     @property
     def provisioned(self) -> bool:
         if self.hetzner is not None:
-            return self.hetzner.host_verified_at is not None
+            return bool((self.hetzner.host_verified_at or "").strip())
         return self.step in ("baseline", "ready")
 
     @property
@@ -1072,7 +1075,7 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
         return MachineDiagnosis(
             tuple(checks),
             all(check.passed for check in checks),
-            "setup" if any(check.passed is None for check in checks) else None,
+            ("setup",) if any(check.passed is None for check in checks) else (),
         )
 
 

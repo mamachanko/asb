@@ -554,7 +554,7 @@ def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
                 ),
             ],
             passed=False,
-            recovery="setup",
+            recovery=("setup",),
         )
 
     monkeypatch.setattr(machine_cli, "doctor_machine", check)
@@ -608,7 +608,7 @@ def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
                 )
             ],
             passed=False,
-            recovery=None,
+            recovery=(),
         )
 
     monkeypatch.setattr(machine_cli, "doctor_machine", check)

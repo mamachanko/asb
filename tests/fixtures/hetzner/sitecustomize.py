@@ -13,14 +13,19 @@ root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 def simulate_provider(req, *, timeout):
     assert timeout > 0
     assert req.get_method() == "GET"
-    assert req.get_header("Authorization") == "Bearer fixture-token"
+    bearer = req.get_header("Authorization")
+    assert bearer in {
+        "Bearer fixture-token",
+        "Bearer rotated-token",
+        "Bearer other-project-token",
+    }
     url = urlsplit(req.full_url)
     assert (url.scheme, url.netloc) == ("https", "api.hetzner.cloud")
     path = url.path.removeprefix("/v1/")
     if path in {"servers", "firewalls"}:
         data = json.loads((root / "cloud.json").read_text())
         query = parse_qs(url.query)
-        resources = data[path]
+        resources = [] if bearer == "Bearer other-project-token" else data[path]
         if "name" in query:
             resources = [
                 resource
