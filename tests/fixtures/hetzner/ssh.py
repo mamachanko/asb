@@ -95,7 +95,12 @@ else:
         assert role == "admin"
         assert command.endswith("observe /var/lib/asb/first-boot")
         record("observe")
-        if state["mode"] == "disconnect" and commands.count("observe") > 1:
+        attempt = commands.count("observe")
+        observe_errors = state.get("observe_errors", [])
+        if attempt <= len(observe_errors):
+            print(observe_errors[attempt - 1], file=sys.stderr)
+            sys.exit(255)
+        if state["mode"] == "disconnect" and attempt > 1:
             print("Connection closed during package verification", file=sys.stderr)
             sys.exit(255)
         if state["mode"] == "failed":

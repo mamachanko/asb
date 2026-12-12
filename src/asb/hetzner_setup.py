@@ -10,6 +10,7 @@ from asb.hetzner_guest import (
     GuestIdentity,
     GuestSSH,
     GuestSSHError,
+    GuestSSHTransientConnectError,
     verify_guest_access,
 )
 from asb.machine import (
@@ -148,9 +149,14 @@ def _complete_host(
         progress.step(
             "Waiting for cloud-init and checking security updates", polling=True
         )
+    try:
+        boot = observe_first_boot(ssh.run)
+    except GuestSSHTransientConnectError:
+        time.sleep(1)
+        boot = observe_first_boot(ssh.run)
+
     previous_output = ()
     while True:
-        boot = observe_first_boot(ssh.run)
         detail = _boot_detail(boot)
         if progress:
             progress.checked(detail)
@@ -163,6 +169,7 @@ def _complete_host(
         if boot.state != "active":
             raise MachineError(f"Guest first boot {boot.state}: {detail}")
         time.sleep(2)
+        boot = observe_first_boot(ssh.run)
 
     if record.step == "allocated":
         record.step = "packages"

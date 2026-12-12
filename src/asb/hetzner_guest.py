@@ -5,6 +5,7 @@ import binascii
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -180,6 +181,10 @@ class GuestSSHError(MachineError):
     """The SSH transport could not authenticate or reach a guest."""
 
 
+class GuestSSHTransientConnectError(GuestSSHError):
+    """SSH was refused or reset before authentication."""
+
+
 def _scan_host_key(address: str, port: int, timeout: float) -> str | None:
     try:
         result = _ssh_process(
@@ -326,12 +331,22 @@ class GuestSSH:
         output: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         with self._command(user, "-T", command) as (argv, env):
+            # Keep the connection diagnostics used below independent of locale.
+            env = dict(os.environ if env is None else env, LC_ALL="C")
             result = _ssh_process(
                 argv, self.address, timeout=timeout, output=output, env=env
             )
         if result.returncode == 255:
+            error_type = GuestSSHError
+            endpoint = f"{self.address} port {self.port}"
+            if not result.stdout and result.stderr.strip() in (
+                f"ssh: connect to host {endpoint}: Connection refused",
+                "kex_exchange_identification: read: Connection reset by peer\n"
+                f"Connection reset by {endpoint}",
+            ):
+                error_type = GuestSSHTransientConnectError
             detail = scrub_setup_detail(result.stderr).splitlines()
-            raise GuestSSHError(
+            raise error_type(
                 f"Guest SSH failed for {user}@{self.address}: "
                 f"{detail[-1] if detail else 'connection failed'}"
             )

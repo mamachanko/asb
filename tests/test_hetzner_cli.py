@@ -757,6 +757,58 @@ def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
     assert stdout == "agent /home/agent sandbox\n"
 
 
+@pytest.mark.parametrize(
+    ("connection_error", "failures", "attempts", "expected_code"),
+    [
+        ("ssh: connect to host {address} port 22: Connection refused", 1, 2, 0),
+        (
+            "kex_exchange_identification: read: Connection reset by peer\n"
+            "Connection reset by {address} port 22",
+            1,
+            2,
+            0,
+        ),
+        ("ssh: connect to host {address} port 22: Connection refused", 2, 2, 1),
+        ("admin@{address}: Permission denied (publickey).", 1, 1, 1),
+    ],
+    ids=["restart-refused", "restart-reset", "still-unavailable", "auth-rejected"],
+)
+def test_hetzner_creation_retries_transient_ssh_once_after_key_discovery(
+    tmp_path, subprocess_cloud, connection_error, failures, attempts, expected_code
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    guest = tmp_path / "guest.json"
+    observe_errors = [connection_error.format(address="192.0.2.10")] * failures
+    guest.write_text(
+        json.dumps(
+            {"mode": "completed", "commands": [], "observe_errors": observe_errors}
+        )
+    )
+
+    code, transcript, stderr = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+
+    assert code == expected_code, transcript + stderr
+    cloud = json.loads(cloud_file.read_text())
+    [server] = cloud["servers"]
+    assert cloud["applies"] == 1
+    record, _ = _deletion_paths(cloud_file, server["labels"]["dev.asb.machine"])
+    assert json.loads(record.read_text())["hetzner"]["host_public_key"]
+    commands = json.loads(guest.read_text())["commands"]
+    assert commands.count("keyscan") == 1
+    assert commands.count("observe") == attempts
+    if expected_code == 0:
+        assert "Host ready" in transcript
+        assert "Agent environment ready" in transcript
+    else:
+        assert "Last verified: SSH host key" in transcript
+        assert f"create --resume {record.stem}" in transcript
+        assert commands == ["keyscan"] + ["observe"] * attempts
+
+
 @pytest.fixture
 def unpinned_hetzner(tmp_path, subprocess_cloud):
     asb, cloud_file = subprocess_cloud
