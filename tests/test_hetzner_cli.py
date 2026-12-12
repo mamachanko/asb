@@ -1256,6 +1256,19 @@ def test_codex_device_login_streams_guest_output_and_exit_status(ready_hetzner):
     assert "Follow the device sign-in instructions" in stdout
 
 
+def test_text_setup_points_to_the_agent_shell_without_prompting(ready_hetzner):
+    asb, _, guest, _ = ready_hetzner
+    with asb.dashboard("create", "--resume", "sandbox", term="dumb") as terminal:
+        terminal.wait_for("Agent environment ready", "asb machine shell sandbox")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b[?1049h" not in terminal.output
+    before = json.loads(guest.read_text())["commands"]
+    assert "agent-shell" not in before
+    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 0, stdout + stderr
+    assert stdout == "agent /home/agent sandbox\n"
+
+
 def test_hetzner_selector_opens_the_saved_agent_login_in_a_fresh_process(ready_hetzner):
     asb, _, _, machine_id = ready_hetzner
     for selector in ("sandbox", machine_id):
