@@ -1116,3 +1116,16 @@ def test_first_boot_failure_preserves_the_pinned_allocation(tmp_path, subprocess
         "observe",
     ]
     assert json.loads(cloud_file.read_text()) == cloud
+
+
+def test_delete_guides_hetzner_operator_to_exact_cleanup_plan(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    before = cloud_file.read_bytes()
+    code, stdout, stderr = asb("delete", "sandbox", "--plan")
+    assert code == 1 and not stdout
+    assert "OpenTofu" in stderr and "plan -destroy" in stderr
+    assert machine_id in stderr
+    cloud = json.loads(before)
+    assert f"server {cloud['servers'][0]['id']}" in stderr
+    assert f"firewall {cloud['firewalls'][0]['id']}" in stderr
+    assert cloud_file.read_bytes() == before

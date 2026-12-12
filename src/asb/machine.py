@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import uuid
@@ -676,6 +677,28 @@ def plan_deletion(
         )
     record = matches[0]
     _verify_inventory(inventory, record.inventory_id)
+    if record.backend == "hetzner":
+        from asb.hetzner_provision import tofu_directory
+
+        allocation = record.hetzner
+        assert allocation is not None
+        if record.provider_id is None or allocation.firewall_id is None:
+            raise MachineError(
+                f"Hetzner allocation for {record.name} needs reconciliation. "
+                f"Run 'asb machine create --resume {record.id}' before cleanup."
+            )
+        directory = f"-chdir={tofu_directory(record)}"
+        preview = shlex.join(
+            ["tofu", directory, "plan", "-destroy", "-out=cleanup.tfplan"]
+        )
+        raise MachineError(
+            f"{record.name} is managed by OpenTofu in Hetzner project {record.context}. "
+            "ASB's delete command currently supports Docker only.\n"
+            f"Preview cleanup: {preview}\n"
+            f"Match server {record.provider_id} and firewall {allocation.firewall_id} "
+            "before applying the plan. Check assigned Primary IPs in the Console. "
+            "The machine is still recorded and may still incur charges."
+        )
     info = _inspect(record)
     native_id = record.provider_id if info is None else info["Id"]
     if native_id is None:
