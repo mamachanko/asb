@@ -32,6 +32,21 @@ To check the first key against the console, save the `ASB machine` and
 `asb machine create --resume NAME_OR_ID --host-key-console host-key.txt`.
 ASB checks the stable ASB ID and the Ed25519 fingerprint before login.
 
+## Follow setup
+
+Cloud-init prepares the guest and runs the first security update. ASB checks
+both results over SSH. Package messages appear in batches as ASB polls the
+guest. A quiet interval can mean the current package is still installing.
+
+If Ubuntu requests a restart during setup, ASB saves a checkpoint and waits
+for the server to return with the same SSH identity and a new boot ID. If you
+lose the connection, resume from the same inventory. ASB checks the saved
+restart before continuing. If the server never restarts, inspect it in
+Hetzner Console before restarting it manually and resuming.
+
+Once the host and agent checks pass, press Enter to open the agent shell or
+Esc to finish. You can also click either action.
+
 ## Verify both roles
 
 `verify_guest_access` uses separate SSH connections for `admin` and `agent`.

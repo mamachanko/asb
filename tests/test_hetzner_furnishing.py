@@ -1,4 +1,5 @@
 import subprocess
+from unittest.mock import Mock, call
 
 from asb.hetzner_furnishing import furnish_agent, observe_agent
 from asb.hetzner_guest import GuestSSHError
@@ -7,7 +8,7 @@ from asb.hetzner_guest import GuestSSHError
 def test_agent_install_failure_has_an_independent_result_and_can_resume():
     calls = []
 
-    def run(user, command, *, timeout):
+    def run(user, command, *, timeout, output=None):
         calls.append((user, command))
         if "apt-get" in command:
             assert user == "admin"
@@ -25,12 +26,19 @@ def test_agent_install_failure_has_an_independent_result_and_can_resume():
         ready = sum("install_tool" in command for _, command in calls) >= 2
         return subprocess.CompletedProcess(command, int(not ready), "", "Codex missing")
 
-    incomplete = furnish_agent(run)
+    progress = Mock()
+    incomplete = furnish_agent(run, progress)
+    progress.verified.assert_called_once_with("System dependencies installed")
     assert incomplete.name == "Agent environment"
     assert incomplete.passed is False
     assert "Codex checksum mismatch" in incomplete.detail
 
-    verified = furnish_agent(run)
+    progress.reset_mock()
+    verified = furnish_agent(run, progress)
+    assert progress.verified.call_args_list == [
+        call("System dependencies installed"),
+        call("Agent tools and configuration installed"),
+    ]
     assert verified.name == "Agent environment"
     assert verified.passed is True
     assert calls[-1][0] == "agent"

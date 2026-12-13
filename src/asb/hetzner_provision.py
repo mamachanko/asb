@@ -31,6 +31,7 @@ from asb.hetzner_guest import (
     GuestSSHIdentityError,
     render_guest_cloud_config,
 )
+from asb.hetzner_map import location_name
 from asb.hetzner_setup import (
     ExistingMachineRebootRequired,
     HetznerSetupInterrupted,
@@ -579,7 +580,7 @@ def purchase_hetzner(
             if previous.firewall_id is not None:
                 allocation.firewall_id = _verified_firewall(record, allocation, token)
             if progress:
-                progress.step("Preparing the Hetzner allocation")
+                progress.step(f"Preparing to create {name} on Hetzner")
             tofu.directory.mkdir(parents=True, mode=0o700, exist_ok=True)
             _write_config(record, allocation, key)
             tofu.init()
@@ -593,7 +594,8 @@ def purchase_hetzner(
             allocation.purchase_state = "applying"
             _save(record)
             if progress:
-                progress.step("Allocating the reviewed Hetzner server")
+                progress.verified("Creation plan checked")
+                progress.step(f"Creating {name} in {location_name(offer.location)}")
             if (
                 not tofu.apply()
                 and get_owned_server(record, token) is None
@@ -622,7 +624,7 @@ def resume_hetzner(
     with inventory.locked_record(selector, "resume", stable_id_only=True) as record:
         try:
             if progress:
-                progress.step("Checking the recorded Hetzner machine")
+                progress.step(f"Checking {record.name} on Hetzner")
             _reconcile(record, token, _OpenTofu(record, token, progress), resuming=True)
         except KeyboardInterrupt as error:
             raise _setup_failure(record, error) from error

@@ -6,16 +6,19 @@ from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from threading import Event, Lock, Thread
 from typing import Literal
 
 import typer
 from rich.console import Console, Group
+from rich.control import Control
 from rich.live import Live
 from rich.spinner import Spinner
 from rich.text import Text
 
 from asb.machine import ProvisionError, SetupProgress
-from asb.terminal_ui import clear_screen, current_screen_fd
+from asb.setup_output import scrub_setup_detail
+from asb.terminal_ui import current_screen_fd, draw_frame, output_size
 
 _Outcome = Literal["completed", "failed", "paused"]
 
@@ -27,7 +30,6 @@ class _Operation:
     polling: bool
     tail: deque[str] = field(default_factory=lambda: deque(maxlen=4))
     last_output: float | None = None
-    last_check: float | None = None
     observation: str | None = None
     ended: float | None = None
     outcome: _Outcome = "completed"
@@ -52,14 +54,10 @@ class _Operation:
         if self.ended is not None and self.outcome == "completed":
             return Group(header)
         details = list(self.tail)
-        if self.ended is None:
-            if self.polling:
-                if self.last_check is not None:
-                    details.append(f"Last checked {int(now - self.last_check)}s ago")
-            else:
-                last = self.started if self.last_output is None else self.last_output
-                if now - last >= 30:
-                    details.append(f"No new output for {int(now - last)}s")
+        if self.ended is None and not self.polling:
+            last = self.started if self.last_output is None else self.last_output
+            if now - last >= 30:
+                details.append(f"No new output for {int(now - last)}s")
         return Group(
             header,
             *(
@@ -69,48 +67,139 @@ class _Operation:
         )
 
 
+_BLUE, _GREEN, _INK, _MUTED = "#65d8ff", "#9ae79e", "#e9f4f4", "#9bb6bd"
+
+
+class _SetupScreen:
+    """Animate in the existing picker screen, without clearing it between ticks."""
+
+    def __init__(self, console: Console, title: str, verbose: bool):
+        self.console = console
+        self.title = title
+        self.verbose = verbose
+        self.spinner = Spinner("dots", style=_BLUE)
+        self.active: _Operation | None = None
+        self.confirmed: list[str] = []
+        self.active_row = 0
+        self.last_size: os.terminal_size | None = None
+        self.pending: deque[str] = deque(maxlen=32)
+        self.activity: deque[str] = deque(maxlen=80)
+        self.lock = Lock()
+        self.stopped = Event()
+        self.thread = Thread(target=self._animate, daemon=True)
+
+    def _animate(self) -> None:
+        while not self.stopped.wait(0.1):
+            with self.lock:
+                self._refresh()
+
+    def _refresh(self, *, changed: bool = False) -> None:
+        if self.active is None:
+            return
+        size = output_size()
+        if self.pending:
+            self.activity.append(self.pending.popleft())
+            changed = True
+        if changed or size != self.last_size:
+            draw_frame(self.console, self._rows(size.lines), size)
+            self.last_size = size
+        else:
+            # During slow SSH calls only the active row needs a repaint.
+            row = self._active_line()
+            row.truncate(size.columns, overflow="ellipsis", pad=True)
+            with self.console:
+                self.console.control(Control.move_to(0, self.active_row))
+                self.console.print(row, end="", no_wrap=True)
+
+    def _active_line(self) -> Text:
+        assert self.active is not None
+        now = self.console.get_time()
+        elapsed = int(now - self.active.started)
+        return Text.assemble(
+            "  ",
+            self.spinner.render(now),
+            ("  " + self.active.label, f"bold {_INK}"),
+            (f"  {elapsed // 60}:{elapsed % 60:02}", _MUTED),
+        )
+
+    def _rows(self, height: int) -> list[Text]:
+        rows = []
+        # Leave the bottom row free so a newline never scrolls the screen.
+        space = max(1, height - 1)
+        if space >= 4:
+            rows.extend([Text("  " + self.title, f"bold {_BLUE}"), Text()])
+        footer = [Text("  Ctrl+C  Pause setup", _MUTED)] if space >= 8 else []
+        available = space - len(rows) - len(footer) - 1
+        for label in self.confirmed[max(0, len(self.confirmed) - available) :]:
+            rows.append(Text.assemble(("  ✓  ", _GREEN), (label, _INK)))
+        self.active_row = len(rows)
+        rows.append(self._active_line())
+        room = space - len(rows) - len(footer)
+        if room >= 4:
+            rows.extend([Text(), Text("  RECENT ACTIVITY", _MUTED)])
+            count = min(room - 2, 80 if self.verbose else 12)
+            for detail in list(self.activity)[-count:]:
+                rows.append(Text("     " + detail, _MUTED))
+            if footer:
+                rows.extend(Text() for _ in range(space - len(rows) - len(footer)))
+        return [*rows, *footer]
+
+    def step(self, label: str, *, polling: bool = False) -> None:
+        with self.lock:
+            self.activity.extend(self.pending)
+            self.pending.clear()
+            self.active = _Operation(label, self.console.get_time(), polling)
+            self._refresh(changed=True)
+
+    def output(self, line: str) -> None:
+        with self.lock:
+            for detail in scrub_setup_detail(Text.from_ansi(line).plain).splitlines():
+                if detail not in self.pending and detail not in self.activity:
+                    self.pending.append(detail)
+
+    def checked(self, result: str) -> None:
+        self.output(result)
+
+    def verified(self, result: str) -> None:
+        with self.lock:
+            if result not in self.confirmed:
+                self.confirmed.append(result)
+                self.last_size = None
+
+    def __enter__(self) -> "_SetupScreen":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stopped.set()
+        self.thread.join()
+
+
 class _Display:
-    def __init__(self, console: Console, verbose: bool, screen_title: str | None):
+    def __init__(self, console: Console, verbose: bool):
         self.console = console
         self.verbose = verbose
-        self.screen_title = screen_title
-        self.interactive = screen_title is not None or (
+        self.interactive = (
             console.is_interactive and sys.stdout.isatty() and not os.getenv("CI")
         )
         self.active: _Operation | None = None
-        self.confirmed: list[Text] = []
         self.live: Live | None = None
         self.spinner = Spinner("dots", style="cyan")
 
     def render(self) -> Group:
         assert self.active is not None
-        operation = self.active.render(self.console.get_time(), self.spinner)
-        if self.screen_title is not None:
-            first = max(0, len(self.confirmed) - max(0, self.console.height - 8))
-            return Group(
-                Text(self.screen_title, "bold"),
-                Text(),
-                *self.confirmed[first:],
-                operation,
-            )
-        return operation
+        return self.active.render(self.console.get_time(), self.spinner)
 
     def step(self, label: str, *, polling: bool = False) -> None:
-        if self.screen_title is None:
-            self.finish()
+        self.finish()
         self.active = _Operation(label, self.console.get_time(), polling)
-        if self.live is not None:
-            self.live.refresh()
-        elif self.interactive:
-            if self.screen_title is not None:
-                clear_screen()
+        if self.interactive:
             self.live = Live(
                 console=self.console,
                 get_renderable=self.render,
                 refresh_per_second=10,
                 redirect_stdout=False,
                 redirect_stderr=False,
-                transient=self.screen_title is not None,
             )
             self.live.start(refresh=True)
         else:
@@ -132,18 +221,13 @@ class _Display:
         operation = self.active
         if operation is None or not operation.polling:
             raise ValueError("A poll result requires an active polling operation.")
-        operation.last_check = self.console.get_time()
         if result != operation.observation:
             operation.observation = result
             self.output(result)
 
     def verified(self, result: str) -> None:
-        if self.screen_title is not None:
-            self.confirmed.append(
-                Text.assemble(
-                    ("✓ ", "green"), result, no_wrap=True, overflow="ellipsis"
-                )
-            )
+        # Inline output already records each operation as it finishes.
+        pass
 
     def finish(self, outcome: _Outcome = "completed") -> None:
         if self.active is None:
@@ -153,8 +237,6 @@ class _Display:
         if self.live is not None:
             self.live.stop()
             self.live = None
-            if self.screen_title is not None:
-                clear_screen()
         self.active = None
 
 
@@ -162,10 +244,11 @@ class _Display:
 def setup_display(
     verbose: bool, *, screen_title: str = "Setting up Hetzner machine"
 ) -> Iterator[SetupProgress]:
-    screen = current_screen_fd() is not None
-    display = _Display(
-        Console(stderr=not screen), verbose, screen_title if screen else None
-    )
+    if current_screen_fd() is not None:
+        with _SetupScreen(Console(), screen_title, verbose) as screen:
+            yield screen
+        return
+    display = _Display(Console(stderr=True), verbose)
     try:
         yield display
     except ProvisionError as error:

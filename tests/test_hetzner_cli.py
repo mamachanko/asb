@@ -758,8 +758,10 @@ def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
         )
         assert json.loads(cloud_file.read_text())["applies"] == 0
         terminal.click("> Create machine")
-        terminal.wait_for("Host ready", "Agent environment ready", "Finish", frame=True)
-        terminal.send(b"\r")
+        terminal.wait_for(
+            "Host ready", "Agent environment ready", "Esc  Finish", frame=True
+        )
+        terminal.send(b"\x1b")
         terminal.wait_for(f"{name} is ready. Host and agent environment verified.")
         assert terminal.process.wait(timeout=5) == 0
 
@@ -809,17 +811,20 @@ def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
         )
         terminal.click("> Create machine")
         terminal.wait_for(
-            "Setting up Hetzner machine · sandbox", "Waiting for the first SSH host key"
+            "Setting up Hetzner machine · sandbox",
+            "Waiting for SSH to accept connections",
         )
         terminal.send(b"\x1b[A\r")
-        terminal.wait_for(
+        frame = terminal.wait_for(
             "sandbox",
             "Host ready",
             "Agent environment ready",
-            "Open agent shell",
-            "Finish",
+            "Enter  Open agent shell",
+            "Esc  Finish",
             frame=True,
         )
+        assert frame.lower().count("finish") == 1
+        assert "move" not in frame
         assert b"Server ID" not in terminal.output
         assert b"Firewall ID" not in terminal.output
         assert b"terraform.tfstate" not in terminal.output
@@ -1346,10 +1351,29 @@ def test_codex_device_login_streams_guest_output_and_exit_status(ready_hetzner):
     assert "Follow the device sign-in instructions" in stdout
 
 
+def test_ready_screen_click_opens_shell_on_narrow_terminal(ready_hetzner):
+    asb, _, guest, _ = ready_hetzner
+    with asb.dashboard(
+        "create", "--resume", "sandbox", width=32, height=12
+    ) as terminal:
+        frame = terminal.wait_for("Enter  Open agent shell", "Esc  Finish", frame=True)
+        assert frame.lower().count("finish") == 1
+        terminal.click("Open agent shell")
+        terminal.wait_for("agent /home/agent sandbox")
+        terminal.send(b"exit\n")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(guest.read_text())["commands"].count("agent-shell") == 1
+
+
 def test_text_setup_points_to_the_agent_shell_without_prompting(ready_hetzner):
     asb, _, guest, _ = ready_hetzner
     with asb.dashboard("create", "--resume", "sandbox", term="dumb") as terminal:
-        terminal.wait_for("Agent environment ready", "asb machine shell sandbox")
+        transcript = terminal.wait_for(
+            "Agent environment ready", "asb machine shell sandbox"
+        )
+        assert "Server ID" not in transcript
+        assert "OpenTofu" not in transcript
+        assert "Finish" not in transcript
         assert terminal.process.wait(timeout=5) == 0
         assert b"\x1b[?1049h" not in terminal.output
     before = json.loads(guest.read_text())["commands"]
@@ -2018,7 +2042,7 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         terminal.click("Review")
         terminal.wait_for("Review machine", "Enter or click select", frame=True)
         terminal.click("> Create machine")
-        terminal.wait_for("Waiting for the first SSH host key")
+        terminal.wait_for("Waiting for SSH to accept connections")
         terminal.process.send_signal(signal.SIGINT)
         output = terminal.wait_for(
             "Setup paused for sandbox",
@@ -2061,11 +2085,11 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     with asb.dashboard("create", "--resume", "sandbox", "--verbose") as terminal:
         terminal.wait_for(
             "Setting up Hetzner machine · sandbox",
-            "Hetzner allocation verified",
-            "SSH host key recorded",
+            "Server verified on Hetzner",
+            "SSH identity verified",
             "Applying Ubuntu security updates",
         )
-        assert b"Cloud-init and Ubuntu security updates verified" not in terminal.output
+        assert b"Ubuntu security updates verified" not in terminal.output
         terminal.process.send_signal(signal.SIGINT)
         terminal.wait_for(
             "Last verified: SSH host key",
@@ -2135,7 +2159,7 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
             "Resume with:",
         )
         assert terminal.process.wait(timeout=5) == 1
-        assert "Cloud-init and Ubuntu security updates verified" not in output
+        assert "Ubuntu security updates verified" not in output
         assert "Open agent shell" not in output
 
     guest_state = json.loads(guest.read_text())
@@ -2171,10 +2195,10 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
             "Finish",
             frame=True,
         )
-        assert b"Cloud-init and Ubuntu security updates verified" in terminal.output
+        assert b"Ubuntu security updates verified" in terminal.output
         assert b"Server ID" not in terminal.output
         assert b"\x1b[?1049l" not in terminal.output
-        terminal.send(b"\x1b[A\rexit 79\r")
+        terminal.send(b"\rexit 79\r")
         terminal.wait_for("agent /home/agent sandbox")
         assert terminal.output.count(b"\x1b[?1049h") == 1
         assert terminal.output.count(b"\x1b[?1049l") == 1
@@ -2300,7 +2324,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     code, stdout, stderr = asb("create", "--resume", "sandbox")
     assert code == 0, stdout + stderr
     assert "Agent environment ready" in stdout
-    assert "Install agent tools" not in stderr
+    assert "Installing agent tools" not in stderr
     assert json.loads(guest.read_text())["commands"] == [
         "keyscan",
         "observe",
