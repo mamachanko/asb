@@ -7,6 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version
 from pathlib import Path
+from shlex import join
 
 import pytest
 
@@ -104,15 +105,16 @@ def run_terminal_cli(
 @pytest.mark.parametrize("args", [("--help",), ("-h",)])
 def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     result = run_cli(
-        args, entry_point=entry_point, extra_env={"UV_RUN_RECURSION_DEPTH": ""}
+        args,
+        entry_point=entry_point,
+        extra_env={"UV_RUN_RECURSION_DEPTH": "", "PATH": "", "COLUMNS": "240"},
     )
 
     assert result.returncode == 0, result.stderr
     assert "machines for agents" in result.stdout
     assert "Usage: asb [OPTIONS] COMMAND [ARGS]..." in result.stdout
     assert result.stdout.index("Commands") < result.stdout.index("Global options")
-    launcher = f"{Path(entry_point[0]).name} -m asb" if "-m" in entry_point else "asb"
-    assert f"  {launcher} machine create" in result.stdout
+    assert f"  {join((*entry_point, 'machine', 'create'))}" in result.stdout
     assert "<bool>" not in result.stdout
     assert "machine" in result.stdout
     assert "openclaw" not in result.stdout
@@ -175,7 +177,7 @@ def test_missing_root_command_shows_machine_help_on_stderr() -> None:
     assert result.stdout == ""
     assert "Usage:" in result.stderr
     assert "machine" in result.stderr
-    assert "machine create" in result.stderr
+    assert "machine create" in " ".join(result.stderr.split())
     assert "openclaw" not in result.stderr
 
 
