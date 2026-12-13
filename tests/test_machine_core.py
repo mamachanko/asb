@@ -635,6 +635,21 @@ def test_docker_cli_admin_shell_never_retargets_a_removed_machine(
     assert other.path.is_file()
 
 
+def test_docker_cli_admin_restart_hint_keeps_the_selected_id(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    docker.containers[record.provider_id]["State"] = {
+        "Status": "exited",
+        "Running": False,
+    }
+    result = CliRunner().invoke(
+        app,
+        ["machine", "--project", str(inventory.root), "shell", record.id, "--admin"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert f"shell {record.id} --start --admin" in result.stderr
+
+
 def test_docker_cli_admin_shell_keeps_the_command_when_the_container_stops(
     inventory, docker, monkeypatch
 ):
