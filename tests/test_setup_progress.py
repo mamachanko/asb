@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 from types import SimpleNamespace
 
@@ -121,15 +122,15 @@ def test_resume_preserves_failed_poll_tail_and_recovery(
         progress.step("Waiting for SSH", polling=True)
         assert "No new output" not in frame(31)
         progress.checked("Connection refused")
-        assert "Last checked 5s ago" in frame(36)
+        assert "Last checked" not in frame(36)
         progress.checked("Connection refused")
         repeat = frame(38)
-        assert "Last checked 2s ago" in repeat
+        assert "Last checked" not in repeat
         assert repeat.count("Connection refused") == 1
         progress.checked("Connection reset")
         last = frame(70)
         assert last.index("Connection refused") < last.index("Connection reset")
-        assert "Last checked 32s ago" in last
+        assert "Last checked" not in last
         assert "No new output" not in last
         clock.now = 75
         screen.seek(0)
@@ -187,3 +188,74 @@ def test_plain_resume_output(monkeypatch, tmp_path, verbose, ci):
         expected.extend(f"line {i}" for i in range(7))
     assert result.stderr.splitlines() == [*expected, "Verifying tools"]
     assert "Installing tools" not in result.stdout
+
+
+def test_full_screen_keeps_progress_during_slow_ssh_and_resize(capsys, monkeypatch):
+    size = os.terminal_size((96, 40))
+    now = 0
+    monkeypatch.setattr(setup_display, "output_size", lambda: size)
+    monkeypatch.setenv("HCLOUD_TOKEN", "guest-private-value")
+    console = Console(force_terminal=True, get_time=lambda: now)
+    display = setup_display._SetupScreen(console, "Setting up sandbox", False)
+
+    display.step("Checking cloud-init", polling=True)
+    display.verified("SSH identity verified")
+    display.verified("SSH identity verified")
+    display.step("Applying updates", polling=True)
+    display.checked("Reading package index")
+    display.checked("Reading package index")
+    display.output("Installing vim")
+    display.output("Installing vim")
+    display.output("Installing rg")
+    display.output("guest-private-value")
+    capsys.readouterr()
+
+    display._refresh()
+    first = Text.from_ansi(capsys.readouterr().out).plain
+    assert "Reading package index" in first
+    assert "Installing vim" not in first
+    for _ in range(3):
+        display._refresh()
+    frame = capsys.readouterr().out.rsplit("\x1b[H", 1)[-1]
+    assert frame.count("SSH identity verified") == 1
+    assert frame.count("Reading package index") == 1
+    assert frame.count("Installing vim") == 1
+    assert frame.index("Installing vim") < frame.index("Installing rg")
+    assert "guest-private-value" not in frame
+    assert "[redacted]" in frame
+    assert "Last checked" not in frame
+
+    now = 70
+    display._refresh()
+    tick = capsys.readouterr().out
+    assert "Applying updates" in tick and "1:10" in tick
+    assert "Installing vim" not in tick and "Last checked" not in tick
+    assert "\x1b[J" not in tick and "\x1b[2K" not in tick
+
+    display.verified("Ubuntu security updates verified")
+    display.verified("System dependencies installed")
+    display.step("Installing agent tools")
+    tall = capsys.readouterr().out
+    assert "SSH identity verified" in tall
+    assert "System dependencies installed" in tall
+    assert "Installing agent tools" in tall
+    size = os.terminal_size((28, 5))
+    display._refresh()
+    small = Text.from_ansi(capsys.readouterr().out).plain
+    assert "Installing agent tools" in small
+    assert len(small.splitlines()) < size.lines
+    assert all(len(line) <= size.columns for line in small.splitlines())
+
+
+def test_interrupt_stops_setup_animation_before_returning_to_the_terminal(
+    capsys, monkeypatch
+):
+    monkeypatch.setattr(setup_display, "current_screen_fd", lambda: 1)
+    monkeypatch.setattr(
+        setup_display, "output_size", lambda: os.terminal_size((80, 20))
+    )
+    with pytest.raises(KeyboardInterrupt), setup_display.setup_display(True) as screen:
+        screen.step("Waiting for SSH")
+        raise KeyboardInterrupt
+    assert not screen.thread.is_alive()
+    assert "Waiting for SSH" in capsys.readouterr().out

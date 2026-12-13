@@ -140,6 +140,7 @@ else:
             json.dumps(
                 {
                     "state": "active" if active else "completed",
+                    "updating": active,
                     "detail": "Applying Ubuntu security updates"
                     if active
                     else "Updates verified",

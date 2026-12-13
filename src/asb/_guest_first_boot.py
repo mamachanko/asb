@@ -171,10 +171,9 @@ def observe(state_dir):
     if package_result and package_result["state"] == "failed":
         return outcome("failed", package_result["detail"], reboot_pending)
     if phase == "running":
-        detail = "Waiting for cloud-init"
         if package_result and package_result["state"] == "active":
-            detail = package_result["detail"]
-        return outcome("active", detail)
+            return {**outcome("active", package_result["detail"]), "updating": True}
+        return outcome("active", "Waiting for cloud-init")
     if phase != "done" or not package_result:
         return outcome("unverified", f"cloud-init: {phase}; no verified update result")
     if package_result["state"] != "completed":

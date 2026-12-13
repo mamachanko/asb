@@ -33,6 +33,7 @@ class FirstBootObservation:
     detail: str
     reboot_pending: bool | None = None
     recent_output: tuple[str, ...] = ()
+    updating: bool = False
 
 
 def _boot_program() -> str:
@@ -90,11 +91,14 @@ def observe_first_boot(run: AdminSSH) -> FirstBootObservation:
         detail = observation["detail"]
         reboot_pending = observation["reboot_pending"]
         recent = observation.get("recent_output", [])
+        updating = observation.get("updating", False)
         if (
             state not in ("active", "completed", "failed", "unverified")
             or not isinstance(detail, str)
             or (reboot_pending is not None and type(reboot_pending) is not bool)
             or (state == "completed" and reboot_pending is None)
+            or type(updating) is not bool
+            or (updating and state != "active")
             or not isinstance(recent, list)
             or not all(isinstance(line, str) for line in recent)
         ):
@@ -105,5 +109,5 @@ def observe_first_boot(run: AdminSSH) -> FirstBootObservation:
         summary for line in recent[-12:] if (summary := package_progress(line))
     )
     return FirstBootObservation(
-        state, scrub_setup_detail(detail), reboot_pending, lines[-4:]
+        state, scrub_setup_detail(detail), reboot_pending, lines, updating
     )

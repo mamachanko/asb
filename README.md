@@ -39,7 +39,7 @@ On **Review machine**, check the estimate and choose **Create machine** to autho
 
 **Change offer** and **Refresh** keep your sort, catalog view, and selected offer while it remains available. If an offer becomes unavailable, ASB explains the change and asks you to review another offer. Press **L** in the picker to opt in to an approximate IP location or press it again to hide the location, including while a lookup is pending. The estimate stays in memory for this create session and starts off each time.
 
-After you choose **Create machine**, ASB checks the Hetzner allocation, then records the first Ed25519 SSH host key before it signs in to verify cloud-init and furnish the agent environment. ASB stops if the host key changes. Create and resume show verified milestones beside the current operation. After host and agent readiness are both verified, the interactive screen offers **Open agent shell** or **Finish**. In a text-only terminal, ASB prints the `asb machine shell` command and exits. For an agent key, ASB saves the selected public key after confirmation. Keep that key available in your configured agent for resume and shell access. The SSH agent stays on your computer. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
+After you choose **Create machine**, ASB checks the Hetzner allocation, then records the first Ed25519 SSH host key before it signs in to verify cloud-init and furnish the agent environment. ASB stops if the host key changes. Create and resume show verified milestones beside the current operation. Once ASB verifies the host and agent environment, press **Enter** to open the agent shell or **Esc** to finish without connecting. You can also click either action. In a text-only terminal, ASB prints the `asb machine shell` command and exits. For an agent key, ASB saves the selected public key after confirmation. Keep that key available in your configured agent for resume and shell access. The SSH agent stays on your computer. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
 
 During setup, ASB restarts the server if Ubuntu requires it after updates or system package installation. ASB waits for a new boot, checks the saved SSH identity and verifies that the restart cleared the requirement before offering a shell. A running server can still be waiting for this check.
 
@@ -107,7 +107,7 @@ Status exits with `0` on success, including stopped containers, incomplete setup
 
 ## Create from a script
 
-Create and resume show a spinner, elapsed time, and the last four output lines under the active operation. After 30 seconds of command silence, the terminal shows how long the command has been quiet. Polling shows when ASB last checked the guest. On failure, ASB prints the error and recovery action. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` to stream progress details. Hetzner setup filters provider and guest output before displaying it.
+Hetzner setup keeps verified steps on screen and shows the current operation with its elapsed time. The activity feed adds filtered package and tool updates as they arrive. Press Ctrl+C to pause. On failure, ASB prints the error and recovery action. CI and redirected output receive one progress line per operation on stderr. Add `--verbose` for more activity in a tall terminal or to stream details to stderr in text mode.
 
 Specify the Docker backend and name to create without prompts.
 

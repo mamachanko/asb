@@ -209,10 +209,11 @@ def furnish_agent(
         if detail is not None:
             progress.output(detail)
 
-    for step, user, command, timeout in (
-        ("Install system dependencies", "admin", _admin_command(), 900),
-        ("Install agent tools and configuration", "agent", _agent_command(), 1200),
+    for label, user, command, timeout in (
+        ("system dependencies", "admin", _admin_command(), 900),
+        ("agent tools and configuration", "agent", _agent_command(), 1200),
     ):
+        step = f"Installing {label}"
         if progress is not None:
             progress.step(step)
         options = {"output": report} if progress is not None else {}
@@ -222,9 +223,11 @@ def furnish_agent(
             return ReadinessCheck(_NAME, None, f"{step}: {error}")
         if result.returncode:
             return ReadinessCheck(_NAME, False, f"{step}: {_detail(result)}")
+        if progress is not None:
+            progress.verified(f"{label.capitalize()} installed")
         if user == "admin" and after_dependencies is not None:
             after_dependencies()
 
     if progress is not None:
-        progress.step("Verify fresh agent login")
+        progress.step("Verifying a fresh agent login")
     return _observe_furnishing(run)

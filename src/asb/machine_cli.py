@@ -11,6 +11,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from asb.create_runtime import (
     Backend,
@@ -60,9 +61,13 @@ from asb.machine_recovery import (
 )
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
+    Click,
     clear_screen_input,
     current_screen_fd,
+    draw_frame,
     interactive_screen,
+    output_size,
+    read_event,
     supports_interactive_screen,
 )
 
@@ -309,22 +314,42 @@ def _create_new(
 
 
 def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
-    allocation = record.hetzner
-    assert allocation is not None
-    detail = ["Host ready", "Agent environment ready"]
-    if allocation.reboot_pending:
-        detail.append("Reboot pending after security updates.")
     clear_screen_input(fd)
-    return (
-        choose_menu(
-            f"{record.name} is ready",
-            ("Open agent shell", "Finish"),
-            selected=1,
-            detail=detail,
-            footer="↑ ↓ move · Enter or click select · Esc finish",
-        )
-        == 0
-    )
+    console = Console(force_terminal=True)
+    shell = Text(" Enter  Open agent shell ", "bold black on #9ae79e")
+    finish = Text(" Esc  Finish ", "bold #e9f4f4 on #31434e")
+    while True:
+        size = output_size()
+        lines = [
+            Text(f"{record.name} is ready", "bold #c5a1ff"),
+            Text(),
+            Text.assemble(("✓ ", "green"), "Host ready"),
+            Text.assemble(("✓ ", "green"), "Agent environment ready"),
+            Text(),
+        ]
+        if size.lines < 9:
+            lines = [line for line in lines if line]
+        shell_row = len(lines) + 1
+        if shell.cell_len + 2 + finish.cell_len <= size.columns:
+            lines.append(Text.assemble(shell, "  ", finish))
+            finish_start = shell.cell_len + 3
+        else:
+            lines.extend((shell, finish))
+            finish_start = 1
+        draw_frame(console, lines, size)
+        event = read_event(fd)
+        if event == "activate":
+            return True
+        if event == "cancel":
+            return False
+        if isinstance(event, Click):
+            if event.y == shell_row and 1 <= event.x <= shell.cell_len:
+                return True
+            if (
+                event.y == len(lines)
+                and finish_start <= event.x < finish_start + finish.cell_len
+            ):
+                return False
 
 
 def _show_setup_error(
@@ -496,6 +521,10 @@ def create(
                 )
             if record is None:
                 return
+            if record.backend == "hetzner" and (
+                not record.setup_complete or record.recorded_readiness != "ready"
+            ):
+                raise ProvisionError(record, "Guest readiness could not be verified.")
             open_shell = (
                 record.backend == "hetzner"
                 and fd is not None
@@ -519,13 +548,14 @@ def create(
                 typer.echo(
                     f"{record.name} is ready. Host and agent environment verified."
                 )
+            elif terminal:
+                typer.echo(f"{record.name} · Host ready · Agent environment ready")
+                command = shell_command(
+                    inventory, record, explicit_project=ctx.obj is not None
+                )
+                typer.echo(f"Enter it with: {command}")
             else:
                 show_allocation(record)
-                if terminal:
-                    command = shell_command(
-                        inventory, record, explicit_project=ctx.obj is not None
-                    )
-                    typer.echo(f"Enter it with: {command}")
         else:
             _ready(ctx, record)
 

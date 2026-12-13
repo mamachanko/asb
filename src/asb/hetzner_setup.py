@@ -247,7 +247,10 @@ def _wait_for_updates(
         time.sleep(1)
         boot = observe_first_boot(ssh.run)
 
-    previous_output = ()
+    if progress:
+        progress.verified("SSH identity verified")
+    previous_phase = None
+    seen: set[str] = set()
     while True:
         detail = _boot_detail(boot)
         if boot.state == "active" and (
@@ -258,12 +261,27 @@ def _wait_for_updates(
             record.error = None
             _save(record)
         if progress:
-            progress.checked(detail)
+            # The security update worker runs inside cloud-init. Neither is
+            # verified until cloud-init ends and the package audit succeeds.
+            if (previous_phase is None and deadline is None) or (
+                boot.state == "active" and boot.updating != previous_phase
+            ):
+                progress.step(
+                    "Applying Ubuntu security updates"
+                    if boot.updating
+                    else "Checking cloud-init",
+                    polling=True,
+                )
+                previous_phase = boot.updating
+            progress.checked(boot.detail)
             for line in boot.recent_output:
-                if line not in previous_output:
+                if line not in seen:
                     progress.output(line)
-            previous_output = boot.recent_output
+                    seen.add(line)
         if boot.state == "completed":
+            if progress:
+                progress.verified("Ubuntu security updates verified")
+                progress.verified("Cloud-init finished")
             return boot
         if boot.state == "unverified":
             raise HetznerSetupUnknown(f"Guest first boot unverified: {detail}")
@@ -281,21 +299,28 @@ def _settle_updates(
     record: MachineRecord,
     ssh: GuestSSH,
     progress: SetupProgress | None,
+    *,
+    initial: bool = False,
 ) -> bool:
     """Only request a reboot once. A resumed checkpoint is observation-only."""
     allocation = record.hetzner
     assert allocation is not None
+    # Later audits see the same first-boot log. Show it only once per run.
+    boot_progress = progress if initial else None
     if allocation.reboot_boot_id is None:
-        boot = _wait_for_updates(record, ssh, progress)
+        boot = _wait_for_updates(record, ssh, boot_progress)
         if not boot.reboot_pending:
             return False
         _request_reboot(record, ssh, progress)
+        boot_progress = None
     if progress:
         progress.step("Waiting for the machine to reconnect after reboot", polling=True)
     assert allocation.reboot_boot_id is not None
     deadline = time.monotonic() + _REBOOT_TIMEOUT
     _wait_for_restart(ssh, allocation.reboot_boot_id, deadline)
-    boot = _wait_for_updates(record, ssh, progress, deadline)
+    if progress:
+        progress.step("Checking Ubuntu updates after reboot", polling=True)
+    boot = _wait_for_updates(record, ssh, boot_progress, deadline)
     if boot.reboot_pending:
         raise MachineError(
             "The machine still requires a reboot. Check updates in Hetzner Console "
@@ -314,20 +339,14 @@ def _complete_host(
     """Continue by observing cloud-init. Neither this run nor resume starts updates."""
     allocation, _ = _guest_endpoint(record)
     if progress:
-        progress.verified("Hetzner allocation verified")
-        progress.step(
-            "Using the recorded SSH host key"
-            if allocation.host_public_key is not None
-            else "Waiting for the first SSH host key"
-        )
+        progress.verified("Server verified on Hetzner")
+        if allocation.host_public_key is None:
+            progress.step("Waiting for SSH to accept connections")
     ssh = _pin_guest(record, host_key_console)
 
     if progress:
-        progress.verified("SSH host key recorded")
-        progress.step(
-            "Waiting for cloud-init and checking security updates", polling=True
-        )
-    _settle_updates(record, ssh, progress)
+        progress.step("Checking the server's SSH identity")
+    _settle_updates(record, ssh, progress, initial=True)
     _confirm_host(record, ssh, progress)
     return ssh
 
@@ -344,8 +363,7 @@ def _confirm_host(
         record.error = None
         _save(record)
     if progress:
-        progress.verified("Cloud-init and Ubuntu security updates verified")
-        progress.step("Verifying guest accounts, SSH policy and fresh logins")
+        progress.step("Checking accounts, SSH settings and fresh logins")
     _verify_access(record, ssh)
     allocation.host_verified_at = datetime.now(UTC).isoformat(timespec="seconds")
     allocation.first_boot_detail = None
@@ -398,3 +416,5 @@ def complete_hetzner_setup(
     record.step = "ready"
     record.readiness = "ready"
     _save(record)
+    if progress:
+        progress.verified("Agent environment ready")

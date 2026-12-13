@@ -6,10 +6,16 @@ import sys
 import time
 from pathlib import Path
 from subprocess import CompletedProcess
+from unittest.mock import Mock, call
 
 import pytest
 
-from asb.hetzner_first_boot import first_boot_cloud_config, observe_first_boot
+from asb import hetzner_setup
+from asb.hetzner_first_boot import (
+    FirstBootObservation,
+    first_boot_cloud_config,
+    observe_first_boot,
+)
 
 
 def test_observation_reports_completed_updates_with_pending_reboot():
@@ -133,6 +139,7 @@ def test_observation_shows_recent_package_output_during_first_boot(tmp_path):
                 if result.recent_output and observed in result.recent_output:
                     break
             assert result.state == "active"
+            assert result.updating
             assert observed in result.recent_output
             assert "private-secret" not in repr(result)
             assert worker.poll() is None
@@ -147,6 +154,7 @@ def test_ssh_observes_cloud_init_running_before_package_updates_start(tmp_path):
     result = observe_first_boot(guest_ssh(tmp_path))
 
     assert result.state == "active"
+    assert not result.updating
     assert result.reboot_pending is None
 
 
@@ -276,3 +284,89 @@ def test_recoverable_exit_requires_only_deprecations(tmp_path, extra):
         tmp_path, "cloud-init", f"echo {shlex.quote(json.dumps(boot))}\nexit 2"
     )
     assert observe_first_boot(guest_ssh(tmp_path)).state == "failed"
+
+
+def test_setup_reports_nested_updates_once_across_overlapping_polls(monkeypatch):
+    progress = Mock()
+    record = Mock()
+    ssh = Mock()
+    monkeypatch.setattr(hetzner_setup, "_save", Mock())
+    monkeypatch.setattr(hetzner_setup.time, "sleep", Mock())
+
+    def poll(*indexes, done=False):
+        data = {
+            "state": "completed" if done else "active",
+            "detail": "Cloud-init" if not indexes else "Update progress",
+            "updating": bool(indexes) and not done,
+            "reboot_pending": True if done else None,
+            "recent_output": [
+                f"Get:{i} https://example.invalid/private-secret noble Packages"
+                for i in indexes
+            ],
+        }
+        return CompletedProcess([], 0, json.dumps(data), "")
+
+    ssh.run.side_effect = [
+        poll(),
+        poll(1, 2, 2, 3, 4, 5),
+        poll(1, 2, 2, 3, 4, 5),
+        poll(4, 5, 6),
+        poll(6, 7, done=True),
+    ]
+    boot = hetzner_setup._wait_for_updates(record, ssh, progress)
+    assert boot.reboot_pending
+    progress.checked.assert_called_with("Update progress")
+    assert progress.output.call_args_list == [
+        call(f"Downloading Ubuntu package index {i}.") for i in range(1, 8)
+    ]
+    assert progress.step.call_args_list == [
+        call("Checking cloud-init", polling=True),
+        call("Applying Ubuntu security updates", polling=True),
+    ]
+    assert progress.verified.call_args_list == [
+        call("SSH identity verified"),
+        call("Ubuntu security updates verified"),
+        call("Cloud-init finished"),
+    ]
+
+
+@pytest.mark.parametrize("state", ["failed", "unverified"])
+def test_failed_update_observation_keeps_failed_step_active(monkeypatch, state):
+    progress = Mock()
+    monkeypatch.setattr(hetzner_setup, "_save", Mock())
+    monkeypatch.setattr(hetzner_setup.time, "sleep", Mock())
+    monkeypatch.setattr(
+        hetzner_setup,
+        "observe_first_boot",
+        Mock(
+            side_effect=[
+                FirstBootObservation("active", "Installing packages", updating=True),
+                FirstBootObservation(state, "Package audit failed"),
+            ]
+        ),
+    )
+    with pytest.raises(hetzner_setup.MachineError, match="Package audit failed"):
+        hetzner_setup._wait_for_updates(Mock(), Mock(), progress)
+    progress.step.assert_called_once_with(
+        "Applying Ubuntu security updates", polling=True
+    )
+    progress.verified.assert_called_once_with("SSH identity verified")
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_post_reboot_audit_has_its_own_step(monkeypatch, initial):
+    progress = Mock()
+    monkeypatch.setattr(hetzner_setup, "_wait_for_restart", Mock())
+
+    def observe(run):
+        progress.step.assert_called_with(
+            "Checking Ubuntu updates after reboot", polling=True
+        )
+        return FirstBootObservation("completed", "Updates verified", False)
+
+    monkeypatch.setattr(hetzner_setup, "observe_first_boot", observe)
+    assert hetzner_setup._settle_updates(Mock(), Mock(), progress, initial=initial)
+    progress.step.assert_called_with(
+        "Checking Ubuntu updates after reboot", polling=True
+    )
+    progress.verified.assert_called_with("Reboot verified")
