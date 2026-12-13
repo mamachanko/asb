@@ -380,11 +380,11 @@ class GuestSSH:
         """Stream a command as the selected user on the pinned endpoint."""
         command = "exec " + shlex.join(argv)
         with self._command(user, "-tt" if terminal else "-T", command) as (
-            argv,
+            ssh_argv,
             env,
         ):
             try:
-                return subprocess.call(argv, env=env)
+                return subprocess.call(ssh_argv, env=env)
             except OSError as exc:
                 raise GuestSSHError(f"Could not open {user} shell: {exc}") from exc
 

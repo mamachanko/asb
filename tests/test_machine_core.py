@@ -1,6 +1,7 @@
 import json
 import subprocess
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from typer.testing import CliRunner
@@ -591,6 +592,75 @@ def test_docker_cli_refuses_admin_shell_on_identity_mismatch(
 
     assert result.exit_code == 1, result.output
     assert diagnostic in result.stderr
+
+
+def test_docker_cli_admin_shell_never_retargets_a_removed_machine(
+    inventory, docker, monkeypatch
+):
+    with monkeypatch.context() as ids:
+        uuids = iter(UUID(digit * 32) for digit in "0ab")
+        ids.setattr(machine.uuid, "uuid4", uuids.__next__)
+        selected = machine.create_machine(inventory, "sandbox", TARGET)
+        other = machine.create_machine(inventory, selected.id, TARGET)
+
+    def concurrent_removal(args, *, timeout=60):
+        output = docker.run(args, timeout=timeout)
+        if args[3:] == ["container", "inspect", selected.provider_id]:
+            selected.path.unlink()
+        return output
+
+    opened = []
+
+    def docker_exec(args, *, env):
+        opened.append(args)
+        return 0
+
+    monkeypatch.setattr(machine, "_run", concurrent_removal)
+    monkeypatch.setattr(subprocess, "call", docker_exec)
+    result = CliRunner().invoke(
+        app,
+        [
+            "machine",
+            "--project",
+            str(inventory.root),
+            "shell",
+            selected.name,
+            "--admin",
+        ],
+    )
+
+    assert result.exit_code == 1, (result.output, opened)
+    assert selected.id in result.stderr
+    assert opened == []
+    assert other.path.is_file()
+
+
+def test_docker_cli_admin_shell_keeps_the_command_when_the_container_stops(
+    inventory, docker, monkeypatch
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+
+    def concurrent_stop(args, *, timeout=60):
+        output = docker.run(args, timeout=timeout)
+        if args[3:] == ["container", "inspect", record.provider_id]:
+            docker.containers[record.provider_id]["State"] = {
+                "Status": "exited",
+                "Running": False,
+            }
+        return output
+
+    def unexpected_exec(*args, **kwargs):
+        pytest.fail("Docker must not open a shell without restart consent.")
+
+    monkeypatch.setattr(machine, "_run", concurrent_stop)
+    monkeypatch.setattr(subprocess, "call", unexpected_exec)
+    result = CliRunner().invoke(
+        app,
+        ["machine", "--project", str(inventory.root), "shell", record.id, "--admin"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Add --start to the same shell command." in result.stderr
 
 
 def test_intent_exists_before_allocation_and_inventory_lock_is_brief(
