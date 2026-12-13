@@ -285,7 +285,7 @@ def test_interactive_root_help_is_a_successful_landing_page(
     assert result.stderr == ""
     output = result.stdout
     assert "A command is required" not in output
-    assert "asb machine create" in output
+    assert "asb machine create" in " ".join(output.split())
     assert "--install-completion" in output
     assert "--show-completion" in output
     assert "<bool>" not in output
