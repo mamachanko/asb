@@ -16,7 +16,7 @@ def asb_command(*args: str) -> str:
         prefix = (sys.orig_argv[0], "-m", "asb")
     elif os.getenv("UV_RUN_RECURSION_DEPTH"):
         prefix = ("uv", "run", "asb")
-    elif Path(sys.argv[0]).stem == "asb":
+    elif Path(sys.argv[0]).stem == "asb" or Path(sys.argv[0]).resolve().stem == "asb":
         executable = sys.argv[0]
         installed = shutil.which("asb")
         if installed and Path(installed).resolve() == Path(executable).resolve():
