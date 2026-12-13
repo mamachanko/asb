@@ -167,7 +167,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
             except MachineError as error:
                 allocation.reboot_pending = True
                 visit = replace(visit, save_error=str(error))
-        visit = replace(visit, agent=observe_agent(ssh.run))
+        visit = replace(visit, agent=observe_agent(ssh.run, baseline=record.baseline))
         gateway = observe_openclaw(ssh)
     except GuestSSHError as error:
         identity_conflict = isinstance(error, GuestSSHIdentityError)

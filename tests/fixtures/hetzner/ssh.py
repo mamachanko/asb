@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -160,6 +161,9 @@ else:
         if not state.get("agent_ready", True):
             print("Worktrunk Bash function is missing.", file=sys.stderr)
             sys.exit(1)
+        if shlex.split(command)[-1] and not state.get("signal_cli_ready", True):
+            print("signal-cli pin differs.", file=sys.stderr)
+            sys.exit(1)
     elif "asb-agent-dependencies-" in command:
         assert role == "admin"
         if state.get("reboot_after_dependencies"):
@@ -180,6 +184,8 @@ else:
             print(state["furnish_error"], file=sys.stderr)
             sys.exit(1)
         state["agent_ready"] = True
+        if "install_tool signal-cli " in command:
+            state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
     elif "asb-openclaw.service" in command and command.endswith(" observe"):

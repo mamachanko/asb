@@ -1312,6 +1312,35 @@ def ready_hetzner(tmp_path, subprocess_cloud):
     return asb, cloud_file, tmp_path / "guest.json", machine_id
 
 
+@pytest.mark.parametrize("requires_signal_cli", [True, False])
+def test_hetzner_signal_cli_follows_the_recorded_baseline(
+    ready_hetzner, requires_signal_cli
+):
+    asb, cloud_file, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud_file, machine_id)
+    record = json.loads(path.read_text())
+    assert record["baseline"] == machine.HETZNER_BASELINE
+    if not requires_signal_cli:
+        record["baseline"] = machine.BASELINE
+        path.write_text(json.dumps(record))
+
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "commands": [], "signal_cli_ready": False}))
+    code, stdout, stderr = asb("doctor", "sandbox")
+    assert code == int(requires_signal_cli), stdout + stderr
+    assert ("signal-cli pin differs." in stdout) is requires_signal_cli
+    assert asb("shell", "sandbox", input="exit\n")[0] == 0
+
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "agent_ready": False}))
+    code, stdout, stderr = asb("create", "--resume", machine_id)
+    assert code == 0, stdout + stderr
+    state = json.loads(guest.read_text())
+    assert "agent-install" in state["commands"]
+    assert state["signal_cli_ready"] is requires_signal_cli
+    assert json.loads(path.read_text())["baseline"] == record["baseline"]
+
+
 def test_reused_hetzner_name_and_address_get_a_new_pin(ready_hetzner):
     asb, cloud_file, guest, old_id = ready_hetzner
     old_record, _ = _deletion_paths(cloud_file, old_id)

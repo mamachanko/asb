@@ -17,6 +17,10 @@ delta --version >/dev/null || fail 'delta is missing.'
 tree-sitter --version | grep -Fq 'tree-sitter 0.26.9' || fail 'Tree-sitter pin differs.'
 cc --version >/dev/null || fail 'C compiler is missing.'
 codex --version | grep -Fxq 'codex-cli 0.172.0' || fail 'Codex pin differs.'
+if [[ -n "$2" ]]; then
+    signal_cli_version=$(signal-cli --version) || fail 'signal-cli could not start.'
+    test "${signal_cli_version%% (*}" = "signal-cli $2" || fail 'signal-cli pin differs.'
+fi
 
 config="$HOME/.config/nvim"
 printf '%s  %s\n' "$1" "$config/lazy-lock.json" | sha256sum --status -c \

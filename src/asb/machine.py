@@ -22,7 +22,12 @@ HETZNER_IMAGE = "ubuntu-24.04"
 CODEX_VERSION = "0.172.0"
 LEGACY_BASELINE = "ubuntu24-operator-v1"
 BASELINE = "ubuntu24-agent-v2"
-_BASELINE_USERS = {LEGACY_BASELINE: "operator", BASELINE: "agent"}
+HETZNER_BASELINE = "ubuntu24-hetzner-agent-v1"
+_BASELINE_USERS = {
+    LEGACY_BASELINE: "operator",
+    BASELINE: "agent",
+    HETZNER_BASELINE: "agent",
+}
 DEFAULT_SHELL_USER = _BASELINE_USERS[BASELINE]
 DEFAULT_SHELL_HOME = f"/home/{DEFAULT_SHELL_USER}"
 INVENTORY_LABEL = "dev.asb.inventory"
@@ -488,6 +493,7 @@ def _valid_provider_record(record: MachineRecord) -> bool:
     if record.backend == "docker":
         return (
             record.hetzner is None
+            and record.baseline in (LEGACY_BASELINE, BASELINE)
             and record.image == IMAGE
             and all(
                 isinstance(item, str) and item
@@ -1084,7 +1090,7 @@ def _provision(
 ) -> None:
     step("Checking the sandbox container")
     if (
-        record.baseline not in _BASELINE_USERS
+        record.baseline not in (LEGACY_BASELINE, BASELINE)
         or record.image != IMAGE
         or record.codex_version != CODEX_VERSION
     ):

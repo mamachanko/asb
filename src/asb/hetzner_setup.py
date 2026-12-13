@@ -397,7 +397,12 @@ def complete_hetzner_setup(
             _confirm_host(record, ssh, progress)
 
     try:
-        agent = furnish_agent(ssh.run, progress, after_dependencies=after_dependencies)
+        agent = furnish_agent(
+            ssh.run,
+            progress,
+            baseline=record.baseline,
+            after_dependencies=after_dependencies,
+        )
     except KeyboardInterrupt as error:
         raise HetznerSetupInterrupted(
             "Agent environment unknown: furnishing was interrupted."

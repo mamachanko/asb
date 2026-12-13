@@ -49,7 +49,7 @@ install_tool() {
                 tar -xf "$asset" --strip-components=1 -C "$stage" ;;
             */codex-package-*.tar.gz)
                 tar -xzf "$asset" -C "$stage" ;;
-            */tree-sitter-*.gz)
+            */tree-sitter-*.gz|*/signal-cli*_ubuntu2004_*.gz)
                 gzip -dc "$asset" >"$stage/$entrypoint"
                 chmod 0755 "$stage/$entrypoint" ;;
             */yq_*)

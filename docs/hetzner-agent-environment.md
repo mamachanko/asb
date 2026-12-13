@@ -6,6 +6,8 @@ The admin connection installs Ubuntu packages through APT. The agent connection 
 
 Choose **Open agent shell** after successful interactive setup, or run `asb machine shell <name-or-id>` later. Run `codex login` when you are ready to authenticate.
 
+On new Hetzner machines, the agent can run `signal-cli` from its shell. Link a Signal account or start a daemon yourself when you need one. ASB uses the recorded baseline when checking or resuming a machine.
+
 ## Configuration sources
 
 The Bash aliases, direnv and Worktrunk hooks, and tmux defaults are maintained in ASB. The Neovim baseline adapts the MIT-licensed AstroNvim 6 configuration at [mamachanko/osx-home revision 7c3a935](https://github.com/mamachanko/osx-home/tree/7c3a935/dotfiles/config/nvim). It retains the Catppuccin theme, editor defaults, buffer shortcuts, and Snacks search behavior. The distribution includes the source license and the relevant plugin pins from that revision. Language-specific community packs and runtime installation are outside this baseline.
@@ -17,5 +19,6 @@ The Bash aliases, direnv and Worktrunk hooks, and tmux defaults are maintained i
 | [Mike Farah's yq](https://github.com/mikefarah/yq/releases/tag/v4.52.2) | 4.52.2 |
 | [Worktrunk](https://github.com/max-sixty/worktrunk/releases/tag/v0.83.0) | 0.83.0 |
 | [Codex standalone](https://github.com/openai/codex/releases/tag/rust-v0.172.0) | 0.172.0 |
+| [signal-cli native community build](https://github.com/AsamK/signal-cli/wiki/Binary-distributions#standalone-signal-cli-binaries-for-aarch64arm64-x86_64amd64-devices) | 0.14.11+2 |
 
 The manifest covers Ubuntu ARM64 and x86-64. The Ubuntu archives supply Bash completion, the C compiler, direnv, kitty terminfo, tmux, Git, GitHub CLI, delta, rg, fd, and jq.
