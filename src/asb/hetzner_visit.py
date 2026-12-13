@@ -227,8 +227,8 @@ def run_hetzner_command(
     if record.reboot_pending:
         raise MachineError("Reboot pending. Check machine status before connecting.")
     ssh = running_guest_session(record)
-    if admin:
-        verify_admin_login(ssh, record.name)
-        return ssh.stream_command("admin", argv, terminal=terminal)
-    verify_agent_login(ssh, record.name)
-    return ssh.stream_command("agent", argv, terminal=terminal)
+    user, verify_login = (
+        ("admin", verify_admin_login) if admin else ("agent", verify_agent_login)
+    )
+    verify_login(ssh, record.name)
+    return ssh.stream_command(user, argv, terminal=terminal)

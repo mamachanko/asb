@@ -1307,22 +1307,21 @@ def run_machine_command(
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
         return run_hetzner_command(record, argv, terminal=terminal, admin=admin)
     with _machine_lock(record, "shell"):
-        record = Inventory(record.root).resolve(record.id)
+        record = Inventory(record.root).resolve(record.id, stable_id_only=True)
         info = _inspect(record)
         if info is None:
             raise MachineError("Recorded container is missing.")
-        if not record.provisioned:
+        container_id = record.provider_id
+        if not record.provisioned or container_id is None:
             raise MachineError(
                 f"Setup is incomplete; run asb machine create --resume {record.name}."
             )
         if _state(info) != "running":
             if not start:
-                admin_option = " --admin" if admin else ""
                 raise MachineError(
-                    "Container is stopped. Start it with "
-                    f"'asb machine shell {record.name} --start{admin_option}'."
+                    "Container is stopped. Add --start to the same shell command."
                 )
-            _docker(record, "container", "start", record.provider_id)
+            _docker(record, "container", "start", container_id)
     _verify_target(record.target)
     user = "root" if admin else record.shell_user
     home = "/root" if admin else record.shell_home
@@ -1337,7 +1336,7 @@ def run_machine_command(
             f"HOME={home}",
             "--workdir",
             home,
-            record.provider_id,
+            container_id,
             *argv,
         ]
     )
@@ -1352,4 +1351,4 @@ def run_machine_command(
     try:
         return subprocess.call(args, env=env)
     except OSError as exc:
-        raise MachineError(f"Could not open operator shell: {exc}") from exc
+        raise MachineError(f"Could not open Docker shell as {user}: {exc}") from exc
