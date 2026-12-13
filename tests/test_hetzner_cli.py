@@ -16,7 +16,7 @@ import termios
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 from urllib import request
 
 import pytest
@@ -2232,6 +2232,12 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         terminal.wait_for("Review machine", "[Enter] Select", frame=True)
         terminal.click("▸ Create machine")
         terminal.wait_for("Waiting for SSH to accept connections")
+        # The heading can paint before the scanner writes its first result.
+        # Interrupt between scans so the child cannot overwrite the resume fixture.
+        deadline = monotonic() + 5
+        while not json.loads(guest.read_text())["commands"]:
+            assert monotonic() < deadline, "Expected an initial SSH key scan"
+            sleep(0.01)
         terminal.process.send_signal(signal.SIGINT)
         output = terminal.wait_for(
             "Setup paused for sandbox",
