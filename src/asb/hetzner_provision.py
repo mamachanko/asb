@@ -55,6 +55,7 @@ from asb.ssh_identity import OperatorKey
 _SERVER = "hcloud_server.machine"
 _FIREWALL = "hcloud_firewall.ssh"
 _PLAN = "purchase.tfplan"
+# renovate: datasource=terraform-provider depName=hetznercloud/hcloud
 _PROVIDER_VERSION = "1.71.0"
 
 

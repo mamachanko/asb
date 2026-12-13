@@ -11,7 +11,9 @@ import tempfile
 from pathlib import Path
 from urllib import request
 
+# renovate: datasource=npm depName=openclaw
 OPENCLAW_VERSION = "2026.11.12"
+# renovate: datasource=node-version depName=node
 NODE_VERSION = "24.22.1"
 _INSTALLER_REVISION = "d8f98b6c6bcc6296fef81a2347bf6121138738d6"
 _INSTALLER_CHECKSUMS = {

@@ -55,7 +55,7 @@ asb openclaw status sandbox
 asb openclaw status sandbox --json
 ```
 
-ASB installs OpenClaw 2026.11.12 with its private Node 24.22.1 and npm under `/home/agent/.local/share/asb/openclaw`. The user service `asb-openclaw.service` starts at boot and listens on guest loopback port 18789. OpenClaw configuration lives in `state/openclaw.json` under that directory. ASB generates the initial local gateway token on the guest.
+ASB installs pinned versions of OpenClaw and Node.js with a private npm under `/home/agent/.local/share/asb/openclaw`. The user service `asb-openclaw.service` starts at boot and listens on guest loopback port 18789. OpenClaw configuration lives in `state/openclaw.json` under that directory. ASB generates the initial local gateway token on the guest.
 
 Run `asb openclaw install sandbox` again to recover the gateway. The command keeps its existing configuration. To inspect startup output, run `journalctl --user -u asb-openclaw.service` from the agent shell. Gateway status reports this workload independently of host and agent setup.
 

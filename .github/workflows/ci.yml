@@ -21,7 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15]
+        os:
+          - ubuntu-26.04
+          - macos-15
         python: ['3.12', '3.14']
     env:
       UV_PYTHON: ${{ matrix.python }}

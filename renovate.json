@@ -1,15 +1,185 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", ":semanticCommits", "helpers:pinGitHubActionDigests"],
-  "enabledManagers": ["pep621", "github-actions", "custom.regex"],
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "enabledManagers": [
+    "pep621",
+    "pyenv",
+    "github-actions",
+    "custom.regex"
+  ],
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/renovate\\.yml$/"],
-      "matchStrings": ["ghcr\\.io/renovatebot/renovate:(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
+      "managerFilePatterns": ["/^\\.github\\/workflows\\/ci\\.yml$/"],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*- (?<depName>ubuntu|macos)-(?<currentValue>\\d+(?:\\.\\d+)?)"
+      ],
+      "datasourceTemplate": "github-runners"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github\\/workflows\\/ci\\.yml$/"],
+      "matchStrings": [
+        "python: \\['\\d+\\.\\d+', '(?<currentValue>\\d+\\.\\d+)'\\]"
+      ],
+      "depNameTemplate": "python",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/renovate\\.yml$/"
+      ],
+      "matchStrings": [
+        "ghcr\\.io/renovatebot/renovate:(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ],
       "depNameTemplate": "ghcr.io/renovatebot/renovate",
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^src\\/asb\\/(?:_guest_openclaw|hetzner_furnishing|hetzner_provision)\\.py$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\r?\\n[ \\t]*(?:[A-Z_]+ = )?\"(?<currentValue>[^\"\\r\\n]+)\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^src\\/asb\\/machine\\.py$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)IMAGE = \"ubuntu@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "depNameTemplate": "ubuntu",
+      "currentValueTemplate": "24.04",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^src\\/asb\\/_guest_openclaw\\.py$/"
+      ],
+      "matchStrings": [
+        "_INSTALLER_REVISION = \"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "depNameTemplate": "OpenClaw installer",
+      "packageNameTemplate": "openclaw/openclaw",
+      "currentValueTemplate": "main",
+      "datasourceTemplate": "github-digest",
+      "versioningTemplate": "exact"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^src\\/asb\\/furnishing\\/nvim\\/plugins\\.json$/"
+      ],
+      "matchStrings": [
+        "\"repository\": \"(?<depName>[^\"]+)\", \"branch\": \"(?<currentValue>[^\"]+)\", \"commit\": \"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "datasourceTemplate": "github-digest",
+      "versioningTemplate": "exact"
     }
   ],
-  "lockFileMaintenance": {"enabled": true}
+  "packageRules": [
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["python"],
+      "matchFileNames": [".python-version", ".github/workflows/ci.yml"],
+      "groupName": "Python development version"
+    },
+    {
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchFileNames": ["src/asb/machine.py"],
+      "allowedVersions": "/^24\\.04$/"
+    },
+    {
+      "matchDatasources": ["terraform-provider"],
+      "matchPackageNames": ["hetznercloud/hcloud"],
+      "registryUrls": ["https://registry.opentofu.org"]
+    },
+    {
+      "matchPackageNames": [
+        "openai/codex"
+      ],
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "extractVersion": "^rust-v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "matchFileNames": [
+        "src/asb/hetzner_furnishing.py"
+      ],
+      "postUpgradeTasks": {
+        "installTools": {"python": ">=3.12 <4"},
+        "commands": [
+          "python3 scripts/refresh_guest_pins.py assets"
+        ],
+        "fileFilters": [
+          "src/asb/hetzner_furnishing.py",
+          "src/asb/furnishing/verify.sh",
+          "src/asb/machine.py",
+          "docs/hetzner-agent-environment.md",
+          "tests/fixtures/hetzner/ssh.py",
+          "tests/test_hetzner_cli.py"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "matchDatasources": [
+        "github-digest"
+      ],
+      "matchPackageNames": [
+        "openclaw/openclaw"
+      ],
+      "postUpgradeTasks": {
+        "installTools": {"python": ">=3.12 <4"},
+        "commands": [
+          "python3 scripts/refresh_guest_pins.py installer"
+        ],
+        "fileFilters": [
+          "src/asb/_guest_openclaw.py"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "matchFileNames": [
+        "src/asb/furnishing/nvim/plugins.json"
+      ],
+      "groupName": "Neovim plugins",
+      "schedule": [
+        "before 4am on monday"
+      ],
+      "postUpgradeTasks": {
+        "installTools": {"python": ">=3.12 <4"},
+        "commands": [
+          "python3 scripts/refresh_guest_pins.py plugins"
+        ],
+        "fileFilters": [
+          "src/asb/furnishing/nvim/lazy-lock.json"
+        ],
+        "executionMode": "branch"
+      }
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": true
+  }
 }
