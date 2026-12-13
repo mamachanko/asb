@@ -13,7 +13,6 @@ from rich.text import Text
 from asb.hetzner import (
     Offer,
     PublicNetwork,
-    cloud_token,
     load_catalog,
     recommend_offer,
 )
@@ -377,14 +376,13 @@ def create_hetzner(
     ssh_key: Path | None,
     network: PublicNetwork,
     verbose: bool,
-    token: str | None = None,
+    token: str,
     initial_catalog: list[Offer] | None = None,
 ) -> MachineRecord | None:
     if name.endswith("-"):
         raise MachineError("A Hetzner machine name must end with a letter or digit.")
     if not network.ipv4 and not network.ipv6:
         raise MachineError("Choose at least one public IP family for SSH.")
-    token = cloud_token() if token is None else token
     screen_fd = current_screen_fd()
 
     sold_out: set[tuple[str, str]] = set()
