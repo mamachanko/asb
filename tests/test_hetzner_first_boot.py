@@ -214,3 +214,65 @@ def test_package_failure_keeps_dpkg_error_ahead_of_later_output(tmp_path):
     assert boot.returncode == 1
     assert result.state == "failed"
     assert "No space left on device" in result.detail
+
+
+@pytest.mark.parametrize(
+    ("phase", "code", "package", "expected"),
+    [
+        ("running", 0, None, "active"),
+        ("running", 2, "active", "active"),
+        ("done", 2, "completed", "completed"),
+        ("done", 2, None, "unverified"),
+        ("done", 2, "failed", "failed"),
+        ("done", 1, "completed", "failed"),
+        ("error", 2, "completed", "failed"),
+    ],
+)
+def test_deprecations_do_not_override_first_boot_evidence(
+    tmp_path, phase, code, package, expected
+):
+    boot = {
+        "status": phase,
+        "errors": [],
+        "recoverable_errors": {
+            "DEPRECATED": [
+                "Config key 'lists' is deprecated in 22.3 and scheduled to be "
+                "removed in 27.3. Use 'users' instead.",
+                "The chpasswd multiline string is deprecated in 22.2 and scheduled "
+                "to be removed in 27.2. Use string type instead.",
+            ]
+        },
+    }
+    stub_command(
+        tmp_path, "cloud-init", f"echo {shlex.quote(json.dumps(boot))}\nexit {code}"
+    )
+    stub_command(tmp_path, "dpkg", "exit 0")
+    stub_command(tmp_path, "apt-get", "exit 0")
+    if package:
+        state = tmp_path / "first-boot"
+        state.mkdir()
+        (state / "result.json").write_text(
+            json.dumps({"state": package, "detail": f"Updates {package}"})
+        )
+
+    result = observe_first_boot(guest_ssh(tmp_path))
+
+    assert result.state == expected
+    if package == "failed":
+        assert "Updates failed" in result.detail
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"errors": ["network failed"]},
+        {"recoverable_errors": {"DEPRECATED": ["old"], "WARNING": ["module failed"]}},
+        {"recoverable_errors": {}},
+    ],
+)
+def test_recoverable_exit_requires_only_deprecations(tmp_path, extra):
+    boot = {"status": "running", "recoverable_errors": {"DEPRECATED": ["old"]}, **extra}
+    stub_command(
+        tmp_path, "cloud-init", f"echo {shlex.quote(json.dumps(boot))}\nexit 2"
+    )
+    assert observe_first_boot(guest_ssh(tmp_path)).state == "failed"
