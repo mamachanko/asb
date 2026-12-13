@@ -126,6 +126,14 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert "\x1b" not in result.stdout
 
 
+def test_help_preserves_module_interpreter_options() -> None:
+    launcher = (ENTRY_POINTS[1][0], "-P", "-m", "asb")
+    result = run_cli(("--help",), entry_point=launcher, extra_env={"COLUMNS": "40"})
+
+    assert result.returncode == 0, result.stderr
+    assert join((*launcher, "machine", "create")) in result.stdout.splitlines()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="requires an executable symlink")
 @pytest.mark.parametrize("width", [40, 240])
 def test_help_uses_the_console_script_symlink(tmp_path: Path, width: int) -> None:
