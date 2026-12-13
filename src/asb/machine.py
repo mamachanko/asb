@@ -1283,19 +1283,29 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
         )
 
 
-def machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
-    argv = ("/bin/bash", "-l") if terminal else ("/bin/bash",)
-    return run_machine_command(record, argv, start=start, terminal=terminal)
+def machine_shell(
+    record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
+) -> int:
+    login = terminal or (admin and record.backend == "hetzner")
+    argv = ("/bin/bash", "-l") if login else ("/bin/bash",)
+    return run_machine_command(
+        record, argv, start=start, terminal=terminal, admin=admin
+    )
 
 
 def run_machine_command(
-    record: MachineRecord, argv: tuple[str, ...], *, start: bool, terminal: bool
+    record: MachineRecord,
+    argv: tuple[str, ...],
+    *,
+    start: bool,
+    terminal: bool,
+    admin: bool = False,
 ) -> int:
     if record.backend == "hetzner":
         from asb.hetzner_visit import run_hetzner_command
 
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
-        return run_hetzner_command(record, argv, terminal=terminal)
+        return run_hetzner_command(record, argv, terminal=terminal, admin=admin)
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id)
         info = _inspect(record)
@@ -1307,23 +1317,26 @@ def run_machine_command(
             )
         if _state(info) != "running":
             if not start:
+                admin_option = " --admin" if admin else ""
                 raise MachineError(
                     "Container is stopped. Start it with "
-                    f"'asb machine shell {record.name} --start'."
+                    f"'asb machine shell {record.name} --start{admin_option}'."
                 )
             _docker(record, "container", "start", record.provider_id)
     _verify_target(record.target)
+    user = "root" if admin else record.shell_user
+    home = "/root" if admin else record.shell_home
     args = ["docker", "--context", record.context, "exec", "--interactive"]
     if terminal:
         args.append("--tty")
     args.extend(
         [
             "--user",
-            record.shell_user,
+            user,
             "--env",
-            f"HOME={record.shell_home}",
+            f"HOME={home}",
             "--workdir",
-            record.shell_home,
+            home,
             record.provider_id,
             *argv,
         ]

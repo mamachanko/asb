@@ -63,6 +63,16 @@ Run `asb openclaw install sandbox` again to recover the gateway. The command kee
 
 After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its sandbox account and stores the login there.
 
+## Open a machine shell
+
+Run `asb machine shell NAME_OR_ID` for the agent shell. In a terminal, omit the
+selector to choose a machine. Type `exit` or press Ctrl+D to leave the shell.
+
+Run `asb machine shell NAME_OR_ID --admin` for administrative access.
+On Hetzner this opens a login shell as `admin`. Run `sudo -i` inside that
+shell if you need root. On Docker this opens a shell as `root` in `/root`
+inside the selected container. Its access is scoped to the container.
+
 ## Inspect a sandbox
 
 Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to open the shell, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.

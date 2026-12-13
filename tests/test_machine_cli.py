@@ -499,37 +499,44 @@ def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
     return records
 
 
+@pytest.mark.parametrize("admin", [False, True])
 def test_shell_refuses_to_guess_in_a_script(
-    shell_inventory: list[SimpleNamespace],
+    shell_inventory: list[SimpleNamespace], admin: bool
 ) -> None:
-    result = runner.invoke(app, ["machine", "shell"])
+    options = ["--admin"] if admin else []
+    result = runner.invoke(app, ["machine", "shell", *options])
 
     assert result.exit_code == 2
     assert "Choose a sandbox by name or ID" in result.stderr
-    assert "machine shell one" in result.stderr
+    assert " ".join(["machine", "shell", "one", *options]) in result.stderr
 
 
+@pytest.mark.parametrize("admin", [False, True])
 def test_shell_picks_and_confirms_restart(
-    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
+    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace], admin: bool
 ) -> None:
     opened = []
 
-    def open_shell(record: SimpleNamespace, *, start: bool, terminal: bool) -> int:
-        opened.append((record.name, start, terminal))
+    def open_shell(
+        record: SimpleNamespace, *, start: bool, terminal: bool, admin: bool
+    ) -> int:
+        opened.append((record.name, start, terminal, admin))
         return 7
 
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     monkeypatch.setattr(machine_cli, "observe_machine", lambda record: "exited")
     monkeypatch.setattr(machine_cli, "machine_shell", open_shell)
 
-    cancelled = runner.invoke(app, ["machine", "shell"], input="2\n\n")
+    args = ["machine", "shell", "--admin"] if admin else ["machine", "shell"]
+    cancelled = runner.invoke(app, args, input="2\n\n")
     assert cancelled.exit_code == 0
-    assert "Start two and open a shell?" in cancelled.stdout
+    prompt = "an admin shell" if admin else "a shell"
+    assert f"Start two and open {prompt}?" in cancelled.stdout
     assert opened == []
 
-    confirmed = runner.invoke(app, ["machine", "shell"], input="2\ny\n")
+    confirmed = runner.invoke(app, args, input="2\ny\n")
     assert confirmed.exit_code == 7
-    assert opened == [("two", True, True)]
+    assert opened == [("two", True, True, admin)]
 
 
 @pytest.mark.parametrize(

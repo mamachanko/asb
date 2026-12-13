@@ -23,13 +23,17 @@ def _available_selectors(
 
 
 def shell_command(
-    inventory: Inventory, record: MachineRecord, *, explicit_project: bool
+    inventory: Inventory,
+    record: MachineRecord,
+    *,
+    explicit_project: bool,
+    options: tuple[str, ...] = (),
 ) -> str:
     name, machine_id = _available_selectors(inventory, record)
     selector = name or machine_id
     project = ("--project", str(inventory.root)) if explicit_project else ()
     target = (selector,) if selector is not None else ()
-    return asb_command("machine", *project, "shell", *target)
+    return asb_command("machine", *project, "shell", *target, *options)
 
 
 def resume_command(

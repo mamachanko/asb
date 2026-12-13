@@ -621,12 +621,16 @@ def _machine_choice_label(record: MachineRecord) -> str:
 
 
 def _choose_machine(
-    ctx: typer.Context, command: str, candidates: list[MachineRecord]
+    ctx: typer.Context,
+    command: str,
+    candidates: list[MachineRecord],
+    *,
+    options: tuple[str, ...] = (),
 ) -> MachineRecord:
     if len(candidates) == 1:
         return candidates[0]
     if not _terminal():
-        example = _command(ctx, command, candidates[0].name)
+        example = _command(ctx, command, candidates[0].name, *options)
         typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
@@ -639,7 +643,9 @@ def _choose_machine(
         typer.echo(f"Choose a number from 1 to {len(candidates)}.")
 
 
-def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
+def _choose_shell(
+    ctx: typer.Context, inventory: Inventory, *, options: tuple[str, ...]
+) -> MachineRecord:
     records = inventory.records()
     if len(records) == 1 and not records[0].shell_allowed:
         return records[0]
@@ -662,7 +668,7 @@ def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
         raise MachineError(
             f"No sandbox is ready to enter. Run '{_command(ctx, 'ls')}'."
         )
-    return _choose_machine(ctx, "shell", candidates)
+    return _choose_machine(ctx, "shell", candidates, options=options)
 
 
 def _delete_hetzner(
@@ -934,9 +940,11 @@ def status(
             typer.echo(_setup_action(ctx, inventory, record, result.state))
 
 
-def _open_machine_shell(record: MachineRecord, *, start: bool, terminal: bool) -> int:
+def _open_machine_shell(
+    record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
+) -> int:
     try:
-        return machine_shell(record, start=start, terminal=terminal)
+        return machine_shell(record, start=start, terminal=terminal, admin=admin)
     except GuestSSHIdentityError as error:
         raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
     except GuestSSHError as error:
@@ -950,14 +958,21 @@ def shell(
     start: Annotated[
         bool, typer.Option("--start", help="Start a stopped sandbox.")
     ] = False,
+    admin: Annotated[
+        bool,
+        typer.Option(
+            "--admin", help="Sign in as Hetzner admin or Docker container root."
+        ),
+    ] = False,
 ) -> None:
-    """Open a non-root shell in a sandbox."""
+    """Open an agent shell in a sandbox."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
+        options = ("--admin",) if admin else ()
         record = (
             inventory.resolve(selector)
             if selector is not None
-            else _choose_shell(ctx, inventory)
+            else _choose_shell(ctx, inventory, options=options)
         )
         if not record.shell_allowed:
             action = _setup_action(ctx, inventory, record)
@@ -971,17 +986,26 @@ def shell(
             and not start
         ):
             if not terminal:
-                command = _command(ctx, "shell", record.name, "--start")
+                command = shell_command(
+                    inventory,
+                    record,
+                    explicit_project=ctx.obj is not None,
+                    options=("--start", *options),
+                )
                 raise MachineError(
                     f"{record.name} is stopped. To start it, run: {command}"
                 )
+            shell_description = "an admin shell" if admin else "a shell"
             start = typer.confirm(
-                f"Start {record.name} and open a shell?", default=False
+                f"Start {record.name} and open {shell_description}?", default=False
             )
             if not start:
                 typer.echo("Cancelled.")
                 return
-        code = _open_machine_shell(record, start=start, terminal=terminal)
+        if admin:
+            role = "admin" if record.backend == "hetzner" else "container root"
+            typer.echo(f"Opening an admin shell on {record.name} as {role}.", err=True)
+        code = _open_machine_shell(record, start=start, terminal=terminal, admin=admin)
     raise typer.Exit(code)
 
 
