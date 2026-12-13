@@ -3,13 +3,14 @@ import os
 import sys
 from dataclasses import asdict
 from importlib.metadata import version
-from typing import Annotated
+from typing import Annotated, override
 
 import typer
 from rich.console import Console
+from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
-from typer.core import TyperGroup
+from typer.core import TyperGroup, TyperOption
 
 from asb.diagnostics import RuntimeInfo, probe_runtime
 from asb.machine_cli import machine_app
@@ -22,7 +23,8 @@ from asb.theme import ACCENT, INFO, MUTED
 class _RootGroup(TyperGroup):
     """Offer the two common entry points before shell integration options."""
 
-    def get_help(self, ctx: typer.Context) -> str:
+    @override
+    def get_help(self, ctx) -> str:
         console = Console(
             highlight=False,
             markup=False,
@@ -47,22 +49,25 @@ class _RootGroup(TyperGroup):
             }
             options = [
                 (
-                    ", ".join(param.opts),
+                    ", ".join(sorted(param.opts, key=len)),
                     next(
                         (summaries[o] for o in param.opts if o in summaries),
                         param.help or "",
                     ),
                 )
                 for param in self.get_params(ctx)
-                if not param.hidden
+                if isinstance(param, TyperOption) and not param.hidden
             ]
             for title, entries in (("Commands", commands), ("Global options", options)):
                 console.print(title, style=f"bold {ACCENT}")
                 width = max(len(label) for label, _ in entries)
                 for label, description in entries:
                     if console.width < width + 32:
-                        console.print("  " + label, style=f"bold {INFO}")
-                        console.print("    " + description, style=MUTED)
+                        indent = min(2, max(0, console.width - len(label)))
+                        console.print(" " * indent + label, style=f"bold {INFO}")
+                        console.print(
+                            Padding(Text(description, style=MUTED), (0, 0, 0, 4))
+                        )
                     else:
                         console.print(
                             Text.assemble(
