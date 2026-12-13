@@ -16,14 +16,6 @@
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github\\/workflows\\/ci\\.yml$/"],
       "matchStrings": [
-        "(?:^|\\n)[ \\t]*- (?<depName>ubuntu|macos)-(?<currentValue>\\d+(?:\\.\\d+)?)"
-      ],
-      "datasourceTemplate": "github-runners"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^\\.github\\/workflows\\/ci\\.yml$/"],
-      "matchStrings": [
         "python: \\['\\d+\\.\\d+', '(?<currentValue>\\d+\\.\\d+)'\\]"
       ],
       "depNameTemplate": "python",
