@@ -1279,23 +1279,32 @@ def test_review_single_agent_key_and_resize_do_not_authorize_creation(
 
 
 @pytest.mark.parametrize(
-    ("width", "height", "label", "filename", "visible_label"),
+    ("width", "height", "label", "filename", "visible_label", "name"),
     [
-        (72, 12, "Work SSH key", None, None),
-        (72, 13, "Work SSH key", None, None),
-        (78, 12, "Work SSH key", None, None),
-        (80, 12, "workstation-" * 4 + "desk", None, None),
-        (80, 12, None, "workstation-" * 4 + "team-access.pub", None),
-        (80, 17, "Work SSH key " + "workstation-" * 24, None, "Work SSH key"),
+        (72, 12, "Work SSH key", None, None, "sandbox"),
+        (72, 12, "Work SSH key", None, None, "a" * 44),
+        (72, 13, "Work SSH key", None, None, "sandbox"),
+        (78, 12, "Work SSH key", None, None, "sandbox"),
+        (80, 12, "workstation-" * 4 + "desk", None, None, "sandbox"),
+        (80, 12, None, "workstation-" * 4 + "team-access.pub", None, "sandbox"),
+        (
+            80,
+            17,
+            "Work SSH key " + "workstation-" * 24,
+            None,
+            "Work SSH key",
+            "sandbox",
+        ),
+        (80, 18, "Work SSH key " + "界" * 220, None, "Work SSH key", "sandbox"),
     ],
 )
 def test_short_hetzner_review_keeps_the_create_action_available(
-    tmp_path, subprocess_cloud, width, height, label, filename, visible_label
+    tmp_path, subprocess_cloud, width, height, label, filename, visible_label, name
 ):
     asb, cloud_file = subprocess_cloud
     before = cloud_file.read_bytes()
     disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
-    args = ("create", "--backend", "hetzner", "--name", "sandbox")
+    args = ("create", "--backend", "hetzner", "--name", name)
     if filename is not None:
         key_file = disk_key.with_name(filename)
         key_file.write_bytes(disk_key.read_bytes())
@@ -1311,13 +1320,14 @@ def test_short_hetzner_review_keeps_the_create_action_available(
         terminal.click("Review")
         terminal.wait_for(
             "Review machine",
+            name,
             source,
             "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
             "11.80 USD/month",
             "Adds admin/agent public key.",
             "Keep private key.",
             "Host key identifies VPS.",
-            "TCP 22",
+            "SSH TCP 22 IPv4+IPv6",
             "starts billing",
             "HCLOUD_TOKEN",
             "[Enter] Select",

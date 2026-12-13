@@ -382,14 +382,15 @@ def _review_frame(
 
     ipv4 = price(offer.ipv4_monthly) if network.ipv4 else "off"
     ipv6 = price(offer.ipv6_monthly) if network.ipv6 else "off"
-    protocols = " and ".join(
+    families = [
         family
         for enabled, family in ((network.ipv4, "IPv4"), (network.ipv6, "IPv6"))
         if enabled
-    )
+    ]
+    protocols = " and ".join(families)
     machine = Text.assemble(
         (name, f"bold {INK}"),
-        ("  ·  ", EDGE),
+        (" · ", EDGE),
         (f"{offer.server_type} · {_location(offer)}", f"bold {INFO}"),
     )
     capacity = Text(
@@ -451,10 +452,13 @@ def _review_frame(
     buttons, hits = _review_buttons(width, focused, quiet)
     available = height - 3 - len(buttons)
     if sum(map(len, groups)) > available:
+        source = Text(_key_source(key, explicit, compact=True), f"bold {INK}")
+        source.truncate(width, overflow="ellipsis")
+        ingress = f" · SSH TCP 22 {'+'.join(families)}"
         groups = wrap_groups(
-            [*stacked_overview, rates.copy().append(" · SSH ingress TCP 22")],
+            [*stacked_overview, rates.copy().append(ingress)],
             [
-                Text(_key_source(key, explicit, compact=True), f"bold {INK}"),
+                source,
                 fingerprint,
                 Text(_COMPACT_KEY_HELP, INK),
             ],
