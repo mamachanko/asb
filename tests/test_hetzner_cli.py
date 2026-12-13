@@ -605,7 +605,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         check=True,
     ).stdout.split()[1]
     socket = tmp_path / "configured agent.sock"
-    socket.write_text(f"{first} First key\n{chosen} Work key\n")
+    socket.write_text(f"{first} Work key one\n{chosen} Work key two\n")
     ambient = tmp_path / "ambient agent.sock"
     ambient.write_text(f"{first} Other agent\n")
     config = tmp_path / "ssh_config"
@@ -626,7 +626,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         assert b"Machine name" not in terminal.output
         terminal.send(b"\r")
         compact = terminal.wait_for(
-            "Choose an SSH key", "First key", "Work key", "host key", frame=True
+            "Choose an SSH key", "Work key one", "Work key two", "host key", frame=True
         )
         assert fingerprint in compact
         assert chosen not in compact and str(socket) not in compact
@@ -647,24 +647,25 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
             }
         )
     )
-    with asb.dashboard(*args) as terminal:
+    width, height = (118, 25) if choose_with_mouse else (80, 17)
+    with asb.dashboard(*args, width=width, height=height) as terminal:
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.send(b"\r")
         terminal.wait_for(
             "Choose an SSH key",
             "local OpenSSH agent",
-            "First key",
-            "Work key",
+            "Work key one",
+            "Work key two",
             fingerprint,
             frame=True,
         )
         if choose_with_mouse:
-            terminal.click("Work key")
+            terminal.click("Work key two")
         else:
             terminal.send(b"\x1b[B\r\r\r")
         terminal.wait_for(
             "Review machine",
-            "Local OpenSSH agent · Work key",
+            "Local OpenSSH agent · Work key two",
             fingerprint,
             "11.80 USD/month",
             "Hetzner bills the project that issued HCLOUD_TOKEN.",
@@ -1245,6 +1246,7 @@ def test_review_single_agent_key_and_resize_do_not_authorize_creation(
             "SHA256:",
             "admin and agent",
             "private key stays local",
+            "host key identifies",
             "starts billing",
             "Release Enter",
             frame=True,
@@ -1273,6 +1275,59 @@ def test_review_single_agent_key_and_resize_do_not_authorize_creation(
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
     assert json.loads(cloud.read_text())["applies"] == 0
+    assert not (tmp_path / ".asb").exists()
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "label", "filename", "visible_label"),
+    [
+        (72, 12, "Work SSH key", None, None),
+        (72, 13, "Work SSH key", None, None),
+        (78, 12, "Work SSH key", None, None),
+        (80, 12, "workstation-" * 4 + "desk", None, None),
+        (80, 12, None, "workstation-" * 4 + "team-access.pub", None),
+        (80, 17, "Work SSH key " + "workstation-" * 24, None, "Work SSH key"),
+    ],
+)
+def test_short_hetzner_review_keeps_the_create_action_available(
+    tmp_path, subprocess_cloud, width, height, label, filename, visible_label
+):
+    asb, cloud_file = subprocess_cloud
+    before = cloud_file.read_bytes()
+    disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
+    args = ("create", "--backend", "hetzner", "--name", "sandbox")
+    if filename is not None:
+        key_file = disk_key.with_name(filename)
+        key_file.write_bytes(disk_key.read_bytes())
+        args += ("--ssh-key", str(key_file))
+        source = f"--ssh-key · {filename}"
+    else:
+        public_key = " ".join(disk_key.read_text().split()[:2])
+        (tmp_path / "ambient agent.sock").write_text(f"{public_key} {label}\n")
+        source = f"Local OpenSSH agent · {visible_label or label}"
+
+    with asb.dashboard(*args, width=width, height=height) as terminal:
+        terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
+        terminal.click("Review")
+        terminal.wait_for(
+            "Review machine",
+            source,
+            "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
+            "11.80 USD/month",
+            "Adds admin/agent public key.",
+            "Keep private key.",
+            "Host key identifies VPS.",
+            "TCP 22",
+            "starts billing",
+            "HCLOUD_TOKEN",
+            "[Enter] Select",
+            frame=True,
+        )
+        terminal.click("Cancel")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+
+    assert cloud_file.read_bytes() == before
     assert not (tmp_path / ".asb").exists()
 
 
