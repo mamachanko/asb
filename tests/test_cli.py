@@ -107,14 +107,15 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     result = run_cli(
         args,
         entry_point=entry_point,
-        extra_env={"UV_RUN_RECURSION_DEPTH": "", "PATH": "", "COLUMNS": "240"},
+        extra_env={"UV_RUN_RECURSION_DEPTH": "", "PATH": "", "COLUMNS": "40"},
     )
 
     assert result.returncode == 0, result.stderr
-    assert "machines for agents" in result.stdout
-    assert "Usage: asb [OPTIONS] COMMAND [ARGS]..." in result.stdout
+    text = " ".join(result.stdout.split())
+    assert "machines for agents" in text
+    assert "Usage: asb [OPTIONS] COMMAND [ARGS]..." in text
     assert result.stdout.index("Commands") < result.stdout.index("Global options")
-    assert f"  {join((*entry_point, 'machine', 'create'))}" in result.stdout
+    assert join((*entry_point, "machine", "create")) in result.stdout.splitlines()
     assert "<bool>" not in result.stdout
     assert "machine" in result.stdout
     assert "openclaw" not in result.stdout
@@ -123,6 +124,22 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert "--show-completion" in result.stdout
     assert result.stderr == ""
     assert "\x1b" not in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires an executable symlink")
+@pytest.mark.parametrize("width", [40, 240])
+def test_help_uses_the_console_script_symlink(tmp_path: Path, width: int) -> None:
+    launcher = tmp_path / "agent :rocket:"
+    launcher.symlink_to(ENTRY_POINTS[0][0])
+    result = run_cli(
+        ("--help",),
+        entry_point=(str(launcher),),
+        extra_env={"UV_RUN_RECURSION_DEPTH": "", "PATH": "", "COLUMNS": str(width)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    command = join((str(launcher), "machine", "create"))
+    assert any(line.lstrip().startswith(command) for line in result.stdout.splitlines())
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
@@ -345,7 +362,10 @@ def test_interactive_root_help_is_a_successful_landing_page(
     assert "--show-completion" in output
     assert "<bool>" not in output
     assert output.index("Commands") < output.index("Global options")
-    assert max(map(len, output.splitlines())) <= width
+    assert all(
+        len(line) <= width or line.endswith(("asb machine", "asb machine create"))
+        for line in output.splitlines()
+    )
     assert not (tmp_path / ".asb").exists()
 
     for option in ("-h", "--help"):

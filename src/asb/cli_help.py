@@ -53,6 +53,7 @@ def _render_help(
     console = Console(
         highlight=False,
         markup=False,
+        emoji=False,
         width=output_size().columns,
         color_system=None if "NO_COLOR" in os.environ else "auto",
     )
@@ -95,7 +96,11 @@ def _print_section(
     if console.width < width + 32:
         for label, description in entries:
             indent = min(2, max(0, console.width - cell_len(label)))
-            console.print(" " * indent + label, style=f"bold {INFO}")
+            console.print(
+                " " * indent + label,
+                style=f"bold {INFO}",
+                soft_wrap=heading == "Commands",
+            )
             console.print(Padding(Text(description, style=MUTED), (0, 0, 0, 4)))
         return
 
