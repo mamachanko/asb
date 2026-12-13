@@ -9,10 +9,11 @@ from importlib.resources import files
 
 from asb.hetzner_first_boot import AdminSSH
 from asb.hetzner_guest import GuestSSHError
-from asb.machine import ReadinessCheck, SetupProgress
+from asb.machine import HETZNER_BASELINE, ReadinessCheck, SetupProgress
 from asb.setup_output import package_progress, scrub_setup_detail
 
 _NAME = "Agent environment"
+ReleaseAsset = tuple[str, str, str, tuple[str, str], tuple[str, str]]
 _ASSETS = {
     "nvim": (
         # renovate: datasource=github-releases depName=neovim/neovim
@@ -72,6 +73,16 @@ _ASSETS = {
         ),
     ),
 }
+_SIGNAL_CLI_ASSET: ReleaseAsset = (
+    "0.14.11+2",
+    "https://media.projektzentrisch.de/temp/signal-cli/signal-cli01411+2_ubuntu2004_{arch}.gz",
+    "signal-cli",
+    ("amd64", "arm64"),
+    (
+        "ccd40a8439c4ec636d990d07872f7b8c01e3a5a420cf9d0edbb375af94b4b4e6",
+        "4f9f96e2181f1d7404231c310dd6037aba2bba9b2abff9814dbbf654fea5bc2e",
+    ),
+)
 
 _CONFIG = {
     "bashrc": ".config/asb/bashrc",
@@ -130,12 +141,14 @@ def _admin_command() -> str:
     )
 
 
-def _agent_command() -> str:
+def _agent_command(assets: dict[str, ReleaseAsset]) -> str:
     lines = [_resource("install.sh"), 'case "$(uname -m)" in']
     for index, machine in enumerate(("x86_64", "aarch64")):
         lines.append(f"{machine})")
-        for tool, (version, path, entrypoint, arches, digests) in _ASSETS.items():
-            url = "https://github.com/" + path.format(arch=arches[index])
+        for tool, (version, template, entrypoint, arches, digests) in assets.items():
+            url = template.format(arch=arches[index])
+            if not url.startswith("https://"):
+                url = "https://github.com/" + url
             arguments = [tool, version, url, digests[index], entrypoint]
             lines.append(shlex.join(["install_tool", *arguments]))
         lines.append(";;")
@@ -168,11 +181,22 @@ def _detail(result: subprocess.CompletedProcess[str]) -> str:
     return " ".join(detail.splitlines())[:500] or f"Exit status {result.returncode}."
 
 
-def observe_agent(run: AdminSSH) -> ReadinessCheck:
+def observe_agent(run: AdminSSH, *, baseline: str) -> ReadinessCheck:
     """Check the current environment through a fresh interactive Bash login."""
     lock_digest = hashlib.sha256(_resource("nvim/lazy-lock.json").encode()).hexdigest()
+    signal_cli_version = (
+        _SIGNAL_CLI_ASSET[0].partition("+")[0] if baseline == HETZNER_BASELINE else ""
+    )
     command = shlex.join(
-        ["/bin/bash", "--login", "-ic", _resource("verify.sh"), "asb", lock_digest]
+        [
+            "/bin/bash",
+            "--login",
+            "-ic",
+            _resource("verify.sh"),
+            "asb",
+            lock_digest,
+            signal_cli_version,
+        ]
     )
     result = run("agent", command, timeout=30)
     if result.returncode:
@@ -180,8 +204,8 @@ def observe_agent(run: AdminSSH) -> ReadinessCheck:
     return ReadinessCheck(_NAME, True, "Verified in a fresh agent login.")
 
 
-def _agent_progress_messages() -> set[str]:
-    tools = {f"{tool} {pin[0]}" for tool, pin in _ASSETS.items()}
+def _agent_progress_messages(assets: dict[str, ReleaseAsset]) -> set[str]:
+    tools = {f"{tool} {pin[0]}" for tool, pin in assets.items()}
     messages = {f"Installing {tool}." for tool in tools}
     messages.update(f"{tool} installed." for tool in tools)
     plugins = json.loads(_resource("nvim/plugins.json"))
@@ -189,9 +213,9 @@ def _agent_progress_messages() -> set[str]:
     return messages
 
 
-def _observe_furnishing(run: AdminSSH) -> ReadinessCheck:
+def _observe_furnishing(run: AdminSSH, baseline: str) -> ReadinessCheck:
     try:
-        return observe_agent(run)
+        return observe_agent(run, baseline=baseline)
     except GuestSSHError as error:
         return ReadinessCheck(_NAME, None, str(error))
 
@@ -200,16 +224,22 @@ def furnish_agent(
     run: AdminSSH,
     progress: SetupProgress | None = None,
     *,
+    baseline: str,
     after_dependencies: Callable[[], None] | None = None,
 ) -> ReadinessCheck:
     """Furnish an independently verified host. Completed steps can be reused."""
     if progress is not None:
         progress.step("Checking agent login")
-    current = _observe_furnishing(run)
+    current = _observe_furnishing(run, baseline)
     if current.passed is not False:
         return current
 
-    messages = _agent_progress_messages() if progress is not None else set()
+    assets = (
+        _ASSETS | {"signal-cli": _SIGNAL_CLI_ASSET}
+        if baseline == HETZNER_BASELINE
+        else _ASSETS
+    )
+    messages = _agent_progress_messages(assets) if progress is not None else set()
 
     def report(line: str) -> None:
         assert progress is not None
@@ -220,7 +250,7 @@ def furnish_agent(
 
     for label, user, command, timeout in (
         ("system dependencies", "admin", _admin_command(), 900),
-        ("agent tools and configuration", "agent", _agent_command(), 1200),
+        ("agent tools and configuration", "agent", _agent_command(assets), 1200),
     ):
         step = f"Installing {label}"
         if progress is not None:
@@ -239,4 +269,4 @@ def furnish_agent(
 
     if progress is not None:
         progress.step("Verifying a fresh agent login")
-    return _observe_furnishing(run)
+    return _observe_furnishing(run, baseline)

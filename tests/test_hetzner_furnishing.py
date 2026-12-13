@@ -3,6 +3,7 @@ from unittest.mock import Mock, call
 
 from asb.hetzner_furnishing import furnish_agent, observe_agent
 from asb.hetzner_guest import GuestSSHError
+from asb.machine import HETZNER_BASELINE
 
 
 def test_agent_install_failure_has_an_independent_result_and_can_resume():
@@ -27,14 +28,14 @@ def test_agent_install_failure_has_an_independent_result_and_can_resume():
         return subprocess.CompletedProcess(command, int(not ready), "", "Codex missing")
 
     progress = Mock()
-    incomplete = furnish_agent(run, progress)
+    incomplete = furnish_agent(run, progress, baseline=HETZNER_BASELINE)
     progress.verified.assert_called_once_with("System dependencies installed")
     assert incomplete.name == "Agent environment"
     assert incomplete.passed is False
     assert "Codex checksum mismatch" in incomplete.detail
 
     progress.reset_mock()
-    verified = furnish_agent(run, progress)
+    verified = furnish_agent(run, progress, baseline=HETZNER_BASELINE)
     assert progress.verified.call_args_list == [
         call("System dependencies installed"),
         call("Agent tools and configuration installed"),
@@ -43,7 +44,7 @@ def test_agent_install_failure_has_an_independent_result_and_can_resume():
     assert verified.passed is True
     assert calls[-1][0] == "agent"
     assert "--login" in calls[-1][1]
-    assert observe_agent(run).passed is True
+    assert observe_agent(run, baseline=HETZNER_BASELINE).passed is True
     assert sum("install_tool" in command for _, command in calls) == 2
 
 
@@ -53,7 +54,7 @@ def test_unreachable_agent_login_remains_unknown_and_does_not_install():
         assert "--login" in command
         raise GuestSSHError("Guest SSH timed out.")
 
-    check = furnish_agent(run)
+    check = furnish_agent(run, baseline=HETZNER_BASELINE)
     assert check.name == "Agent environment"
     assert check.passed is None
     assert check.detail == "Guest SSH timed out."

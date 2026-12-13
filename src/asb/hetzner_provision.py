@@ -40,6 +40,7 @@ from asb.hetzner_setup import (
     guest_session,
 )
 from asb.machine import (
+    HETZNER_BASELINE,
     HETZNER_IMAGE,
     HetznerAllocation,
     Inventory,
@@ -547,6 +548,7 @@ def purchase_hetzner(
             inventory_id=inventory_id,
             root=inventory.root,
             backend="hetzner",
+            baseline=HETZNER_BASELINE,
             image=HETZNER_IMAGE,
             hetzner=allocation,
         )
