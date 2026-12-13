@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 uv sync --locked
+uv run --locked python scripts/refresh_guest_pins.py check
 uv run --locked ruff check
 uv run --locked ruff format --check
 uv run --locked pytest

@@ -20,8 +20,6 @@ Import [the main ruleset](.github/rulesets/main.json) under **Settings → Rules
 
 ### Run Renovate
 
-The **Renovate** workflow runs daily and can be dispatched from Actions. It checks Python dependencies, the uv lockfile, and pinned GitHub Actions dependencies.
+The **Renovate** workflow runs daily and can be dispatched from Actions. It checks Python dependencies, the uv lockfile, GitHub Actions, and the versions and digests pinned in machine provisioning and guest setup. The workflow refreshes guest asset checksums and the Neovim lockfile when their pins change.
 
-Set a repository Actions secret named `RENOVATE_TOKEN` for unattended pull requests and updates to workflow files. Use a token scoped to this repository with the [permissions Renovate documents](https://docs.renovatebot.com/modules/platform/github/#running-using-a-fine-grained-token).
-
-Without that secret, the workflow uses GitHub's built-in token. Enable **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings for that fallback. Approve the resulting pending CI runs from the pull request. Workflow file updates require the dedicated token.
+The workflow uses GitHub's built-in token and opens pull requests as `github-actions[bot]`. Enable **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings, then approve pending CI runs from bot pull requests. Apply workflow-file updates with an account that can edit workflows.

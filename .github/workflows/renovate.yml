@@ -22,26 +22,29 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - name: Run Renovate
+      - name: Run Renovate Docker image
         env:
-          RENOVATE_TOKEN: ${{ secrets.RENOVATE_TOKEN || github.token }}
-          RENOVATE_USERNAME: ${{ !secrets.RENOVATE_TOKEN && 'github-actions[bot]' || '' }}
-          RENOVATE_GIT_AUTHOR: ${{ !secrets.RENOVATE_TOKEN && 'GitHub Actions <41898282+github-actions[bot]@users.noreply.github.com>' || '' }}
+          RENOVATE_TOKEN: ${{ github.token }}
           RENOVATE_PLATFORM: github
           RENOVATE_AUTODISCOVER: 'false'
           RENOVATE_REPOSITORIES: ${{ github.repository }}
           RENOVATE_ONBOARDING: 'false'
           RENOVATE_REQUIRE_CONFIG: required
+          RENOVATE_USERNAME: github-actions[bot]
+          RENOVATE_GIT_AUTHOR: GitHub Actions <41898282+github-actions[bot]@users.noreply.github.com>
+          RENOVATE_ALLOWED_COMMANDS: >-
+            ["^python3 scripts/refresh_guest_pins\\.py (assets|installer|plugins)$"]
           LOG_LEVEL: info
         run: |
           docker run --rm \
             -e RENOVATE_TOKEN \
-            -e RENOVATE_USERNAME \
-            -e RENOVATE_GIT_AUTHOR \
             -e RENOVATE_PLATFORM \
             -e RENOVATE_AUTODISCOVER \
             -e RENOVATE_REPOSITORIES \
             -e RENOVATE_ONBOARDING \
             -e RENOVATE_REQUIRE_CONFIG \
+            -e RENOVATE_USERNAME \
+            -e RENOVATE_GIT_AUTHOR \
+            -e RENOVATE_ALLOWED_COMMANDS \
             -e LOG_LEVEL \
             ghcr.io/renovatebot/renovate:45.30.1@sha256:59cfc2ce60010e84ff131e91ebf34f0fda9ceb208a9ef709cfc46dab8d0e80a0

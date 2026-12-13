@@ -15,6 +15,7 @@ from asb.setup_output import package_progress, scrub_setup_detail
 _NAME = "Agent environment"
 _ASSETS = {
     "nvim": (
+        # renovate: datasource=github-releases depName=neovim/neovim
         "0.12.6",
         "neovim/neovim/releases/download/v0.12.6/nvim-linux-{arch}.tar.gz",
         "bin/nvim",
@@ -25,6 +26,7 @@ _ASSETS = {
         ),
     ),
     "tree-sitter": (
+        # renovate: datasource=github-releases depName=tree-sitter/tree-sitter
         "0.26.9",
         "tree-sitter/tree-sitter/releases/download/v0.26.9/tree-sitter-linux-{arch}.gz",
         "tree-sitter",
@@ -35,6 +37,7 @@ _ASSETS = {
         ),
     ),
     "yq": (
+        # renovate: datasource=github-releases depName=mikefarah/yq
         "4.52.2",
         "mikefarah/yq/releases/download/v4.52.2/yq_linux_{arch}",
         "yq",
@@ -45,6 +48,7 @@ _ASSETS = {
         ),
     ),
     "wt": (
+        # renovate: datasource=github-releases depName=max-sixty/worktrunk
         "0.83.0",
         "max-sixty/worktrunk/releases/download/v0.83.0/worktrunk-{arch}"
         "-unknown-linux-musl.tar.xz",
@@ -56,6 +60,7 @@ _ASSETS = {
         ),
     ),
     "codex": (
+        # renovate: datasource=github-releases depName=openai/codex
         "0.172.0",
         "openai/codex/releases/download/rust-v0.172.0/codex-package-{arch}"
         "-unknown-linux-musl.tar.gz",
@@ -140,8 +145,12 @@ def _agent_command() -> str:
         lines.extend([_resource(source).rstrip("\n"), "ASB_CONFIG_EOF"])
     plugins = json.loads(_resource("nvim/plugins.json"))
     lock = json.loads(_resource("nvim/lazy-lock.json"))
-    for name, repo in plugins.items():
-        lines.append(shlex.join(["install_plugin", name, repo, lock[name]["commit"]]))
+    for name, plugin in plugins.items():
+        lines.append(
+            shlex.join(
+                ["install_plugin", name, plugin["repository"], lock[name]["commit"]]
+            )
+        )
     lines.append("enable_config")
     return shlex.join(["/bin/bash", "-c", "\n".join(lines)])
 
