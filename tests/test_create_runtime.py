@@ -1,6 +1,7 @@
 import fcntl
 import os
 import pty
+import shlex
 import struct
 import subprocess
 import sys
@@ -10,6 +11,9 @@ from textwrap import dedent
 
 import pytest
 from pty_terminal import Terminal
+from typer.testing import CliRunner
+
+from asb.cli import app
 
 
 def _executable(path, script="exit 0"):
@@ -111,12 +115,10 @@ def test_default_hetzner_blocks_before_name_and_back_can_choose_docker(
             *) exit 99 ;;
         esac""",
     )
-    with create() as terminal:
+    with create(HCLOUD_TOKEN="fixture-token") as terminal:
         terminal.wait_for("▸ Hetzner Cloud · billable VPS", "Docker", frame=True)
         terminal.send(b"\r")
-        terminal.wait_for(
-            "Hetzner Cloud prerequisites", "HCLOUD_TOKEN", "OpenTofu", frame=True
-        )
+        terminal.wait_for("Hetzner Cloud prerequisites", "OpenTofu", frame=True)
         assert b"Machine name" not in terminal.output
         assert b"Hetzner Cloud project" not in terminal.output
         terminal.click("Back to runtimes")
@@ -146,6 +148,66 @@ def test_clearing_docker_name_stays_empty_and_escape_cancels(tmp_path, create_te
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0
 
+    assert not (tmp_path / ".asb").exists()
+
+
+@pytest.mark.parametrize("tofu_available", [True, False])
+@pytest.mark.parametrize("token", [None, "  "])
+def test_missing_token_exits_to_shell_before_recheck_or_install(
+    tmp_path, create_terminal, tofu_available, token
+):
+    create, binaries = create_terminal
+    _executable(binaries / "brew", "echo run > brew-call.txt")
+    if tofu_available:
+        _executable(binaries / "tofu")
+    settings = {} if token is None else {"HCLOUD_TOKEN": token}
+    options = ("--name", "test", "--ssh-key", "my key.pub", "--no-public-ipv4")
+    with create(*options, UV_RUN_RECURSION_DEPTH="1", **settings) as terminal:
+        terminal.wait_for("Where should this machine run?", frame=True)
+        terminal.send(b"\r")
+        output = terminal.wait_for(
+            "HCLOUD_TOKEN", "Security → API Tokens", "--no-public-ipv4"
+        )
+        assert terminal.process.wait(timeout=2) == 1
+        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+            b"HCLOUD_TOKEN"
+        )
+        assert "Recheck prerequisites" not in output
+        assert "Install OpenTofu" not in output
+        assert "Machine name" not in output
+        assert shlex.split(output.split("Retry with: ")[1]) == [
+            "uv",
+            "run",
+            "asb",
+            "machine",
+            "--project",
+            str(tmp_path.resolve()),
+            "create",
+            "--backend",
+            "hetzner",
+            *options,
+        ]
+    assert not (tmp_path / "brew-call.txt").exists()
+    assert not (tmp_path / "cloud-reads.txt").exists()
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_missing_preview_token_keeps_retry_read_only(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("HCLOUD_TOKEN", raising=False)
+    monkeypatch.delenv("UV_RUN_RECURSION_DEPTH", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    result = CliRunner().invoke(
+        app, ["machine", "create", "--backend", "hetzner", "--name", "test"]
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "read-only" in result.stderr
+    assert "OpenTofu" not in result.stderr
+    assert (
+        "Retry with: asb machine create --backend hetzner --name test </dev/null"
+        in result.stderr
+    )
     assert not (tmp_path / ".asb").exists()
 
 

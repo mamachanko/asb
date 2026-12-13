@@ -207,15 +207,19 @@ def _choose_creation(
     *,
     terminal: bool,
     visual: bool,
+    retry_command: str,
 ) -> tuple[Backend, str, HetznerPreparation | None] | None:
     while True:
         runtime = backend or choose_backend(visual=visual)
         if runtime is None:
             return None
         preparation = None
-        if runtime == Backend.hetzner and terminal:
+        if runtime == Backend.hetzner:
             preparation = preflight_hetzner(
-                visual=visual, return_to_runtime=backend is None
+                terminal=terminal,
+                visual=visual,
+                return_to_runtime=backend is None,
+                retry_command=retry_command,
             )
             if preparation is None:
                 if backend is not None:
@@ -238,6 +242,7 @@ def _choose_creation(
 
 
 def _create_new(
+    ctx: typer.Context,
     inventory: Inventory,
     backend: Backend | None,
     name: str | None,
@@ -250,8 +255,24 @@ def _create_new(
     network: PublicNetwork,
     verbose: bool,
 ) -> MachineRecord | None:
+    retry_args = ["create", "--backend", "hetzner"]
+    if name:
+        retry_args.extend(("--name", name))
+    if ssh_key:
+        retry_args.extend(("--ssh-key", str(ssh_key)))
+    if not network.ipv4:
+        retry_args.append("--no-public-ipv4")
+    if not network.ipv6:
+        retry_args.append("--no-public-ipv6")
+    if verbose:
+        retry_args.append("--verbose")
     selection = _choose_creation(
-        inventory, backend, name, terminal=terminal, visual=visual
+        inventory,
+        backend,
+        name,
+        terminal=terminal,
+        visual=visual,
+        retry_command=_command(ctx, *retry_args),
     )
     if selection is None:
         screen.close()
@@ -259,6 +280,7 @@ def _create_new(
         return None
     runtime, name, preparation = selection
     if runtime == Backend.hetzner:
+        assert preparation is not None
         record = create_hetzner(
             inventory,
             name,
@@ -266,8 +288,8 @@ def _create_new(
             ssh_key=ssh_key,
             network=network,
             verbose=verbose,
-            token=preparation.token if preparation else None,
-            initial_catalog=preparation.offers if preparation else None,
+            token=preparation.token,
+            initial_catalog=preparation.offers,
         )
         if visual and record is None:
             screen.close()
@@ -456,6 +478,7 @@ def create(
                     )
             else:
                 record = _create_new(
+                    ctx,
                     inventory,
                     backend,
                     name,

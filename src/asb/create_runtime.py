@@ -36,7 +36,7 @@ class Backend(StrEnum):
 @dataclass(frozen=True)
 class HetznerPreparation:
     token: str
-    offers: list[Offer]
+    offers: list[Offer] | None
 
 
 def _wrapped_detail(
@@ -229,42 +229,27 @@ def _install_with_homebrew(brew: str) -> str:
 
 
 def preflight_hetzner(
-    *, visual: bool, return_to_runtime: bool
+    *, terminal: bool, visual: bool, return_to_runtime: bool, retry_command: str
 ) -> HetznerPreparation | None:
+    try:
+        token = cloud_token()
+    except MachineError as error:
+        access = "read-write" if terminal else "read-only"
+        if not terminal:
+            retry_command += " </dev/null"
+        raise MachineError(
+            "HCLOUD_TOKEN is missing. In Hetzner Console, open the intended project "
+            "and go to Security → API Tokens.\n"
+            f"Export a {access} HCLOUD_TOKEN in this shell.\n"
+            f"Retry with: {retry_command}"
+        ) from error
+
+    if not terminal:
+        return HetznerPreparation(token, None)
+
     install_status = ""
-    while True:
-        token_error = ""
-        try:
-            token = cloud_token()
-        except MachineError as error:
-            token = None
-            token_error = str(error)
-        tofu = shutil.which("tofu")
-        if token is not None and tofu is not None:
-            if visual:
-                draw_frame(
-                    Console(force_terminal=True),
-                    [Text("Checking Hetzner Cloud access…", f"bold {_PURPLE}")],
-                    output_size(),
-                )
-            return HetznerPreparation(token, load_catalog(token))
-        detail = []
-        if token_error:
-            if visual:
-                detail.extend(
-                    (
-                        "HCLOUD_TOKEN is missing. In Hetzner Console, open the project "
-                        "and go to Security → API Tokens.",
-                        "Export a read-write HCLOUD_TOKEN and rerun ASB. "
-                        "This session cannot see new shell exports.",
-                    )
-                )
-            else:
-                detail.extend((token_error, "Export HCLOUD_TOKEN and rerun ASB."))
-        if tofu is None:
-            detail.extend(
-                ("OpenTofu is missing from PATH.", _install_hint(), _INSTALL_DOCS)
-            )
+    while shutil.which("tofu") is None:
+        detail = ["OpenTofu is missing from PATH.", _install_hint(), _INSTALL_DOCS]
         if not visual:
             raise MachineError("\n".join(detail))
         if install_status:
@@ -273,7 +258,7 @@ def preflight_hetzner(
             "Recheck prerequisites",
             "Back to runtimes" if return_to_runtime else "Cancel",
         ]
-        brew = shutil.which("brew") if tofu is None else None
+        brew = shutil.which("brew")
         if brew is not None:
             choices.append("Install OpenTofu with Homebrew")
         choice = choose_menu("Hetzner Cloud prerequisites", choices, detail=detail)
@@ -281,3 +266,11 @@ def preflight_hetzner(
             return None
         if choice == 2 and brew is not None:
             install_status = _install_with_homebrew(brew)
+
+    if visual:
+        draw_frame(
+            Console(force_terminal=True),
+            [Text("Checking Hetzner Cloud access…", f"bold {_PURPLE}")],
+            output_size(),
+        )
+    return HetznerPreparation(token, load_catalog(token))
