@@ -147,9 +147,22 @@ def observe(state_dir):
     except (OSError, ValueError):
         return outcome("unverified", "Could not read the initial update record")
     reboot_pending = REBOOT_MARKER.exists() if package_result else None
-    reported_errors = boot.get("errors") or boot.get("recoverable_errors")
+    errors = boot.get("errors")
+    recoverable = boot.get("recoverable_errors")
+    # cloud-init can exit 2 solely for deprecated configuration syntax.
+    # Continue to check the phase, update record and package audit in that case.
+    deprecations_only = (
+        isinstance(recoverable, dict)
+        and recoverable.keys() == {"DEPRECATED"}
+        and isinstance(recoverable["DEPRECATED"], list)
+        and bool(recoverable["DEPRECATED"])
+    )
+    reported_errors = errors or (None if deprecations_only else recoverable)
+    bad_exit = status.returncode != 0 and not (
+        status.returncode == 2 and deprecations_only
+    )
     extended_status = boot.get("extended_status", phase)
-    if status.returncode or phase == "error" or reported_errors:
+    if bad_exit or phase == "error" or reported_errors:
         cloud_detail = reported_errors or extended_status
         detail = f"cloud-init: {cloud_detail}"
         if package_result and package_result["state"] == "failed":
