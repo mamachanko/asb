@@ -9,7 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from asb.cli_help import HelpGroup
+from asb.cli_help import HelpCommand, HelpGroup
 from asb.diagnostics import RuntimeInfo, probe_runtime
 from asb.machine_cli import machine_app
 from asb.machine_recovery import asb_command
@@ -65,7 +65,7 @@ def main(
         raise typer.Exit(0 if interactive else 2)
 
 
-@app.command(hidden=True)
+@app.command(cls=HelpCommand, hidden=True)
 def doctor(
     json_output: Annotated[
         bool,

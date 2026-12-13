@@ -103,12 +103,16 @@ def run_terminal_cli(
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
 @pytest.mark.parametrize("args", [("--help",), ("-h",)])
 def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
-    result = run_cli(args, entry_point=entry_point)
+    result = run_cli(
+        args, entry_point=entry_point, extra_env={"UV_RUN_RECURSION_DEPTH": ""}
+    )
 
     assert result.returncode == 0, result.stderr
     assert "machines for agents" in result.stdout
+    assert "Usage: asb [OPTIONS] COMMAND [ARGS]..." in result.stdout
     assert result.stdout.index("Commands") < result.stdout.index("Global options")
-    assert "asb machine create" in result.stdout
+    launcher = f"{Path(entry_point[0]).name} -m asb" if "-m" in entry_point else "asb"
+    assert f"  {launcher} machine create" in result.stdout
     assert "<bool>" not in result.stdout
     assert "machine" in result.stdout
     assert "openclaw" not in result.stdout
@@ -119,25 +123,34 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert "\x1b" not in result.stdout
 
 
+@pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
-        ((), "Commands"),
-        (("create",), "--backend <docker|hetzner>"),
-        (("ls",), "--ids"),
-        (("delete",), "--plan"),
-        (("status",), "--json"),
-        (("shell",), "--start"),
-        (("codex-login",), "Arguments"),
-        (("doctor",), "Machine name or ID."),
+        (("machine",), "Commands"),
+        (("machine", "create"), "--backend <docker|hetzner>"),
+        (("machine", "ls"), "--ids"),
+        (("machine", "delete"), "--plan"),
+        (("machine", "status"), "--json"),
+        (("machine", "shell"), "--start"),
+        (("machine", "codex-login"), "Arguments"),
+        (("machine", "doctor"), "Machine name or ID."),
+        (("openclaw",), "Commands"),
+        (("openclaw", "install"), "Recorded Hetzner machine name or ID."),
+        (("openclaw", "status"), "--json"),
+        (("doctor",), "--json"),
     ],
 )
-def test_machine_help_uses_root_layout(command: tuple[str, ...], expected: str) -> None:
-    result = run_cli(("machine", *command, "-h"), extra_env={"NO_COLOR": "1"})
+def test_command_help_uses_root_layout(
+    entry_point: tuple[str, ...], command: tuple[str, ...], expected: str
+) -> None:
+    result = run_cli(
+        (*command, "-h"), entry_point=entry_point, extra_env={"NO_COLOR": "1"}
+    )
 
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    assert f"Usage: asb {' '.join(('machine', *command))} [OPTIONS]" in result.stdout
+    assert f"Usage: asb {' '.join(command)} [OPTIONS]" in result.stdout
     assert expected in result.stdout
     assert "-h, --help" in result.stdout
     assert "<bool>" not in result.stdout

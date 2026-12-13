@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from asb.cli_help import HelpCommand, HelpGroup
 from asb.hetzner_guest import GuestSSHError
 from asb.machine import Inventory, MachineError, ReadinessCheck
 from asb.machine_cli import _report_error, require_command
@@ -19,7 +20,8 @@ from asb.openclaw import (
 )
 
 openclaw_app = typer.Typer(
-    help="Install and check the OpenClaw gateway on a Hetzner guest."
+    cls=HelpGroup,
+    help="Install and check the OpenClaw gateway on a Hetzner guest.",
 )
 Selector = Annotated[str, typer.Argument(help="Recorded Hetzner machine name or ID.")]
 
@@ -33,11 +35,12 @@ def openclaw(
     ] = None,
 ) -> None:
     if ctx.invoked_subcommand is None:
-        require_command(ctx, "openclaw", "install")
+        command = asb_command("openclaw", "install", "--help")
+        require_command(ctx, f"See gateway installation options with: {command}")
     ctx.obj = project
 
 
-@openclaw_app.command()
+@openclaw_app.command(cls=HelpCommand)
 def install(ctx: typer.Context, selector: Selector) -> None:
     """Install or recover the pinned OpenClaw gateway as agent."""
     with _report_error():
@@ -54,7 +57,7 @@ def install(ctx: typer.Context, selector: Selector) -> None:
     typer.echo(f"{record.name} OpenClaw gateway is ready. {check.detail}")
 
 
-@openclaw_app.command()
+@openclaw_app.command(cls=HelpCommand)
 def status(
     ctx: typer.Context,
     selector: Selector,

@@ -18,7 +18,7 @@ Use the disposable inventory. Check the empty case before provisioning, then cre
 
 - Run `"$ASB_BIN" machine --project "$ASB_PROJECT" doctor` in the empty project. Expect exit 1 and a create hint.
 - Run `"$ASB_BIN" machine --project "$ASB_PROJECT" doctor sandbox` against the running sandbox. Expect exit 0, `PASS` lines including `Operator shell`, and `sandbox is ready.` Run the same command with the recorded ID and then without a selector while it is the sole record. Check that `machine ls` shows `Passed`.
-- With multiple records, run bare doctor in a terminal and choose `sandbox` at `Sandbox`. Expect `Readiness checks for sandbox`. Run bare doctor with `</dev/null` and expect exit 2 and a selector example.
+- With multiple records, run bare doctor in a terminal and choose `sandbox` at `Machine`. Expect `Readiness checks for sandbox`. Run bare doctor with `</dev/null` and expect exit 2 and a selector example.
 - Stop the container using the [shell recipe](shell.md). Run doctor by name and expect exit 1 and `FAIL  running`. Check that `machine ls` shows `Stopped` and `Failed`. Start the sandbox through `shell --start`, then rerun doctor and confirm `Passed`.
 - If real setup stops before the baseline is ready, run doctor by name. When the original engine and container identity are still valid, expect exit 1, a failed setup-stage check, `SKIP  Operator shell, Codex, Vim`, and the resume command. An allocation failure can leave a record without a container. Record the missing precondition if there is no incomplete record.
 

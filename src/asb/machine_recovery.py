@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import sys
 from pathlib import Path
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
@@ -9,7 +10,13 @@ from asb.machine import Inventory, MachineRecord
 
 
 def asb_command(*args: str) -> str:
-    prefix = ("uv", "run", "asb") if os.getenv("UV_RUN_RECURSION_DEPTH") else ("asb",)
+    main_spec = getattr(sys.modules["__main__"], "__spec__", None)
+    if os.getenv("UV_RUN_RECURSION_DEPTH"):
+        prefix = ("uv", "run", "asb")
+    elif getattr(main_spec, "name", None) == "asb.__main__":
+        prefix = (Path(sys.orig_argv[0]).name, "-m", "asb")
+    else:
+        prefix = ("asb",)
     return shlex.join((*prefix, *args))
 
 
