@@ -340,7 +340,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         selected = asb("machine", "shell", input='cat "$HOME/asb-probe-marker"\nexit\n')
         assert "asb-retained" in selected.stdout.splitlines()
         fresh_listing = asb("machine", "ls", cwd=fresh).stdout
-        assert fresh_listing.splitlines()[0] == f"No sandboxes in {fresh / '.asb'}."
+        assert fresh_listing.splitlines()[0] == "No machines in this project."
         explicit = asb("machine", "--project", str(project), "ls", cwd=fresh).stdout
         assert "sandbox" in explicit
 
@@ -372,7 +372,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             cwd=project,
         ).stdout.splitlines()
         assert container_id not in remaining
-        assert "No sandboxes" in asb("machine", "ls").stdout
+        assert "No machines in this project." in asb("machine", "ls").stdout
         repeated = asb("machine", "delete", machine_id, "--yes")
         assert "already absent" in repeated.stdout
 

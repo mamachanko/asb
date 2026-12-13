@@ -844,8 +844,8 @@ def plan_deletion(
     ]
     if len(matches) > 1:
         raise MachineError(
-            f"Sandbox selector {selector!r} is ambiguous. It matches one sandbox's "
-            "name and another sandbox's stable ASB ID. Find both in 'machine ls' "
+            f"Machine selector {selector!r} is ambiguous. It matches one machine's "
+            "name and another machine's stable ASB ID. Find both in 'machine ls' "
             "and preview with an unambiguous selector. "
             "With --yes, ASB only matches stable IDs."
         )
@@ -853,7 +853,7 @@ def plan_deletion(
         if ID_PATTERN.fullmatch(selector):
             return None
         raise MachineError(
-            f"No recorded sandbox matches {selector!r} in {inventory.root / '.asb'}. "
+            f"No recorded machine matches {selector!r} in {inventory.root / '.asb'}. "
             "Use 'asb machine ls' to find an ASB name or stable ID. "
             "Unmanaged Docker names cannot be deleted with ASB."
         )
@@ -1017,7 +1017,7 @@ touch /var/lib/asb/{record.baseline}
                 ("Refreshing Ubuntu package lists", "apt-get update"),
                 ("Upgrading Ubuntu packages", "apt-get upgrade -y"),
                 (
-                    "Installing sandbox tools",
+                    "Installing agent tools",
                     "apt-get install -y --no-install-recommends "
                     "ca-certificates nodejs npm vim && mkdir -p /var/lib/asb && "
                     "touch /var/lib/asb/packages-updated",
@@ -1028,7 +1028,7 @@ touch /var/lib/asb/{record.baseline}
             "baseline",
             900,
             (
-                ("Setting up the sandbox user", user_setup),
+                ("Setting up the agent account", user_setup),
                 ("Installing and verifying Codex", codex_setup),
             ),
         ),
@@ -1063,7 +1063,7 @@ def resume_machine(
 def _complete_provision(
     record: MachineRecord, progress: SetupProgress | None
 ) -> MachineRecord:
-    active_step = "Checking the sandbox container"
+    active_step = "Checking the Docker container"
 
     def step(label: str) -> None:
         nonlocal active_step
@@ -1094,7 +1094,7 @@ def _complete_provision(
 def _provision(
     record: MachineRecord, step: Callable[[str], None], progress: SetupProgress | None
 ) -> None:
-    step("Checking the sandbox container")
+    step("Checking the Docker container")
     if (
         record.baseline not in (LEGACY_BASELINE, BASELINE)
         or record.image != IMAGE
@@ -1162,7 +1162,7 @@ def _provision(
             )
         record.step = checkpoint
         _save(record)
-    step("Checking sandbox readiness")
+    step("Checking machine readiness")
     checks = _readiness(record)
     _record_checks(record, checks)
     failures = [check for check in checks if check.passed is False]

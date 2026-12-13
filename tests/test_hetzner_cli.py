@@ -468,7 +468,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
         transcript = terminal.wait_for(*expected)
         assert terminal.process.wait(timeout=5) == 0
     assert "Inspect a machine" not in transcript
-    assert "Sandbox:" not in transcript
+    assert "Machine:" not in transcript
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -484,7 +484,7 @@ def test_terminal_status_without_selection_leaves_json_stdout_empty(
         "--project", str(project), "status", "--json", capture_stdout=True
     ) as terminal:
         if empty:
-            terminal.wait_for(f"No sandboxes in {project / '.asb'}.", "Create one with")
+            terminal.wait_for("No machines in this project.", "Create one with")
         else:
             terminal.wait_for("[Esc] Cancel", frame=True)
             terminal.send(b"\x1b")
@@ -514,7 +514,7 @@ def test_terminal_status_json_with_redirected_stderr(status_inventory, sole_reco
     else:
         assert terminal.process.returncode == 2, stderr
         assert stdout == b""
-        assert b"Provide a sandbox name or ID when stderr is redirected." in stderr
+        assert b"Provide a machine name or ID when stderr is redirected." in stderr
         assert (cloud_file.parent / "provider-requests").read_bytes() == b""
 
 

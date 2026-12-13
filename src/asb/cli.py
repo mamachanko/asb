@@ -3,79 +3,34 @@ import os
 import sys
 from dataclasses import asdict
 from importlib.metadata import version
-from typing import Annotated, override
+from typing import Annotated, ClassVar, override
 
 import typer
 from rich.console import Console
-from rich.padding import Padding
 from rich.table import Table
-from rich.text import Text
-from typer.core import TyperGroup, TyperOption
 
+from asb.cli_help import HelpGroup
 from asb.diagnostics import RuntimeInfo, probe_runtime
 from asb.machine_cli import machine_app
 from asb.machine_recovery import asb_command
 from asb.openclaw_cli import openclaw_app
-from asb.terminal_ui import output_size
-from asb.theme import ACCENT, INFO, MUTED
 
 
-class _RootGroup(TyperGroup):
+class _RootGroup(HelpGroup):
     """Offer the two common entry points before shell integration options."""
 
+    options_heading = "Global options"
+    option_summaries: ClassVar[dict[str, str]] = {
+        "--version": "Show the installed version",
+        "--install-completion": "Install shell completion",
+        "--show-completion": "Print the completion script",
+    }
+
     @override
-    def get_help(self, ctx) -> str:
-        console = Console(
-            highlight=False,
-            markup=False,
-            width=output_size().columns,
-            color_system=None if "NO_COLOR" in os.environ else "auto",
-        )
-        with console.capture() as capture:
-            console.print(Text.assemble(("asb  ", f"bold {ACCENT}"), self.help or ""))
-            console.print("Usage: asb [OPTIONS] COMMAND [ARGS]...", style=MUTED)
-            console.print()
-            commands = [
-                (asb_command(name), cmd.get_short_help_str())
-                for name in self.list_commands(ctx)
-                if (cmd := self.get_command(ctx, name)) and not cmd.hidden
-            ]
-            commands.append((asb_command("machine", "create"), "Create a machine"))
-            summaries = {
-                "--version": "Show the installed version",
-                "--install-completion": "Install shell completion",
-                "--show-completion": "Print the completion script",
-                "--help": "Show this help",
-            }
-            options = [
-                (
-                    ", ".join(sorted(param.opts, key=len)),
-                    next(
-                        (summaries[o] for o in param.opts if o in summaries),
-                        param.help or "",
-                    ),
-                )
-                for param in self.get_params(ctx)
-                if isinstance(param, TyperOption) and not param.hidden
-            ]
-            for title, entries in (("Commands", commands), ("Global options", options)):
-                console.print(title, style=f"bold {ACCENT}")
-                width = max(len(label) for label, _ in entries)
-                for label, description in entries:
-                    if console.width < width + 32:
-                        indent = min(2, max(0, console.width - len(label)))
-                        console.print(" " * indent + label, style=f"bold {INFO}")
-                        console.print(
-                            Padding(Text(description, style=MUTED), (0, 0, 0, 4))
-                        )
-                    else:
-                        console.print(
-                            Text.assemble(
-                                (f"  {label:<{width}}  ", f"bold {INFO}"), description
-                            )
-                        )
-                console.print()
-        return capture.get().rstrip()
+    def help_commands(self, ctx: typer.Context) -> list[tuple[str, str]]:
+        return [
+            (asb_command(name), summary) for name, summary in super().help_commands(ctx)
+        ] + [(asb_command("machine", "create"), "Create a machine")]
 
 
 app = typer.Typer(

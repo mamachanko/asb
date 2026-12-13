@@ -34,7 +34,7 @@ def test_status_requires_selector_outside_terminal(flags):
 
     assert result.exit_code == 2
     assert result.stdout == ""
-    assert "Provide a sandbox name or ID outside a terminal." in result.stderr
+    assert "Provide a machine name or ID outside a terminal." in result.stderr
 
 
 @pytest.mark.parametrize("json_output", [False, True])
@@ -58,7 +58,7 @@ def test_status_with_empty_inventory_guides_terminal_user(
 
     assert result.exit_code == 0, result.output
     guidance = result.stderr if json_output else result.stdout
-    assert f"No sandboxes in {project / '.asb'}." in guidance
+    assert "No machines in this project." in guidance
     assert f"machine --project {quote(str(project))} create" in guidance
     assert (result.stdout if json_output else result.stderr) == ""
     assert not (project / ".asb").exists()
@@ -203,7 +203,7 @@ def test_delete_plan_displays_exact_target_and_data_loss_without_writes(deletion
         deletion.plan.target.daemon_id,
         deletion.plan.native_id,
         "writable layer",
-        "sandbox home",
+        "agent home directory",
         "10 seconds",
         "Preview only",
         f"machine delete {deletion.plan.machine_id} --yes",
@@ -442,7 +442,7 @@ def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
 def test_delete_picker_empty_and_single(monkeypatch, deletion):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     empty = runner.invoke(app, ["machine", "delete"])
-    assert empty.exit_code == 0 and "No sandboxes" in empty.stdout
+    assert empty.exit_code == 0 and "No machines in this project." in empty.stdout
     assert deletion.resolved == []
     deletion.candidates.append(SimpleNamespace(id=deletion.plan.machine_id))
     result = runner.invoke(app, ["machine", "delete"], input="y\n")
@@ -467,7 +467,7 @@ def test_guide_cancels_before_create(
     assert result.exit_code == 0, result.output
     assert "agent in /home/agent · non-root shell" in result.stdout
     assert str(tmp_path / ".asb") in result.stdout
-    assert "Create this sandbox? [Y/n]" in result.stdout
+    assert "Create this machine? [Y/n]" in result.stdout
     assert "Cancelled." in result.stdout
     assert not (tmp_path / ".asb").exists()
 
@@ -507,7 +507,7 @@ def test_shell_refuses_to_guess_in_a_script(
     result = runner.invoke(app, ["machine", "shell", *options])
 
     assert result.exit_code == 2
-    assert "Choose a sandbox by name or ID" in result.stderr
+    assert "Choose a machine by name or ID" in result.stderr
     assert " ".join(["machine", "shell", "one", *options]) in result.stderr
 
 
@@ -620,7 +620,7 @@ def test_doctor_with_multiple_sandboxes_requires_choice_in_scripts(
     result = runner.invoke(app, ["machine", "doctor"])
 
     assert result.exit_code == 2, result.output
-    assert "Choose a sandbox by name or ID" in result.stderr
+    assert "Choose a machine by name or ID" in result.stderr
     assert "machine doctor one" in result.stderr
 
 
