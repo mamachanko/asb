@@ -263,7 +263,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         admin_refused = asb(
             "machine", "shell", "sandbox", "--admin", input="exit\n", expected=1
         )
-        assert "shell sandbox --start --admin" in admin_refused.stderr
+        assert f"shell {machine_id} --start --admin" in admin_refused.stderr
         assert (
             inspect(container_id, cwd=project, context=context)["State"]["Running"]
             is False

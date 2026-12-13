@@ -511,6 +511,18 @@ def test_shell_refuses_to_guess_in_a_script(
     assert " ".join(["machine", "shell", "one", *options]) in result.stderr
 
 
+def test_admin_shell_suggests_an_unambiguous_selector_and_keeps_start(
+    shell_inventory: list[SimpleNamespace],
+) -> None:
+    first, second = shell_inventory
+    first.name = second.id
+
+    result = runner.invoke(app, ["machine", "shell", "--start", "--admin"])
+
+    assert result.exit_code == 2, result.output
+    assert f"machine shell {first.id} --start --admin" in result.stderr
+
+
 @pytest.mark.parametrize("admin", [False, True])
 def test_shell_picks_and_confirms_restart(
     monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace], admin: bool

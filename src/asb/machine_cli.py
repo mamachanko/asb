@@ -58,6 +58,7 @@ from asb.machine_recovery import (
     resume_command,
     setup_diagnostic,
     shell_command,
+    shell_selector,
 )
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
@@ -626,12 +627,20 @@ def _choose_machine(
     candidates: list[MachineRecord],
     *,
     options: tuple[str, ...] = (),
+    inventory: Inventory | None = None,
 ) -> MachineRecord:
     if len(candidates) == 1:
         return candidates[0]
     if not _terminal():
-        example = _command(ctx, command, candidates[0].name, *options)
-        typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
+        record = candidates[0]
+        selector = (
+            record.name if inventory is None else shell_selector(inventory, record)
+        )
+        if selector is None:
+            typer.echo("Run the command in a terminal to choose a sandbox.", err=True)
+        else:
+            example = _command(ctx, command, selector, *options)
+            typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
     for index, record in enumerate(candidates, 1):
@@ -668,7 +677,9 @@ def _choose_shell(
         raise MachineError(
             f"No sandbox is ready to enter. Run '{_command(ctx, 'ls')}'."
         )
-    return _choose_machine(ctx, "shell", candidates, options=options)
+    return _choose_machine(
+        ctx, "shell", candidates, options=options, inventory=inventory
+    )
 
 
 def _delete_hetzner(
@@ -972,7 +983,9 @@ def shell(
         record = (
             inventory.resolve(selector)
             if selector is not None
-            else _choose_shell(ctx, inventory, options=options)
+            else _choose_shell(
+                ctx, inventory, options=("--start", *options) if start else options
+            )
         )
         if not record.shell_allowed:
             action = _setup_action(ctx, inventory, record)
@@ -986,12 +999,14 @@ def shell(
             and not start
         ):
             if not terminal:
-                command = shell_command(
-                    inventory,
-                    record,
-                    explicit_project=ctx.obj is not None,
-                    options=("--start", *options),
+                retry_selector = shell_selector(
+                    inventory, record, stable_id_only=admin or selector == record.id
                 )
+                if retry_selector is None:
+                    raise MachineError(
+                        f"{record.name} is stopped. Choose it in a terminal to start."
+                    )
+                command = _command(ctx, "shell", retry_selector, "--start", *options)
                 raise MachineError(
                     f"{record.name} is stopped. To start it, run: {command}"
                 )
