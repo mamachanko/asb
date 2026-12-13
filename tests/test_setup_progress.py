@@ -239,6 +239,7 @@ def test_full_screen_keeps_progress_during_slow_ssh_and_resize(capsys, monkeypat
     assert "SSH identity verified" in tall
     assert "System dependencies installed" in tall
     assert "Installing agent tools" in tall
+    assert "Installing vim" not in tall and "Reading package index" not in tall
     size = os.terminal_size((28, 5))
     display._refresh()
     small = Text.from_ansi(capsys.readouterr().out).plain

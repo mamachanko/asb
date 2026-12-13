@@ -126,7 +126,7 @@ def test_default_hetzner_blocks_before_name_and_back_can_choose_docker(
         terminal.click("Docker · container")
         terminal.wait_for("Machine name", "sandbox", frame=True)
         terminal.send(keys)
-        terminal.wait_for("Create this sandbox?", name, "test-context", frame=True)
+        terminal.wait_for("Review Docker machine", name, "test-context", frame=True)
         terminal.click("Cancel")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0

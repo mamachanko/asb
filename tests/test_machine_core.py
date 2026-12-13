@@ -1126,3 +1126,24 @@ def test_docker_codex_login_runs_in_recorded_guest_home(inventory, docker, monke
     assert args[-4:] == [record.provider_id, "codex", "login", "--device-auth"]
     assert args[args.index("--user") + 1] == record.shell_user
     assert args[args.index("--workdir") + 1] == record.shell_home
+
+
+def test_interrupted_docker_setup_resumes_same_container(
+    inventory, docker, monkeypatch
+):
+    def interrupted(args, *, timeout=60, output=None):
+        if args[3:4] == ["exec"]:
+            raise KeyboardInterrupt
+        return docker.run(args, timeout=timeout)
+
+    monkeypatch.setattr(machine, "_run", interrupted)
+    with pytest.raises(machine.ProvisionError) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    assert failure.value.interrupted
+    record = inventory.resolve("sandbox")
+    assert record.provider_id
+    monkeypatch.setattr(machine, "_run", docker.run)
+    resumed = machine.resume_machine(inventory, record.name)
+    assert resumed.provider_id == record.provider_id
+    assert resumed.step == "ready"
+    assert len(docker.allocations()) == 1

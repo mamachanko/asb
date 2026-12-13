@@ -19,6 +19,7 @@ from rich.text import Text
 from asb.machine import ProvisionError, SetupProgress
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import current_screen_fd, draw_frame, output_size
+from asb.theme import GOOD, INFO, INK, MUTED, heading, hints
 
 _Outcome = Literal["completed", "failed", "paused"]
 
@@ -67,9 +68,6 @@ class _Operation:
         )
 
 
-_BLUE, _GREEN, _INK, _MUTED = "#65d8ff", "#9ae79e", "#e9f4f4", "#9bb6bd"
-
-
 class _SetupScreen:
     """Animate in the existing picker screen, without clearing it between ticks."""
 
@@ -77,7 +75,7 @@ class _SetupScreen:
         self.console = console
         self.title = title
         self.verbose = verbose
-        self.spinner = Spinner("dots", style=_BLUE)
+        self.spinner = Spinner("dots", style=INFO)
         self.active: _Operation | None = None
         self.confirmed: list[str] = []
         self.active_row = 0
@@ -118,8 +116,8 @@ class _SetupScreen:
         return Text.assemble(
             "  ",
             self.spinner.render(now),
-            ("  " + self.active.label, f"bold {_INK}"),
-            (f"  {elapsed // 60}:{elapsed % 60:02}", _MUTED),
+            ("  " + self.active.label, f"bold {INK}"),
+            (f"  {elapsed // 60}:{elapsed % 60:02}", MUTED),
         )
 
     def _rows(self, height: int) -> list[Text]:
@@ -127,26 +125,30 @@ class _SetupScreen:
         # Leave the bottom row free so a newline never scrolls the screen.
         space = max(1, height - 1)
         if space >= 4:
-            rows.extend([Text("  " + self.title, f"bold {_BLUE}"), Text()])
-        footer = [Text("  Ctrl+C  Pause setup", _MUTED)] if space >= 8 else []
+            rows.extend([heading(self.title), Text()])
+        footer = [hints(("Ctrl+C", "Pause setup"))] if space >= 8 else []
         available = space - len(rows) - len(footer) - 1
         for label in self.confirmed[max(0, len(self.confirmed) - available) :]:
-            rows.append(Text.assemble(("  ✓  ", _GREEN), (label, _INK)))
+            rows.append(Text.assemble(("  ✓  ", GOOD), (label, INK)))
         self.active_row = len(rows)
         rows.append(self._active_line())
         room = space - len(rows) - len(footer)
-        if room >= 4:
-            rows.extend([Text(), Text("  RECENT ACTIVITY", _MUTED)])
-            count = min(room - 2, 80 if self.verbose else 12)
+        if room and self.activity:
+            count = min(room, 80 if self.verbose else 12)
             for detail in list(self.activity)[-count:]:
-                rows.append(Text("     " + detail, _MUTED))
-            if footer:
-                rows.extend(Text() for _ in range(space - len(rows) - len(footer)))
+                rows.append(Text.assemble(("  │  ", INFO), (detail, MUTED)))
+        if footer:
+            rows.extend(Text() for _ in range(space - len(rows) - len(footer)))
         return [*rows, *footer]
 
     def step(self, label: str, *, polling: bool = False) -> None:
         with self.lock:
-            self.activity.extend(self.pending)
+            if self.verbose and self.pending:
+                # A fast operation can finish between two animation ticks.
+                self.activity.extend(self.pending)
+                self.pending.clear()
+                self._refresh(changed=True)
+            self.activity.clear()
             self.pending.clear()
             self.active = _Operation(label, self.console.get_time(), polling)
             self._refresh(changed=True)

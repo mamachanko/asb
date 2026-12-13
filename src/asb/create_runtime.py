@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import typer
+from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
 
@@ -19,13 +20,11 @@ from asb.terminal_ui import (
     draw_frame,
     interactive_screen,
     output_size,
-    read_event,
+    read_frame_event,
 )
+from asb.theme import ACCENT, GOOD, INFO, INK, MUTED, SELECTION, heading, hints
 
-_MENU_FOOTER = "↑ ↓ move · Enter or click select · Esc back"
 _INSTALL_DOCS = "https://opentofu.org/docs/intro/install/"
-_PURPLE, _CYAN, _GREEN = "#c5a1ff", "#65d8ff", "#9ae79e"
-_INK, _MUTED, _SELECTION = "#e9f4f4", "#9bb6bd", "#152b33"
 
 
 class Backend(StrEnum):
@@ -46,7 +45,7 @@ def _wrapped_detail(
         line
         for paragraph in detail
         for line in (
-            Text(paragraph, _MUTED) if isinstance(paragraph, str) else paragraph
+            Text(paragraph, MUTED) if isinstance(paragraph, str) else paragraph
         ).wrap(console, size.columns, overflow="fold")
     ]
 
@@ -57,7 +56,7 @@ def choose_menu(
     *,
     selected: int = 0,
     detail: Sequence[str | Text] = (),
-    footer: str = _MENU_FOOTER,
+    cancel_label: str = "Back",
 ) -> int | None:
     console = Console(force_terminal=True)
     try:
@@ -65,11 +64,11 @@ def choose_menu(
             while True:
                 size = output_size()
                 minimum_choices = min(len(choices), 3)
-                detail_height = max(0, size.lines - 4 - minimum_choices)
+                detail_height = max(0, size.lines - 5 - minimum_choices)
                 notes = _wrapped_detail(console, detail, size)[:detail_height]
-                lines = [Text(title, f"bold {_PURPLE}"), *notes, Text()]
+                lines = [heading(title), *notes, Text()]
                 first_row = len(lines) + 1
-                visible = max(1, size.lines - len(lines) - 2)
+                visible = max(1, size.lines - len(lines) - 3)
                 first = min(
                     max(0, selected - visible // 2), max(0, len(choices) - visible)
                 )
@@ -80,18 +79,25 @@ def choose_menu(
                 for index, label in enumerate(rows, first):
                     active = index == selected
                     marker = "▸" if active else " "
-                    tone = f"bold {_GREEN} on {_SELECTION}" if active else _INK
+                    tone = f"bold {GOOD} on {SELECTION}" if active else INK
                     line = Text(f"  {marker} {label}", tone)
                     line.pad_right(max(0, row_width - line.cell_len))
                     lines.append(line)
-                draw_frame(console, [*lines, Text(), Text(footer, _CYAN)], size)
-                event = read_event(fd)
+                footer = hints(
+                    ("↑↓", "Move"), ("Enter", "Select"), ("Esc", cancel_label)
+                )
+                if footer.cell_len > size.columns:
+                    footer = hints(("Enter", "Select"), ("Esc", cancel_label))
+                draw_frame(console, [*lines, Text(), footer], size)
+                event = read_frame_event(fd, size)
                 if event == "cancel":
                     return None
                 if event == "activate":
                     return selected
-                if isinstance(event, Click) and first_row <= event.y < first_row + len(
-                    rows
+                if (
+                    isinstance(event, Click)
+                    and event.x <= row_width
+                    and first_row <= event.y < first_row + len(rows)
                 ):
                     return first + event.y - first_row
                 if event in ("up", "previous"):
@@ -119,27 +125,37 @@ def prompt_value(
             while True:
                 size = output_size()
                 notes = _wrapped_detail(console, detail, size)[: max(0, size.lines - 7)]
-                entry = Text("  ▸ ", f"bold {_GREEN}")
-                marked = f"{_CYAN} on black reverse"
+                entry = Text("  ▸ ", f"bold {GOOD}")
+                marked = f"{INFO} on black reverse"
                 if selected:
                     entry.append(value, style=marked)
                 else:
-                    entry.append(value[:cursor], style=_INK)
+                    before = value[:cursor]
+                    room = max(0, size.columns - entry.cell_len - 3)
+                    if cell_len(before) > room:
+                        entry.append("…", MUTED)
+                        before = before[-room:] if room else ""
+                        while cell_len(before) > room:
+                            before = before[1:]
+                    entry.append(before, style=INK)
                     entry.append(value[cursor : cursor + 1] or " ", marked)
-                    entry.append(value[cursor + 1 :], style=_INK)
-                lines = [Text(title, f"bold {_PURPLE}"), *notes, Text(), entry]
+                    entry.append(value[cursor + 1 :], style=INK)
+                lines = [heading(title), *notes, Text(), entry]
                 if error:
                     lines.append(Text(error, "red"))
-                edit_keys = (
-                    "Type to replace · ← → edit"
-                    if selected
-                    else "← → move · Backspace edit"
-                )
-                lines.extend(
-                    (Text(), Text(f"{edit_keys} · Enter confirm · Esc back", _CYAN))
-                )
+                keys = hints(("Enter", "Confirm"), ("Esc", "Back"))
+                if size.lines >= 9:
+                    lines.append(
+                        Text(
+                            "    Type to replace · ← → Edit"
+                            if selected
+                            else "    ← → Move cursor · Backspace to delete",
+                            MUTED,
+                        )
+                    )
+                lines.extend((Text(), keys))
                 draw_frame(console, lines, size)
-                event = read_event(fd, text=True)
+                event = read_frame_event(fd, size, text=True)
                 if event == "cancel":
                     return None
                 if event == "activate":
@@ -176,9 +192,7 @@ def choose_backend(*, visual: bool) -> Backend | None:
     )
     values = (Backend.hetzner, Backend.docker)
     if visual:
-        choice = choose_menu(
-            title, labels, footer="↑ ↓ move · Enter or click select · Esc cancel"
-        )
+        choice = choose_menu(title, labels, cancel_label="Cancel")
         return values[choice] if choice is not None else None
 
     def parse_backend(value: str) -> Backend:
@@ -206,7 +220,7 @@ def _install_with_homebrew(brew: str) -> str:
     with interactive_screen():
         draw_frame(
             Console(force_terminal=True),
-            [Text("Installing OpenTofu with Homebrew…", f"bold {_PURPLE}")],
+            [Text("Installing OpenTofu with Homebrew…", f"bold {ACCENT}")],
             output_size(),
         )
         try:
@@ -270,7 +284,7 @@ def preflight_hetzner(
     if visual:
         draw_frame(
             Console(force_terminal=True),
-            [Text("Checking Hetzner Cloud access…", f"bold {_PURPLE}")],
+            [Text("Checking Hetzner Cloud access…", f"bold {ACCENT}")],
             output_size(),
         )
     return HetznerPreparation(token, load_catalog(token))

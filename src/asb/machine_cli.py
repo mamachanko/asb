@@ -35,6 +35,7 @@ from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
     ID_PATTERN,
+    DeletionPlan,
     DockerTarget,
     Inventory,
     MachineError,
@@ -60,6 +61,7 @@ from asb.machine_recovery import (
     shell_command,
     shell_selector,
 )
+from asb.machine_review import machine_location, review_deletion, show_machines
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
     Click,
@@ -68,12 +70,13 @@ from asb.terminal_ui import (
     draw_frame,
     interactive_screen,
     output_size,
-    read_event,
+    read_frame_event,
     supports_interactive_screen,
 )
+from asb.theme import GOOD, button, heading
 
 machine_app = typer.Typer(
-    help="Create, find, enter, and delete sandboxes.",
+    help="Find, check or enter a machine",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 
@@ -201,7 +204,10 @@ def _confirm_docker(
     )
     if visual:
         choice = choose_menu(
-            "Create this sandbox?", ("Create sandbox", "Cancel"), detail=detail
+            "Review Docker machine",
+            ("Create machine", "Cancel"),
+            detail=detail,
+            cancel_label="Cancel",
         )
         return choice == 0
     typer.echo("\n" + "\n".join(detail) + "\n")
@@ -305,31 +311,40 @@ def _create_new(
         return record
     target = docker_target()
     confirmed = not guided or _confirm_docker(inventory, target, name, visual=visual)
-    screen.close()
     if not confirmed:
+        screen.close()
         typer.echo("Cancelled.")
         return None
-    typer.echo(f"Setting up {name} on Docker context {target.context}.", err=True)
-    with setup_display(verbose) as progress:
+    if not visual:
+        typer.echo(f"Setting up {name} on Docker context {target.context}.", err=True)
+    with setup_display(
+        verbose, screen_title=f"Setting up Docker machine · {name}"
+    ) as progress:
         return create_machine(inventory, name, target, progress)
 
 
 def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
     clear_screen_input(fd)
     console = Console(force_terminal=True)
-    shell = Text(" Enter  Open agent shell ", "bold black on #9ae79e")
-    finish = Text(" Esc  Finish ", "bold #e9f4f4 on #31434e")
+    user = "agent" if record.backend == "hetzner" else record.shell_user
+    shell = button(f"[Enter] Open {user} shell", True)
+    finish = button("[Esc] Finish", False)
     while True:
         size = output_size()
         lines = [
-            Text(f"{record.name} is ready", "bold #c5a1ff"),
+            heading(f"{record.name} is ready"),
             Text(),
-            Text.assemble(("✓ ", "green"), "Host ready"),
-            Text.assemble(("✓ ", "green"), "Agent environment ready"),
+            Text.assemble(
+                ("✓ ", GOOD),
+                "Host ready" if record.backend == "hetzner" else "Container ready",
+            ),
+            Text.assemble(("✓ ", GOOD), "Agent environment ready"),
             Text(),
         ]
         if size.lines < 9:
             lines = [line for line in lines if line]
+        if size.lines < 6:
+            lines = lines[:1] if size.lines >= 4 else []
         shell_row = len(lines) + 1
         if shell.cell_len + 2 + finish.cell_len <= size.columns:
             lines.append(Text.assemble(shell, "  ", finish))
@@ -338,7 +353,7 @@ def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
             lines.extend((shell, finish))
             finish_start = 1
         draw_frame(console, lines, size)
-        event = read_event(fd)
+        event = read_frame_event(fd, size)
         if event == "activate":
             return True
         if event == "cancel":
@@ -365,7 +380,7 @@ def _show_setup_error(
     hetzner = record.backend == "hetzner"
     outcome = "paused" if error.interrupted else "failed"
     typer.echo(f"Setup {outcome} for {record.name}: {error}", err=True)
-    if not (hetzner and visual):
+    if not visual:
         typer.echo(f"Record: {record.path}", err=True)
         if record.provider_id is not None:
             label = "Hetzner server" if hetzner else "Docker container"
@@ -455,7 +470,7 @@ def create(
 ) -> None:
     """Create and verify a sandbox, or resume its setup.
 
-    When Hetzner setup completes in an interactive screen, choose to open
+    When guided setup completes in an interactive screen, choose to open
     the agent shell or finish. A text-only terminal prints the shell command.
     Press Ctrl+C during setup to pause.
     """
@@ -488,7 +503,6 @@ def create(
         selected = None
         if visual and resume is not None:
             selected = inventory.resolve(resume, stable_id_only=resume_id is not None)
-            visual = selected.backend == "hetzner"
         elif visual:
             visual = guided or backend == Backend.hetzner
         try:
@@ -497,7 +511,8 @@ def create(
                 if not visual:
                     typer.echo(f"Resuming setup for {resume}.", err=True)
                 name_to_show = selected.name if selected is not None else resume
-                title = f"Setting up Hetzner machine · {name_to_show}"
+                provider = selected.backend.capitalize() if selected else "Hetzner"
+                title = f"Setting up {provider} machine · {name_to_show}"
                 with setup_display(verbose, screen_title=title) as progress:
                     record = resume_machine(
                         inventory,
@@ -526,11 +541,7 @@ def create(
                 not record.setup_complete or record.recorded_readiness != "ready"
             ):
                 raise ProvisionError(record, "Guest readiness could not be verified.")
-            open_shell = (
-                record.backend == "hetzner"
-                and fd is not None
-                and _show_setup_ready(record, fd)
-            )
+            open_shell = fd is not None and _show_setup_ready(record, fd)
         except KeyboardInterrupt:
             if current_screen_fd() is None:
                 raise
@@ -557,6 +568,10 @@ def create(
                 typer.echo(f"Enter it with: {command}")
             else:
                 show_allocation(record)
+        elif visual:
+            typer.echo(
+                f"{record.name} is ready. Container and agent environment verified."
+            )
         else:
             _ready(ctx, record)
 
@@ -571,13 +586,43 @@ def _empty_inventory(ctx: typer.Context, inventory: Inventory) -> None:
 
 
 @machine_app.command("ls")
-def list_machines(ctx: typer.Context) -> None:
-    """Find sandboxes and see provider state and recorded setup and checks."""
+def list_machines(
+    ctx: typer.Context,
+    ids: Annotated[
+        bool,
+        typer.Option(
+            "--ids", help="Print names and stable ASB IDs without contacting providers."
+        ),
+    ] = False,
+) -> None:
+    """List machines, provider state and recorded readiness."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         records = inventory.records()
+    if ids:
+        for record in records:
+            typer.echo(f"{record.name}\t{record.id}")
+        return
     if not records:
         _empty_inventory(ctx, inventory)
+        return
+    visual = supports_interactive_screen()
+    rows = []
+    for record in records:
+        try:
+            observed = observe_machine(record)
+        except MachineError as error:
+            observed = "unavailable"
+            typer.echo(f"{record.name}: {error}", err=True)
+        if observed == "missing" and record.step == "intent":
+            observed = "pending"
+        state = _DOCKER_STATES.get(observed, observed.capitalize())
+        checked = _READINESS[record.recorded_readiness]
+        if record.backend == "hetzner" and not record.checked_at:
+            checked = "Not checked"
+        rows.append((record, state, checked))
+    if visual:
+        show_machines(rows, _command(ctx, "ls", "--ids"))
         return
 
     table = Table(box=None, pad_edge=False)
@@ -591,34 +636,19 @@ def list_machines(ctx: typer.Context) -> None:
     table.add_column("LAST CHECK" if has_hetzner else "LAST READINESS CHECK")
     if has_hetzner:
         table.add_column("LAST SUCCESSFUL CHECK", no_wrap=True)
-    for record in records:
-        try:
-            observed = observe_machine(record)
-        except MachineError as error:
-            observed = "unavailable"
-            typer.echo(f"{record.name}: {error}", err=True)
-        if observed == "missing" and record.step == "intent":
-            observed = "pending"
-        state = _DOCKER_STATES.get(observed, observed.capitalize())
+    for record, state, checked in rows:
         columns = [record.name, record.id, record.backend.capitalize(), state]
         if has_hetzner:
             columns.append(record.setup_detail if record.backend == "hetzner" else "")
+        columns.append(checked)
         if record.backend == "hetzner":
-            checked = (
-                _READINESS[record.recorded_readiness]
-                if record.checked_at
-                else "Not checked"
-            )
-            columns.extend((checked, record.last_hetzner_success_at or "Pending"))
-        else:
-            columns.append(_READINESS[record.readiness])
+            columns.append(record.last_hetzner_success_at or "Pending")
         table.add_row(*columns)
     Console(highlight=False, markup=False).print(table)
 
 
 def _machine_choice_label(record: MachineRecord) -> str:
-    context = f" · {record.context}" if record.backend == "docker" else ""
-    return f"{record.name} · {record.backend.capitalize()}{context}"
+    return f"{record.name} · {record.backend.capitalize()} · {machine_location(record)}"
 
 
 def _choose_machine(
@@ -643,6 +673,20 @@ def _choose_machine(
             typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
+    if supports_interactive_screen():
+        title = {
+            "shell": "Open admin shell" if "--admin" in options else "Open agent shell",
+            "doctor": "Check a machine",
+        }.get(command, "Choose a machine")
+        index = choose_menu(
+            title,
+            [_machine_choice_label(item) for item in candidates],
+            cancel_label="Cancel",
+        )
+        if index is None:
+            typer.echo("Cancelled.")
+            raise typer.Exit()
+        return candidates[index]
     for index, record in enumerate(candidates, 1):
         typer.echo(f"  {index}. {_machine_choice_label(record)}")
     while True:
@@ -723,17 +767,33 @@ def _delete_hetzner(
     ):
         typer.echo("Cancelled.")
         return
+    typer.echo(_apply_deletion(ctx, inventory, deletion))
+
+
+def _apply_deletion(
+    ctx: typer.Context,
+    inventory: Inventory,
+    deletion: DeletionPlan | HetznerDeletionPlan,
+    *,
+    visual: bool = False,
+) -> str:
     try:
         delete_machine(inventory, deletion)
     except MachineError as error:
+        if isinstance(deletion, DeletionPlan):
+            raise
         command = _command(ctx, "delete", deletion.machine_id, project=inventory.root)
         raise MachineError(
             f"{error}\nRecord preserved. Retry with: {command}"
         ) from error
-    result = (
-        "Deleted" if deletion.requires_destroy else "Removed the inventory record for"
+    destroyed = (
+        deletion.requires_destroy
+        if isinstance(deletion, HetznerDeletionPlan)
+        else deletion.state != "missing"
     )
-    typer.echo(f"{result} {deletion.name} ({deletion.machine_id}).")
+    result = "Deleted" if destroyed else "Removed the inventory record for"
+    suffix = "" if visual else f" ({deletion.machine_id})"
+    return f"{result} {deletion.name}{suffix}."
 
 
 Selector = Annotated[
@@ -758,7 +818,7 @@ def delete(
         raise typer.BadParameter("Use --plan by itself to preview deletion.")
     if yes and (selector is None or not ID_PATTERN.fullmatch(selector)):
         raise typer.BadParameter(
-            "--yes requires the stable ASB ID shown by 'machine ls' or --plan. "
+            "--yes requires the stable ASB ID shown by 'machine ls --ids' or --plan. "
             "Names can be reused."
         )
     if selector is None and not _terminal():
@@ -770,15 +830,40 @@ def delete(
             err=True,
         )
         raise typer.Exit(2)
-    with _report_error():
+    with _report_error(), ExitStack() as screen:
         inventory = Inventory.discover(ctx.obj)
+        visual = not plan and not yes and supports_interactive_screen()
+        fd = screen.enter_context(interactive_screen()) if visual else None
         picked = selector is None
         if selector is None:
             records = inventory.records()
             if not records:
+                screen.close()
                 typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
                 return
-            selector = _choose_machine(ctx, "delete", records).id
+            if visual and len(records) > 1:
+                choice = choose_menu(
+                    "Select a machine to delete",
+                    [_machine_choice_label(item) for item in records],
+                    cancel_label="Cancel",
+                )
+                if choice is None:
+                    screen.close()
+                    typer.echo("Cancelled.")
+                    return
+                selector = records[choice].id
+            else:
+                selector = _choose_machine(ctx, "delete", records).id
+        if visual:
+            draw_frame(
+                Console(),
+                [
+                    heading("Review deletion"),
+                    Text(),
+                    Text("Checking ownership and resources…"),
+                ],
+                output_size(),
+            )
         try:
             deletion = plan_deletion(inventory, selector, stable_id_only=yes or picked)
         except UncertainAllocationError as error:
@@ -787,11 +872,33 @@ def delete(
             )
             raise MachineError(f"{error}\nRecover with: {command}") from error
         if deletion is None:
+            screen.close()
             inventory_path = inventory.root / ".asb"
             typer.echo(
                 f"ASB machine {selector} is already absent from {inventory_path}."
             )
             return
+        if fd is not None:
+            if isinstance(deletion, DeletionPlan) and deletion.state == "paused":
+                screen.close()
+            else:
+                if not review_deletion(deletion, fd):
+                    screen.close()
+                    typer.echo("Cancelled.")
+                    return
+                draw_frame(
+                    Console(),
+                    [
+                        heading(deletion.name),
+                        Text(),
+                        Text("Applying and verifying cleanup…"),
+                    ],
+                    output_size(),
+                )
+                result = _apply_deletion(ctx, inventory, deletion, visual=True)
+                screen.close()
+                typer.echo(result)
+                return
         if isinstance(deletion, HetznerDeletionPlan):
             _delete_hetzner(ctx, inventory, deletion, preview=plan, yes=yes)
             return
@@ -852,9 +959,7 @@ def delete(
         ):
             typer.echo("Cancelled.")
             return
-        delete_machine(inventory, deletion)
-    result = "Removed the inventory record for" if missing else "Deleted"
-    typer.echo(f"{result} {deletion.name} ({deletion.machine_id}).")
+        typer.echo(_apply_deletion(ctx, inventory, deletion))
 
 
 def _choose_status(
@@ -862,9 +967,9 @@ def _choose_status(
 ) -> MachineRecord | None:
     if len(records) > 1 and supports_interactive_screen():
         choice = choose_menu(
-            "Inspect a sandbox",
+            "Inspect a machine",
             [_machine_choice_label(record) for record in records],
-            footer="↑ ↓ move · Enter or click select · Esc cancel",
+            cancel_label="Cancel",
         )
         return records[choice] if choice is not None else None
     try:
@@ -1011,9 +1116,19 @@ def shell(
                     f"{record.name} is stopped. To start it, run: {command}"
                 )
             shell_description = "an admin shell" if admin else "a shell"
-            start = typer.confirm(
-                f"Start {record.name} and open {shell_description}?", default=False
-            )
+            question = f"Start {record.name} and open {shell_description}?"
+            if supports_interactive_screen():
+                start = (
+                    choose_menu(
+                        question,
+                        ("Start and connect", "Cancel"),
+                        selected=1,
+                        cancel_label="Cancel",
+                    )
+                    == 0
+                )
+            else:
+                start = typer.confirm(question, default=False)
             if not start:
                 typer.echo("Cancelled.")
                 return

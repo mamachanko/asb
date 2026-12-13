@@ -116,6 +116,14 @@ def read_event(fd: int, *, text: bool = False) -> str | Click | TypedText | None
     }.get(data)
 
 
+def read_frame_event(fd: int, size: os.terminal_size, *, text: bool = False):
+    """Return control to the renderer when the terminal changes size."""
+    while output_size() == size:
+        if select.select([fd], [], [], 0.2)[0]:
+            return read_event(fd, text=text)
+    return None
+
+
 def output_size() -> os.terminal_size:
     try:
         size = os.get_terminal_size(sys.stdout.fileno())

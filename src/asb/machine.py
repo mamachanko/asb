@@ -1067,12 +1067,18 @@ def _complete_provision(
 
     def step(label: str) -> None:
         nonlocal active_step
-        active_step = label
         if progress:
+            if active_step != label:
+                progress.verified(active_step)
             progress.step(label)
+        active_step = label
 
     try:
         _provision(record, step, progress)
+    except KeyboardInterrupt as exc:
+        raise ProvisionError(
+            record, f"Interrupted during setup · {active_step}", interrupted=True
+        ) from exc
     except MachineError as exc:
         message = f"{active_step}: {exc}"
         record.error = message

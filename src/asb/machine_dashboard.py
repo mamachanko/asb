@@ -26,9 +26,18 @@ from asb.terminal_ui import (
     output_size,
     read_event,
 )
-
-_BLUE, _GREEN, _ORANGE = "#65d8ff", "#9ae79e", "#ffb369"
-_INK, _MUTED, _BORDER, _SELECTION = "#e9f4f4", "#9bb6bd", "#477681", "#152b33"
+from asb.theme import (
+    EDGE,
+    GOOD,
+    INFO,
+    INK,
+    MUTED,
+    SELECTION,
+    WARN,
+    button,
+    heading,
+    hints,
+)
 
 
 @dataclass(frozen=True)
@@ -46,33 +55,33 @@ def _check_line(
     check: ReadinessCheck, *, provider: bool = False, absent: bool = False
 ) -> Text:
     if check.passed is True:
-        marker, color = "✓", _GREEN
+        marker, color = "✓", GOOD
     elif check.passed is False:
-        marker, color = "!", _ORANGE
+        marker, color = "!", WARN
     else:
-        marker, color = "·", _MUTED
+        marker, color = "·", MUTED
     detail = " ".join(check.detail.split())
     if check.passed is None and not absent and not detail.startswith("Unknown"):
         detail = f"Unknown · {detail}"
     if check.passed is False and not (provider or detail.startswith("Unreachable")):
         detail = f"Failed · {detail}"
     return Text.assemble(
-        (f"  {marker}  ", color), (f"{check.name:<18}", _INK), (detail, color)
+        (f"  {marker}  ", color), (f"{check.name:<18}", INK), (detail, color)
     )
 
 
 def _location_panel(location: str, width: int) -> list[Text]:
     def border(line: Text) -> Text:
         line.truncate(width - 2, pad=True)
-        return Text.assemble(("│", _BORDER), line, ("│", _BORDER))
+        return Text.assemble(("│", EDGE), line, ("│", EDGE))
 
     edge = "─" * (width - 2)
     return [
-        Text(f"╭{edge}╮", _BORDER),
-        border(Text("  SERVER LOCATION", _INK)),
+        Text(f"╭{edge}╮", EDGE),
+        border(Text("  SERVER LOCATION", INK)),
         *(border(line) for line in location_chart(location, None, width - 2, 7)),
-        border(Text(f" ◆ {location_name(location)} · {location}", _ORANGE)),
-        Text(f"╰{edge}╯", _BORDER),
+        border(Text(f" ◆ {location_name(location)} · {location}", WARN)),
+        Text(f"╰{edge}╯", EDGE),
     ]
 
 
@@ -91,6 +100,7 @@ class _Dashboard:
         self.focus = 0
         self.view: HetznerVisit | _DockerVisit | None = None
         self.notice = ""
+        self.too_small = False
         self.hits: list[_Hit] = []
 
     @property
@@ -150,7 +160,7 @@ class _Dashboard:
         for index in range(first, min(first + count, len(self.records))):
             record = self.records[index]
             selected = index == self.selected
-            color = _BLUE if selected else _INK
+            color = INFO if selected else INK
             label = Text(f" {'▸' if selected else ' '}  {record.name}", f"bold {color}")
             allocation = record.hetzner
             backend = (
@@ -159,9 +169,9 @@ class _Dashboard:
                 if allocation
                 else f"Docker / {record.context}"
             )
-            label.append(f"   {backend}", _INK)
+            label.append(f"   {backend}", INK)
             if selected:
-                label.stylize(f"on {_SELECTION}")
+                label.stylize(f"on {SELECTION}")
             lines.append(label)
             self.hits.append(_Hit(1, width, len(lines), index))
 
@@ -172,15 +182,15 @@ class _Dashboard:
         rows = []
         if isinstance(view, HetznerVisit):
             if self.record.reboot_pending:
-                title, color = "Reboot pending", _ORANGE
+                title, color = "Reboot pending", WARN
             elif view.ssh.passed:
-                title, color = "Ready for agent shell", _GREEN
+                title, color = "Ready for agent shell", GOOD
             elif view.ssh_unreachable:
-                title, color = "SSH unreachable", _ORANGE
+                title, color = "SSH unreachable", WARN
             else:
-                title, color = "Agent shell unavailable", _ORANGE
+                title, color = "Agent shell unavailable", WARN
             rows.append(Text(f"  ●  {title}", f"bold {color}"))
-        rows.append(Text(f"     Checked {view.checked_at}", _MUTED))
+        rows.append(Text(f"     Checked {view.checked_at}", MUTED))
         if height > 20:
             rows.append(Text())
         checks = view.checks if isinstance(view, HetznerVisit) else (view.provider,)
@@ -199,17 +209,17 @@ class _Dashboard:
         rows.extend(
             (
                 Text.assemble(
-                    ("  Last successful check   ", _MUTED),
-                    (view.last_success_at or "Pending", _INK),
+                    ("  Last successful check   ", MUTED),
+                    (view.last_success_at or "Pending", INK),
                 ),
                 Text.assemble(
-                    ("  Saved setup             ", _MUTED),
+                    ("  Saved setup             ", MUTED),
                     (
                         self.record.setup_detail
                         if self.record.backend == "hetzner"
                         or not self.record.setup_complete
                         else "Completed",
-                        _INK,
+                        INK,
                     ),
                 ),
             )
@@ -226,7 +236,7 @@ class _Dashboard:
         return rows
 
     def _actions_fit(self, width: int) -> bool:
-        return width >= sum(len(label) + 4 for _, label in self._actions()) + 2
+        return width >= sum(len(label) + 6 for _, label in self._actions()) + 2
 
     def _action_rows(self, width: int, first_row: int) -> list[Text]:
         actions = self._actions()
@@ -237,12 +247,11 @@ class _Dashboard:
                 rows.append(Text("  "))
             row = rows[-1]
             first = row.cell_len + 1
-            color = (
-                f"bold black on {_GREEN}"
-                if index == self.focus
-                else f"bold {_INK} on #31434e"
+            row.append_text(
+                button(
+                    ("▸ " if index == self.focus else "  ") + label, index == self.focus
+                )
             )
-            row.append(f" {label} ", color)
             self.hits.append(
                 _Hit(first, row.cell_len, first_row + len(rows) - 1, action)
             )
@@ -254,12 +263,10 @@ class _Dashboard:
         count = len(self.records)
         machine_count = f"{count} {'machine' if count == 1 else 'machines'}"
         lines = [
-            Text.assemble(
-                ("  asb", f"bold {_BLUE}"), ("   /   machines", f"bold {_INK}")
-            ),
-            Text(f"  {self.inventory.root.name}  ·  {machine_count}", _MUTED),
+            heading("Machines"),
+            Text(f"  {self.inventory.root.name}  ·  {machine_count}", MUTED),
             Text(),
-            Text("  MACHINES", _MUTED),
+            Text("  MACHINES", MUTED),
         ]
         self._machine_rows(width, height, lines)
         if height > 20:
@@ -276,17 +283,32 @@ class _Dashboard:
                 notice = setup_diagnostic(self.record) or notice
         action_rows = 1 if self._actions_fit(width) else len(self._actions())
         footer_rows = action_rows + 2 + bool(notice)
+        self.too_small = width < 28 or height < len(lines) + footer_rows + bool(details)
+        if self.too_small:
+            self.hits.clear()
+            return [
+                heading("Machines"),
+                Text("Enlarge window", WARN),
+                hints(("Esc", "Close")),
+            ][: max(1, height - 1)]
         lines.extend(details[: max(0, height - len(lines) - footer_rows)])
         if notice:
-            lines.append(Text(f"  {' '.join(notice.split())}", _BLUE))
+            lines.append(Text(f"  {' '.join(notice.split())}", INFO))
         lines.extend(self._action_rows(width, len(lines) + 1))
-        lines.append(Text("  ↑ ↓ select · Tab actions · Enter · Esc close", _MUTED))
+        footer = hints(
+            ("↑↓", "Machine"), ("Tab", "Actions"), ("Enter", "Select"), ("Esc", "Close")
+        )
+        if footer.cell_len > width:
+            footer = hints(("Tab", "Actions"), ("Esc", "Close"))
+        lines.append(footer)
         return lines[: max(1, height - 1)]
 
     def _handle(self, event: str | Click | None) -> str | None:
         actions = tuple(action for action, _ in self._actions())
         if event == "cancel":
             return "close"
+        if self.too_small:
+            return None
         if event in ("next", "previous"):
             self.focus = (self.focus + (1 if event == "next" else -1)) % len(actions)
         elif event in ("up", "down"):
