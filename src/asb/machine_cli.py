@@ -13,6 +13,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from asb.cli_help import HelpCommand, HelpGroup
 from asb.create_runtime import (
     Backend,
     HetznerPreparation,
@@ -76,6 +77,7 @@ from asb.terminal_ui import (
 from asb.theme import GOOD, button, heading
 
 machine_app = typer.Typer(
+    cls=HelpGroup,
     help="Find, check or enter a machine",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -87,7 +89,7 @@ def require_command(ctx: typer.Context, *next_command: str) -> None:
         help_text = ctx.get_help()
     if help_text:
         typer.echo(help_text, err=True)
-    typer.echo(f"\nTo create a sandbox, run: {asb_command(*next_command)}", err=True)
+    typer.echo(f"\nTo create a machine, run: {asb_command(*next_command)}", err=True)
     raise typer.Exit(2)
 
 
@@ -113,7 +115,7 @@ def machines(
         if records:
             show_dashboard(inventory, records, explicit_project=project is not None)
         else:
-            _empty_inventory(ctx, inventory)
+            _empty_inventory(ctx)
 
 
 def _command(ctx: typer.Context, *args: str, project: Path | None = None) -> str:
@@ -199,7 +201,7 @@ def _confirm_docker(
         "  Baseline    Ubuntu 24.04 · Codex · Vim",
         f"  Access      {DEFAULT_SHELL_USER} in {DEFAULT_SHELL_HOME}"
         " · non-root shell · no published ports",
-        "  Files       Sandbox files survive a stop and are removed on deletion.",
+        "  Files       Machine files survive a stop and are removed on deletion.",
         f"  Inventory   {inventory.root / '.asb'}",
     )
     if visual:
@@ -211,7 +213,7 @@ def _confirm_docker(
         )
         return choice == 0
     typer.echo("\n" + "\n".join(detail) + "\n")
-    return typer.confirm("Create this sandbox?", default=True)
+    return typer.confirm("Create this machine?", default=True)
 
 
 def _choose_creation(
@@ -435,10 +437,10 @@ def _show_setup_error(
         typer.echo(f"Resume with: {command}", err=True)
 
 
-@machine_app.command("create")
+@machine_app.command("create", cls=HelpCommand)
 def create(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Option(help="Name for the new sandbox.")] = None,
+    name: Annotated[str | None, typer.Option(help="Name for the new machine.")] = None,
     backend: Annotated[Backend | None, typer.Option(help="Machine backend.")] = None,
     verbose: Annotated[bool, typer.Option(help="Show detailed setup output.")] = False,
     ssh_key: Annotated[
@@ -468,7 +470,7 @@ def create(
         ),
     ] = None,
 ) -> None:
-    """Create and verify a sandbox, or resume its setup.
+    """Create and verify a machine, or resume its setup.
 
     When guided setup completes in an interactive screen, choose to open
     the agent shell or finish. A text-only terminal prints the shell command.
@@ -488,7 +490,7 @@ def create(
             raise typer.BadParameter("Use --resume by itself to resume setup.")
     elif incomplete and not guided:
         typer.echo(
-            "Provide --name and --backend to create a sandbox in a script.", err=True
+            "Provide --name and --backend to create a machine in a script.", err=True
         )
         example = _command(ctx, "create", "--backend", "docker", "--name", "sandbox")
         typer.echo(f"Example: {example}", err=True)
@@ -580,12 +582,12 @@ _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
 _READINESS = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
 
 
-def _empty_inventory(ctx: typer.Context, inventory: Inventory) -> None:
-    typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
+def _empty_inventory(ctx: typer.Context) -> None:
+    typer.echo("No machines in this project.")
     typer.echo(f"Create one with: {_command(ctx, 'create')}")
 
 
-@machine_app.command("ls")
+@machine_app.command("ls", cls=HelpCommand)
 def list_machines(
     ctx: typer.Context,
     ids: Annotated[
@@ -604,7 +606,7 @@ def list_machines(
             typer.echo(f"{record.name}\t{record.id}")
         return
     if not records:
-        _empty_inventory(ctx, inventory)
+        _empty_inventory(ctx)
         return
     visual = supports_interactive_screen()
     rows = []
@@ -667,10 +669,10 @@ def _choose_machine(
             record.name if inventory is None else shell_selector(inventory, record)
         )
         if selector is None:
-            typer.echo("Run the command in a terminal to choose a sandbox.", err=True)
+            typer.echo("Run the command in a terminal to choose a machine.", err=True)
         else:
             example = _command(ctx, command, selector, *options)
-            typer.echo(f"Choose a sandbox by name or ID. Example: {example}", err=True)
+            typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
     if supports_interactive_screen():
@@ -690,7 +692,7 @@ def _choose_machine(
     for index, record in enumerate(candidates, 1):
         typer.echo(f"  {index}. {_machine_choice_label(record)}")
     while True:
-        choice = typer.prompt("Sandbox", type=int)
+        choice = typer.prompt("Machine", type=int)
         if 1 <= choice <= len(candidates):
             return candidates[choice - 1]
         typer.echo(f"Choose a number from 1 to {len(candidates)}.")
@@ -713,13 +715,13 @@ def _choose_shell(
                 unavailable.append(record)
     if unavailable and candidates:
         names = ", ".join(record.name for record in unavailable)
-        raise MachineError(f"Could not check {names}. Specify the sandbox to open.")
+        raise MachineError(f"Could not check {names}. Specify the machine to open.")
     if not candidates:
         if unavailable:
             names = ", ".join(record.name for record in unavailable)
             raise MachineError(f"Could not check {names}. Run '{_command(ctx, 'ls')}'.")
         raise MachineError(
-            f"No sandbox is ready to enter. Run '{_command(ctx, 'ls')}'."
+            f"No machine is ready to enter. Run '{_command(ctx, 'ls')}'."
         )
     return _choose_machine(
         ctx, "shell", candidates, options=options, inventory=inventory
@@ -748,7 +750,7 @@ def _delete_hetzner(
     if deletion.requires_destroy:
         typer.echo(
             "  Impact      Permanently deletes the machine-managed resources. "
-            "Deleting the server erases its disk, sandbox files, and Hetzner Backups."
+            "Deleting the server erases its disk, machine files, and Hetzner Backups."
         )
     else:
         typer.echo(
@@ -798,11 +800,11 @@ def _apply_deletion(
 
 Selector = Annotated[
     str | None,
-    typer.Argument(help="Sandbox name or ID.", autocompletion=_name_choices),
+    typer.Argument(help="Machine name or ID.", autocompletion=_name_choices),
 ]
 
 
-@machine_app.command()
+@machine_app.command(cls=HelpCommand)
 def delete(
     ctx: typer.Context,
     selector: Selector = None,
@@ -813,7 +815,7 @@ def delete(
         bool, typer.Option("--yes", help="Confirm deletion using a stable ASB ID.")
     ] = False,
 ) -> None:
-    """Permanently delete a sandbox and its files."""
+    """Permanently delete a machine and its files."""
     if plan and yes:
         raise typer.BadParameter("Use --plan by itself to preview deletion.")
     if yes and (selector is None or not ID_PATTERN.fullmatch(selector)):
@@ -822,7 +824,7 @@ def delete(
             "Names can be reused."
         )
     if selector is None and not _terminal():
-        raise typer.BadParameter("Provide a sandbox name or ID outside a terminal.")
+        raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
     if not plan and not yes and not _terminal():
         typer.echo(
             "Deletion needs confirmation in a terminal. "
@@ -839,7 +841,7 @@ def delete(
             records = inventory.records()
             if not records:
                 screen.close()
-                typer.echo(f"No sandboxes in {inventory.root / '.asb'}.")
+                typer.echo("No machines in this project.")
                 return
             if visual and len(records) > 1:
                 choice = choose_menu(
@@ -920,7 +922,7 @@ def delete(
         else:
             typer.echo(
                 "  Impact      Permanently removes the container writable layer and "
-                "all files inside it, including the sandbox home."
+                "all files inside it, including the agent home directory."
             )
             typer.echo(
                 "              Attached volumes and host bind-mounted files remain."
@@ -978,7 +980,7 @@ def _choose_status(
         return None
 
 
-@machine_app.command()
+@machine_app.command(cls=HelpCommand)
 def status(
     ctx: typer.Context,
     selector: Selector = None,
@@ -994,17 +996,17 @@ def status(
         if selector is None and not (
             _terminal() or (json_output and sys.stdin.isatty() and sys.stderr.isatty())
         ):
-            raise typer.BadParameter("Provide a sandbox name or ID outside a terminal.")
+            raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
         inventory = Inventory.discover(ctx.obj)
         if selector is None:
             with redirect_stdout(sys.stderr) if json_output else nullcontext():
                 records = inventory.records()
                 if not records:
-                    _empty_inventory(ctx, inventory)
+                    _empty_inventory(ctx)
                     return
                 if len(records) > 1 and json_output and not sys.stderr.isatty():
                     raise typer.BadParameter(
-                        "Provide a sandbox name or ID when stderr is redirected."
+                        "Provide a machine name or ID when stderr is redirected."
                     )
                 record = _choose_status(ctx, records)
                 if record is None:
@@ -1067,12 +1069,12 @@ def _open_machine_shell(
         raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
 
 
-@machine_app.command()
+@machine_app.command(cls=HelpCommand)
 def shell(
     ctx: typer.Context,
     selector: Selector = None,
     start: Annotated[
-        bool, typer.Option("--start", help="Start a stopped sandbox.")
+        bool, typer.Option("--start", help="Start a stopped machine.")
     ] = False,
     admin: Annotated[
         bool,
@@ -1081,7 +1083,7 @@ def shell(
         ),
     ] = False,
 ) -> None:
-    """Open an agent shell in a sandbox."""
+    """Open an agent shell in a machine."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         options = ("--admin",) if admin else ()
@@ -1139,7 +1141,7 @@ def shell(
     raise typer.Exit(code)
 
 
-@machine_app.command("codex-login")
+@machine_app.command("codex-login", cls=HelpCommand)
 def codex_login(
     ctx: typer.Context,
     selector: Annotated[str, typer.Argument(help="Machine name or stable ASB ID.")],
@@ -1168,9 +1170,9 @@ def codex_login(
     raise typer.Exit(code)
 
 
-@machine_app.command()
+@machine_app.command(cls=HelpCommand)
 def doctor(ctx: typer.Context, selector: Selector = None) -> None:
-    """Check a sandbox's readiness."""
+    """Check a machine's readiness."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         if selector is None:
@@ -1178,7 +1180,7 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             if not records:
                 command = _command(ctx, "create")
                 raise MachineError(
-                    f"No sandboxes are recorded. Create one with: {command}"
+                    f"No machines in this project. Create one with: {command}"
                 )
             record = _choose_machine(ctx, "doctor", records)
         else:

@@ -74,6 +74,7 @@ def run_terminal_cli(
     cwd: Path,
     *,
     redirected: str | None = None,
+    color: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     termios = pytest.importorskip("termios")
     master, slave = os.openpty()
@@ -85,7 +86,10 @@ def run_terminal_cli(
             result = run_cli(
                 args,
                 entry_point=entry_point,
-                extra_env={"COLUMNS": str(width), "NO_COLOR": "1"},
+                extra_env={
+                    "COLUMNS": str(width),
+                    **({} if color else {"NO_COLOR": "1"}),
+                },
                 cwd=cwd,
                 stdin=subprocess.DEVNULL if redirected == "stdin" else terminal_fd,
                 stdout=subprocess.PIPE if redirected == "stdout" else terminal_fd,
@@ -113,6 +117,42 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert "--show-completion" in result.stdout
     assert result.stderr == ""
     assert "\x1b" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ((), "Commands"),
+        (("create",), "--backend <docker|hetzner>"),
+        (("ls",), "--ids"),
+        (("delete",), "--plan"),
+        (("status",), "--json"),
+        (("shell",), "--start"),
+        (("codex-login",), "Arguments"),
+        (("doctor",), "Machine name or ID."),
+    ],
+)
+def test_machine_help_uses_root_layout(command: tuple[str, ...], expected: str) -> None:
+    result = run_cli(("machine", *command, "-h"), extra_env={"NO_COLOR": "1"})
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert f"Usage: asb {' '.join(('machine', *command))} [OPTIONS]" in result.stdout
+    assert expected in result.stdout
+    assert "-h, --help" in result.stdout
+    assert "<bool>" not in result.stdout
+    assert "sandbox" not in result.stdout
+    assert "\x1b" not in result.stdout and "╭" not in result.stdout
+
+
+@pytest.mark.parametrize("command", [(), ("machine",), ("machine", "create")])
+def test_help_accents_usage_in_yellow(command: tuple[str, ...], tmp_path: Path) -> None:
+    result = run_terminal_cli(
+        (*command, "-h"), ENTRY_POINTS[0], 100, tmp_path, color=True
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "\x1b[1;33mUsage:\x1b[0m" in result.stdout
 
 
 def test_missing_root_command_shows_machine_help_on_stderr() -> None:

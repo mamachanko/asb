@@ -22,6 +22,10 @@ Use terminal cells for alignment and mouse targets. Recompute the visible rows a
 
 Use dark text on a bright active button and light text on the inactive surface. Keep dim text for unavailable options. A marker identifies the selected row even while a separate arrow tracks a focused control. Use written states such as **Sold out** and **SSH unreachable**. Check with `NO_COLOR=1` and with ANSI color in a real terminal.
 
+### Command help
+
+Use the same unboxed layout in root help and public subcommand help. Accent `Usage:` in yellow and show the syntax with `asb`. Root help offers the two ways in. Subcommand help lists the available commands, arguments and options. Copyable examples should match how the user launched ASB.
+
 ### Navigation
 
 - Arrows move through rows. Typing replaces the highlighted default name. Left and right move the insertion point.

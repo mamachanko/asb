@@ -4,9 +4,9 @@
 
 Run `uv run asb` in a terminal for help. Use `uv run asb machine` to return to a machine. See the [terminal style guide](docs/terminal-style.md) for screen examples and controls.
 
-## Create and enter a sandbox
+## Create and enter a machine
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the checkout. For Docker, start a Linux Docker engine first.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the checkout. The examples use a machine named `sandbox`. For Docker, start a Linux Docker engine first.
 
 ```sh
 uv sync --locked
@@ -21,11 +21,11 @@ At **Where should this machine run?**, Enter selects Hetzner Cloud. Select Docke
 
 At **Machine name**, press Enter to accept the highlighted suggestion. Type or paste to replace it, or use the arrow keys and Backspace to edit it in place. Press Esc to go back. Pass `--name` to skip this prompt.
 
-The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
+The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new machine, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 
-Use the name shown by create, or the stable ID shown by `machine ls --ids`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
+Use the name shown by create, or the stable ID shown by `machine ls --ids`. Bare `shell` uses the sole eligible machine or offers a picker in a terminal. For a stopped machine, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the machine running. Files inside the container survive a stop and are removed with the container.
 
-`ls` shows live provider state and the last recorded readiness result. Run `doctor` to check a Docker sandbox again.
+`ls` shows live provider state and the last recorded readiness result. Run `doctor` to check a Docker machine again.
 
 ## Create a Hetzner Cloud machine
 
@@ -63,7 +63,7 @@ Run `asb openclaw install sandbox` again to recover the gateway. The command kee
 
 ## Sign in to Codex on a machine
 
-After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its sandbox account and stores the login there.
+After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its agent account and stores the login there.
 
 ## Open a machine shell
 
@@ -75,7 +75,7 @@ On Hetzner this opens a login shell as `admin`. Run `sudo -i` inside that
 shell if you need root. On Docker this opens a shell as `root` in `/root`
 inside the selected container. Its access is scoped to the container.
 
-## Inspect a sandbox
+## Inspect a machine
 
 Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to open the shell, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.
 
@@ -138,22 +138,22 @@ uv run asb machine create --resume sandbox
 
 ASB keeps the inventory in `.asb/` in the project directory. Later commands find the nearest ancestor that contains an inventory. To select the project explicitly, put `--project PATH` before the machine subcommand. Keep the inventory with the project so ASB can find the original Docker engine and container.
 
-## Delete a sandbox
+## Delete a machine
 
-Run `uv run asb machine delete` in a terminal to choose a sandbox from the current project. With one sandbox, ASB goes straight to its deletion preview. Cancel starts selected to protect against accidental deletion. Use **D** for details. Tab to Delete and press Enter, or click Delete twice. Esc cancels. You can also preview or delete a specific sandbox by name or ID.
+Run `uv run asb machine delete` in a terminal to choose a machine from the current project. With one machine, ASB goes straight to its deletion preview. Cancel starts selected to protect against accidental deletion. Use **D** for details. Tab to Delete and press Enter, or click Delete twice. Esc cancels. You can also preview or delete a specific machine by name or ID.
 
 ```sh
 uv run asb machine delete sandbox --plan
 uv run asb machine delete sandbox
 ```
 
-Deletion in a terminal asks for confirmation and defaults to no. It permanently removes the container's writable layer, including files in the sandbox home. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
+Deletion in a terminal asks for confirmation and defaults to no. It permanently removes the container's writable layer, including files in the agent home directory. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
 
 For Hetzner, set `HCLOUD_TOKEN` to a token from the original project. Deletion requires read-write access. Details and `--plan` show the verified server, SSH firewall, and Primary IP IDs. ASB checks its OpenTofu plan against the live resources before applying it. Hetzner erases the server disk and its backups on deletion. ASB rechecks firewall attachment and Primary IP assignment before apply. Changes made concurrently in the Hetzner Console or through the API can race these checks.
 
 ASB removes the machine record and its managed OpenTofu state after verifying cleanup. If a Primary IP remains, ASB reports its ID and keeps the local record. Review the IP in the original project's Hetzner Console, resolve the retained IP, and retry deletion. After an interrupted deletion, run the same command with the original project token. If both resources are already missing from an older allocation without a verified token on file, ASB preserves the record because it cannot confirm the project.
 
-For scripts, use the stable ASB ID from `machine ls --ids` or the preview and pass `--yes`. Names cannot be used with `--yes` because they can be reused for another sandbox.
+For scripts, use the stable ASB ID from `machine ls --ids` or the preview and pass `--yes`. Names cannot be used with `--yes` because they can be reused for another machine.
 
 ```sh
 uv run asb machine delete ASB_ID --yes

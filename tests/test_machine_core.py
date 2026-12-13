@@ -314,7 +314,7 @@ def test_provision_failure_does_not_treat_skipped_checks_as_failures(
     with pytest.raises(machine.ProvisionError) as failure:
         machine.resume_machine(inventory, record.id)
 
-    assert str(failure.value) == "Checking sandbox readiness: packages: marker missing"
+    assert str(failure.value) == "Checking machine readiness: packages: marker missing"
     assert inventory.resolve(record.id).readiness == "failed"
 
 
