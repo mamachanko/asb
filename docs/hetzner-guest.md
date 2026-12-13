@@ -47,6 +47,13 @@ Hetzner Console before restarting it manually and resuming.
 Once the host and agent checks pass, press Enter to open the agent shell or
 Esc to finish. You can also click either action.
 
+## Use the admin login
+
+Run `asb machine shell NAME_OR_ID --admin` to sign in as `admin` with the
+machine’s saved host key and selected login key. Run `sudo -i` to start a root
+shell when needed. Type `exit` to leave the root shell, then `exit` again to
+return to your local terminal.
+
 ## Verify both roles
 
 `verify_guest_access` uses separate SSH connections for `admin` and `agent`.

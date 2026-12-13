@@ -204,6 +204,29 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             ),
         )
         assert "agent" in baseline.stdout.splitlines()
+        elevated = asb(
+            "machine",
+            "--project",
+            str(project),
+            "shell",
+            machine_id,
+            "--admin",
+            cwd=fresh,
+            input=(
+                "set -eu\n"
+                "whoami\n"
+                'test "$(id -u)" -eq 0\n'
+                'test "$HOME" = /root\n'
+                'test "$PWD" = "$HOME"\n'
+                "exit\n"
+            ),
+        )
+        assert elevated.stdout.splitlines() == ["root"]
+        assert "sandbox" in elevated.stderr and "container root" in elevated.stderr
+        after_shell = inspect(container_id, cwd=project, context=context)
+        assert after_shell["Config"]["User"] == before["Config"]["User"]
+        assert after_shell["HostConfig"] == before["HostConfig"]
+        assert after_shell["Mounts"] == before["Mounts"]
         checked = asb("machine", "doctor").stdout
         assert "Operator shell" in checked
         assert "sandbox is ready" in checked
@@ -237,6 +260,10 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert all(text in stopped_text.stdout for text in ("Stopped", "Passed"))
         refused = asb("machine", "shell", "sandbox", input="exit\n", expected=1)
         assert "--start" in refused.stdout + refused.stderr
+        admin_refused = asb(
+            "machine", "shell", "sandbox", "--admin", input="exit\n", expected=1
+        )
+        assert "shell sandbox --start --admin" in admin_refused.stderr
         assert (
             inspect(container_id, cwd=project, context=context)["State"]["Running"]
             is False

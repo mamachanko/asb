@@ -3,8 +3,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from asb import machine
+from asb.cli import app
 
 TARGET = machine.DockerTarget("recorded", "engine-one", "unix:///recorded.sock")
 
@@ -518,6 +520,77 @@ def test_shell_requires_opt_in_start_and_inherits_stdin(inventory, docker, monke
 
     monkeypatch.setattr(subprocess, "call", shell)
     assert machine.machine_shell(record, start=True, terminal=False) == 7
+
+
+@pytest.mark.parametrize(
+    ("options", "user", "home"),
+    [((), "agent", "/home/agent"), (("--admin",), "root", "/root")],
+)
+def test_docker_cli_shell_uses_the_requested_role(
+    inventory, docker, monkeypatch, options, user, home
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    calls = []
+
+    def docker_exec(args, *, env):
+        calls.append(args)
+        return 0
+
+    monkeypatch.setattr(subprocess, "call", docker_exec)
+    result = CliRunner().invoke(
+        app,
+        ["machine", "--project", str(inventory.root), "shell", record.name, *options],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        [
+            "docker",
+            "--context",
+            TARGET.context,
+            "exec",
+            "--interactive",
+            "--user",
+            user,
+            "--env",
+            f"HOME={home}",
+            "--workdir",
+            home,
+            record.provider_id,
+            "/bin/bash",
+        ]
+    ]
+    if options:
+        assert "sandbox" in result.stderr
+        assert "root" in result.stderr
+    else:
+        assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("mismatch", "diagnostic"),
+    [("engine", "recorded engine"), ("owner", "ownership does not match")],
+)
+def test_docker_cli_refuses_admin_shell_on_identity_mismatch(
+    inventory, docker, monkeypatch, mismatch, diagnostic
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    if mismatch == "engine":
+        docker.engine = "another-engine"
+    else:
+        docker.containers[record.provider_id]["Config"]["Labels"].clear()
+
+    def unexpected_exec(*args, **kwargs):
+        pytest.fail("Docker must not open a shell on an unverified machine.")
+
+    monkeypatch.setattr(subprocess, "call", unexpected_exec)
+    result = CliRunner().invoke(
+        app,
+        ["machine", "--project", str(inventory.root), "shell", record.id, "--admin"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert diagnostic in result.stderr
 
 
 def test_intent_exists_before_allocation_and_inventory_lock_is_brief(

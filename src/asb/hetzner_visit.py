@@ -5,7 +5,12 @@ from datetime import UTC, datetime
 
 from asb.hetzner import cloud_token, get_owned_server
 from asb.hetzner_furnishing import observe_agent
-from asb.hetzner_guest import GuestSSHError, GuestSSHIdentityError, verify_agent_login
+from asb.hetzner_guest import (
+    GuestSSHError,
+    GuestSSHIdentityError,
+    verify_admin_login,
+    verify_agent_login,
+)
 from asb.hetzner_provision import owned_guest_session, running_guest_session
 from asb.hetzner_setup import observe_host
 from asb.machine import (
@@ -213,10 +218,17 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
 
 
 def run_hetzner_command(
-    record: MachineRecord, argv: tuple[str, ...], *, terminal: bool
+    record: MachineRecord,
+    argv: tuple[str, ...],
+    *,
+    terminal: bool,
+    admin: bool = False,
 ) -> int:
     if record.reboot_pending:
         raise MachineError("Reboot pending. Check machine status before connecting.")
     ssh = running_guest_session(record)
+    if admin:
+        verify_admin_login(ssh, record.name)
+        return ssh.stream_command("admin", argv, terminal=terminal)
     verify_agent_login(ssh, record.name)
-    return ssh.agent_command(argv, terminal=terminal)
+    return ssh.stream_command("agent", argv, terminal=terminal)

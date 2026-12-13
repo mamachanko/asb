@@ -715,13 +715,18 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
     assert code == 0, stdout + stderr
     assert stdout == "agent /home/agent sandbox\n"
+    code, stdout, stderr = asb("shell", "sandbox", "--admin", input="exit\n")
+    assert code == 0, stdout + stderr
+    assert stdout == "admin /home/admin sandbox\n"
     commands = json.loads(guest.read_text())["commands"]
-    assert {"admin-policy", "agent-policy", "agent-shell"} <= set(commands)
+    assert {"admin-policy", "agent-policy", "agent-shell", "admin-shell"} <= set(
+        commands
+    )
     queries = (tmp_path / "agent-queries").read_text().splitlines()
-    assert queries == [str(socket)] * 3 + [str(new_socket)] * 2
+    assert queries == [str(socket)] * 3 + [str(new_socket)] * 3
 
     new_socket.write_text(f"{first} First key\n")
-    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    code, stdout, stderr = asb("shell", "sandbox", "--admin", input="exit\n")
     assert code == 1
     assert stdout == ""
     assert fingerprint in stderr
@@ -1486,10 +1491,11 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
     assert status["readiness"] == "unknown"
     assert "Reboot pending" in status["setup_detail"]
 
-    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
-    assert code == 1
-    assert "machine doctor sandbox" in stderr
-    assert json.loads(guest.read_text())["commands"] == []
+    for options in ((), ("--admin",)):
+        code, stdout, stderr = asb("shell", "sandbox", *options, input="exit\n")
+        assert code == 1
+        assert "machine doctor sandbox" in stderr
+        assert json.loads(guest.read_text())["commands"] == []
     with asb.dashboard() as terminal:
         frame = terminal.wait_for("Reboot pending", "Check again", frame=True)
         assert "Resume setup" not in frame
@@ -1666,6 +1672,55 @@ def test_shell_requires_a_nonempty_host_verification_timestamp(tmp_path, ready_h
     assert guest.read_text() == previous
 
 
+def test_hetzner_admin_shell_uses_the_verified_guest_login(ready_hetzner):
+    asb, cloud, guest, machine_id = ready_hetzner
+    before = json.loads(guest.read_text())["commands"]
+    code, stdout, stderr = asb(
+        "--project", str(cloud.parent), "shell", machine_id, "--admin", input="exit 7\n"
+    )
+
+    assert code == 7, stdout + stderr
+    assert stdout == "admin /home/admin sandbox\n"
+    assert "sandbox" in stderr
+    assert "as admin" in stderr
+    assert json.loads(guest.read_text())["commands"] == [
+        *before,
+        "admin-policy",
+        "admin-shell",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("guest_state", "diagnostic", "attempt"),
+    [
+        (
+            {"host_key": "different-host-key"},
+            "Host key verification failed.",
+            "host-key-rejected",
+        ),
+        (
+            {"ssh_errors": {"admin-policy": "Permission denied (publickey)."}},
+            "Permission denied (publickey).",
+            "admin-policy",
+        ),
+    ],
+)
+def test_hetzner_admin_shell_stops_when_ssh_rejects_identity(
+    ready_hetzner, guest_state, diagnostic, attempt
+):
+    asb, _, guest, machine_id = ready_hetzner
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, **guest_state}))
+
+    code, stdout, stderr = asb("shell", machine_id, "--admin", input="exit\n")
+
+    assert code == 1, stdout + stderr
+    assert stdout == ""
+    assert diagnostic in stderr
+    assert "Check the selected SSH login key" in stderr
+    assert json.loads(guest.read_text())["commands"] == [*state["commands"], attempt]
+
+
 def test_hetzner_shell_checks_the_recorded_network_before_ssh(ready_hetzner):
     asb, cloud_file, guest, machine_id = ready_hetzner
     cloud = json.loads(cloud_file.read_text())
@@ -1673,12 +1728,13 @@ def test_hetzner_shell_checks_the_recorded_network_before_ssh(ready_hetzner):
     cloud_file.write_text(json.dumps(cloud))
     previous_guest_state = guest.read_text()
 
-    code, stdout, stderr = asb("shell", machine_id)
+    for options in ((), ("--admin",)):
+        code, stdout, stderr = asb("shell", machine_id, *options)
 
-    assert code == 1
-    assert stdout == ""
-    assert "Owned guest networking differs from the verified host record" in stderr
-    assert guest.read_text() == previous_guest_state
+        assert code == 1
+        assert stdout == ""
+        assert "Owned guest networking differs from the verified host record" in stderr
+        assert guest.read_text() == previous_guest_state
 
 
 def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner):

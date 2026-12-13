@@ -374,17 +374,19 @@ class GuestSSH:
             raise guest_ssh_failure(message)
         return result
 
-    def agent_command(self, argv: tuple[str, ...], *, terminal: bool) -> int:
-        """Stream a command as agent on the pinned endpoint."""
+    def stream_command(
+        self, user: str, argv: tuple[str, ...], *, terminal: bool
+    ) -> int:
+        """Stream a command as the selected user on the pinned endpoint."""
         command = "exec " + shlex.join(argv)
-        with self._command("agent", "-tt" if terminal else "-T", command) as (
+        with self._command(user, "-tt" if terminal else "-T", command) as (
             argv,
             env,
         ):
             try:
                 return subprocess.call(argv, env=env)
             except OSError as exc:
-                raise GuestSSHError(f"Could not open agent shell: {exc}") from exc
+                raise GuestSSHError(f"Could not open {user} shell: {exc}") from exc
 
 
 def _ssh_process(
@@ -424,6 +426,11 @@ def verify_guest_access(ssh: GuestSSH, identity: GuestIdentity) -> None:
     verify_agent_login(ssh, identity.name)
 
 
+def verify_admin_login(ssh: GuestSSH, hostname: str) -> None:
+    """Verify the admin login identity and passwordless sudo."""
+    _verify_login(ssh, hostname, "admin", _ADMIN_SUDO_CHECK)
+
+
 def verify_agent_login(ssh: GuestSSH, hostname: str) -> None:
     """Verify the agent user's identity and privilege boundary through fresh SSH."""
     _verify_login(ssh, hostname, "agent", _AGENT_CHECKS)
@@ -448,8 +455,12 @@ test "$HOME" = '/home/{user}' && test "$PWD" = "$HOME" || fail 'Unexpected home.
         raise MachineError(f"Guest {user} access verification failed: {detail}")
 
 
-_ADMIN_CHECKS = """\
+_ADMIN_SUDO_CHECK = """\
 test "$(sudo -n id -u)" = 0 || fail 'Passwordless admin sudo failed.'
+"""
+_ADMIN_CHECKS = (
+    _ADMIN_SUDO_CHECK
+    + """\
 for role in admin agent; do
     password_state=$(sudo -n passwd -S "$role" | awk '{print $2}')
     test "$password_state" = L || fail "Password for $role is unlocked."
@@ -471,6 +482,7 @@ for role in admin agent root; do
     done
 done
 """
+)
 _AGENT_CHECKS = """\
 test "$(id -Gn)" = asb-agent || fail 'Agent has unexpected group memberships.'
 test ! -w /var/run/docker.sock || fail 'Agent can access the Docker socket.'

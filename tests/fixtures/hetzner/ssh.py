@@ -204,10 +204,15 @@ else:
         print("Follow the device sign-in instructions")
         sys.exit(state.get("login_exit", 0))
     elif command in {"exec /bin/bash", "exec /bin/bash -l"}:
-        assert role == "agent"
-        assert ("-tt" in sys.argv) == command.endswith("-l")
-        record("agent-shell")
-        print("agent /home/agent sandbox", flush=True)
+        assert role in {"admin", "agent"}
+        if role == "admin":
+            assert command == "exec /bin/bash -l"
+            tty = "-tt" if sys.stdin.isatty() and sys.stdout.isatty() else "-T"
+            assert tty in sys.argv
+        else:
+            assert ("-tt" in sys.argv) == command.endswith("-l")
+        record(f"{role}-shell")
+        print(f"{role} /home/{role} sandbox", flush=True)
         for line in sys.stdin:
             if line.startswith("exit"):
                 sys.exit(int(line.removeprefix("exit").strip() or "0"))
