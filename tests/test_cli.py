@@ -1,8 +1,10 @@
+import errno
 import json
 import os
 import platform
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version
 from pathlib import Path
 
@@ -19,6 +21,9 @@ def run_cli(
     *,
     entry_point: tuple[str, ...] = ENTRY_POINTS[0],
     extra_env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    stdin: int = subprocess.DEVNULL,
+    stdout: int = subprocess.PIPE,
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     for name in (
@@ -36,12 +41,59 @@ def run_cli(
     env.update(extra_env or {})
     return subprocess.run(
         [*entry_point, *args],
-        capture_output=True,
+        cwd=cwd,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=subprocess.PIPE,
         text=True,
         env=env,
         check=False,
         timeout=10,
     )
+
+
+def read_terminal(master: int) -> str:
+    output = bytearray()
+    while True:
+        try:
+            chunk = os.read(master, 8192)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            break
+        if not chunk:
+            break
+        output.extend(chunk)
+    return output.decode().replace("\r\n", "\n")
+
+
+def run_terminal_cli(
+    args: tuple[str, ...],
+    entry_point: tuple[str, ...],
+    width: int,
+    cwd: Path,
+    *,
+    redirected: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    termios = pytest.importorskip("termios")
+    master, slave = os.openpty()
+    with os.fdopen(master, "rb") as output, ThreadPoolExecutor(1) as pool:
+        with os.fdopen(slave, "rb") as terminal:
+            terminal_fd = terminal.fileno()
+            termios.tcsetwinsize(terminal_fd, (26, width))
+            transcript = pool.submit(read_terminal, output.fileno())
+            result = run_cli(
+                args,
+                entry_point=entry_point,
+                extra_env={"COLUMNS": str(width), "NO_COLOR": "1"},
+                cwd=cwd,
+                stdin=subprocess.DEVNULL if redirected == "stdin" else terminal_fd,
+                stdout=subprocess.PIPE if redirected == "stdout" else terminal_fd,
+            )
+        terminal_output = transcript.result(timeout=10)
+        if redirected != "stdout":
+            result.stdout = terminal_output
+        return result
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
@@ -72,6 +124,26 @@ def test_missing_root_command_shows_machine_help_on_stderr() -> None:
     assert "machine" in result.stderr
     assert "machine create" in result.stderr
     assert "openclaw" not in result.stderr
+
+
+@pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
+@pytest.mark.parametrize("redirected", ["stdin", "stdout"])
+def test_root_help_with_either_stream_redirected(
+    tmp_path: Path, entry_point: tuple[str, ...], redirected: str
+) -> None:
+    result = run_terminal_cli((), entry_point, 80, tmp_path, redirected=redirected)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "A command is required." in result.stderr
+    assert "Usage:" in result.stderr
+
+    for option in ("-h", "--help"):
+        result = run_terminal_cli(
+            (option,), entry_point, 80, tmp_path, redirected=redirected
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Usage:" in result.stdout
+        assert result.stderr == ""
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
@@ -204,33 +276,25 @@ def test_shell_completion_suggests_machine_doctor() -> None:
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
-@pytest.mark.parametrize("width", [40, 120])
+@pytest.mark.parametrize("width", [20, 40, 120])
 def test_interactive_root_help_is_a_successful_landing_page(
-    tmp_path, entry_point, width
-):
-    pty = pytest.importorskip("pty")
-    termios = pytest.importorskip("termios")
-    master, child = pty.openpty()
-    try:
-        termios.tcsetwinsize(child, (26, width))
-        result = subprocess.run(
-            entry_point,
-            cwd=tmp_path,
-            stdin=child,
-            stdout=child,
-            stderr=subprocess.PIPE,
-            env=os.environ
-            | {"TERM": "xterm-256color", "COLUMNS": str(width), "NO_COLOR": "1"},
-            timeout=5,
-        )
-        assert result.returncode == 0, result.stderr
-        assert not result.stderr
-        output = os.read(master, 4096).decode()
-        assert "A command is required" not in output
-        assert "asb machine create" in output
-        assert output.index("Commands") < output.index("Global options")
-        assert max(map(len, output.splitlines())) <= width
-        assert not (tmp_path / ".asb").exists()
-    finally:
-        os.close(child)
-        os.close(master)
+    tmp_path: Path, entry_point: tuple[str, ...], width: int
+) -> None:
+    result = run_terminal_cli((), entry_point, width, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    output = result.stdout
+    assert "A command is required" not in output
+    assert "asb machine create" in output
+    assert "--install-completion" in output
+    assert "--show-completion" in output
+    assert "<bool>" not in output
+    assert output.index("Commands") < output.index("Global options")
+    assert max(map(len, output.splitlines())) <= width
+    assert not (tmp_path / ".asb").exists()
+
+    for option in ("-h", "--help"):
+        help_result = run_terminal_cli((option,), entry_point, width, tmp_path)
+        assert help_result.returncode == 0, help_result.stderr
+        assert help_result.stdout == output
+        assert help_result.stderr == ""

@@ -16,7 +16,9 @@ The CLI shows available commands, provides a next step when a command is missing
 
 Use the executable from Launch. These commands require no engine or sandbox.
 
-- Run `"$ASB_BIN"` and `"$ASB_BIN" machine`. Each exits 2, shows `Usage:`, and prints a create example on stderr.
+- Run `"$ASB_BIN"` with stdin and stdout attached to a terminal. Expect exit 0 and root help on stdout, with `asb machine` and `asb machine create` before the global options.
+- Redirect either stdin or stdout and run `"$ASB_BIN"` again. Expect exit 2, empty stdout, and `Usage:` with a create example on stderr.
+- Run `"$ASB_BIN" machine` in a supported terminal to open the dashboard or see guidance for an empty inventory.
 - Run `"$ASB_BIN" --help` and `"$ASB_BIN" machine --help`. Each exits 0 and shows usage on stdout. Machine help lists `create`, `ls`, `shell`, and `doctor`.
 - Check that root help and missing-command output list `machine` and omit `openclaw`. Root shell completion also omits `openclaw`.
 - Run `"$ASB_BIN" openclaw --help`. Expect exit 0 and the `install` and `status` commands on stdout.
@@ -27,4 +29,4 @@ Use the executable from Launch. These commands require no engine or sandbox.
 ## Gotchas
 
 - Top-level `asb doctor` is hidden from help. It reports host runtime facts. Use `asb machine doctor` for a sandbox.
-- Help formatting depends on terminal width. Match the command names and usage text.
+- Check narrow and wide help. At 20 columns, `--install-completion` fits on one line and its description wraps below it.
