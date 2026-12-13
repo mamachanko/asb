@@ -13,7 +13,8 @@ from asb.machine import Inventory, MachineRecord
 def asb_command(*args: str) -> str:
     main_spec = getattr(sys.modules["__main__"], "__spec__", None)
     if getattr(main_spec, "name", None) == "asb.__main__":
-        prefix = (sys.orig_argv[0], "-m", "asb")
+        # sys.argv starts with the module file and omits the interpreter options.
+        prefix = tuple(sys.orig_argv[: len(sys.orig_argv) - len(sys.argv) + 1])
     elif os.getenv("UV_RUN_RECURSION_DEPTH"):
         prefix = ("uv", "run", "asb")
     elif Path(sys.argv[0]).stem == "asb" or Path(sys.argv[0]).resolve().stem == "asb":
