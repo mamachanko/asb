@@ -100,6 +100,9 @@ _KEY_HELP = (
 )
 _KEY_ORIGIN = "Keys from your local OpenSSH agent, separate from Hetzner project keys."
 _HOST_KEY_HELP = "The server's host key identifies the machine separately."
+_COMPACT_KEY_HELP = (
+    "Adds admin/agent public key. Keep private key. Host key identifies VPS."
+)
 
 
 def _key_label(key: OperatorKey) -> str:
@@ -109,10 +112,13 @@ def _key_label(key: OperatorKey) -> str:
     return scrub_setup_detail(label).replace("\n", " ") or "SSH login key"
 
 
-def _key_source(key: OperatorKey, explicit: bool) -> str:
+def _key_source(key: OperatorKey, explicit: bool, *, compact: bool = False) -> str:
     label = _key_label(key)
     if key.path is None:
         return f"Local OpenSSH agent · {label}"
+    if compact:
+        source = "--ssh-key" if explicit else "Fallback file"
+        return f"{source} · {label}"
     return f"Local file · {label}  ({'--ssh-key' if explicit else 'fallback'})"
 
 
@@ -364,6 +370,16 @@ def _review_frame(
     def price(amount: Decimal) -> str:
         return f"{amount:.2f} {offer.currency}"
 
+    def wrap_groups(*groups: list[Text]) -> list[list[Text]]:
+        return [
+            [
+                row
+                for line in group
+                for row in line.wrap(console, width, overflow="fold")
+            ]
+            for group in groups
+        ]
+
     ipv4 = price(offer.ipv4_monthly) if network.ipv4 else "off"
     ipv6 = price(offer.ipv6_monthly) if network.ipv6 else "off"
     protocols = " and ".join(
@@ -384,6 +400,14 @@ def _review_frame(
     total = Text.assemble(
         (price(offer.total_monthly) + "/month", f"bold {GOOD}"),
         ("  incl. VAT", MUTED),
+    )
+    stacked_overview = [
+        machine,
+        Text.assemble(capacity, (" · Ubuntu 24.04 LTS", MUTED)),
+        Text.assemble(("Estimated total  ", f"bold {ACCENT}"), total),
+    ]
+    rates = Text(
+        f"Server {price(offer.server_monthly)} · IPv4 {ipv4} · IPv6 {ipv6}", MUTED
     )
     if width >= 100 and height >= 20:
         left = [
@@ -407,36 +431,41 @@ def _review_frame(
             line.append(cost)
             overview.append(line)
     else:
-        overview = [
-            machine,
-            Text.assemble(capacity, (" · Ubuntu 24.04 LTS", MUTED)),
-            Text.assemble(("Estimated total  ", f"bold {ACCENT}"), total),
-            Text(
-                f"Server {price(offer.server_monthly)} · IPv4 {ipv4} · IPv6 {ipv6}",
-                MUTED,
-            ),
-        ]
+        overview = [*stacked_overview, rates]
+    fingerprint = Text(key.fingerprint, INFO)
     access = [
         Text.assemble(
             ("SSH LOGIN  ", f"bold {ACCENT}"),
             (_key_source(key, explicit), f"bold {INK}"),
         ),
-        Text(key.fingerprint, INFO),
+        fingerprint,
         Text(_KEY_HELP, INK),
+        Text(_HOST_KEY_HELP, MUTED),
         Text(f"Ingress · SSH (TCP 22) over {protocols}", MUTED),
     ]
-    if height >= 22:
-        access.append(Text(_HOST_KEY_HELP, MUTED))
     billing = [
         Text("Creating this machine starts billing.", f"bold {WARN}"),
         Text(_BILLING_NOTICE, INK),
     ]
-    groups = [
-        [row for line in group for row in line.wrap(console, width, overflow="fold")]
-        for group in (overview, access, billing)
-    ]
+    groups = wrap_groups(overview, access, billing)
     buttons, hits = _review_buttons(width, focused, quiet)
-    spare = height - 4 - len(buttons) - sum(map(len, groups))
+    available = height - 3 - len(buttons)
+    if sum(map(len, groups)) > available:
+        groups = wrap_groups(
+            [*stacked_overview, rates.copy().append(" · SSH ingress TCP 22")],
+            [
+                Text(_key_source(key, explicit, compact=True), f"bold {INK}"),
+                fingerprint,
+                Text(_COMPACT_KEY_HELP, INK),
+            ],
+            [
+                Text(
+                    "Creation starts billing in the project that issued HCLOUD_TOKEN.",
+                    f"bold {WARN}",
+                )
+            ],
+        )
+    spare = available - sum(map(len, groups))
     lines = [heading("Review machine")]
     if spare < 0 or width < 50:
         lines.extend(
