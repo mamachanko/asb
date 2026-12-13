@@ -16,7 +16,7 @@ concurrency:
 jobs:
   verify:
     name: Verify (Python ${{ matrix.python }})
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     strategy:
       fail-fast: false
