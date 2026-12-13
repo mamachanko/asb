@@ -96,7 +96,23 @@ else:
             file=sys.stderr,
         )
         sys.exit(255)
-    if "/var/lib/asb/first-boot" in command:
+    if "systemctl reboot" in command:
+        assert role == "admin"
+        allocated = json.loads(record_path.read_text())["hetzner"]
+        assert allocated["reboot_pending"] is True
+        assert allocated["reboot_boot_id"] == state["boot_id"]
+        assert state["boot_id"] in command
+        if not state.get("stuck"):
+            state["boot_id"] = "11111111-2222-4333-8444-555555555555"
+            state["reboot_pending"] = state.get("persistent", False)
+        if state.get("swap_key"):
+            state["host_key"] = "changed"
+        record("reboot")
+    elif command == "cat /proc/sys/kernel/random/boot_id":
+        assert role == "admin"
+        record("boot-id")
+        print(state["boot_id"])
+    elif "/var/lib/asb/first-boot" in command:
         assert role == "admin"
         assert command.endswith("observe /var/lib/asb/first-boot")
         record("observe")
@@ -127,7 +143,9 @@ else:
                     "detail": "Applying Ubuntu security updates"
                     if active
                     else "Updates verified",
-                    "reboot_pending": None if active else True,
+                    "reboot_pending": None
+                    if active
+                    else state.get("reboot_pending", False),
                 }
             )
         )
@@ -143,6 +161,8 @@ else:
             sys.exit(1)
     elif "asb-agent-dependencies-" in command:
         assert role == "admin"
+        if state.get("reboot_after_dependencies"):
+            state["reboot_pending"] = True
         record("agent-dependencies")
     elif "Install" in command and "install_tool" in command:
         assert role == "agent"

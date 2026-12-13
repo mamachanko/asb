@@ -113,8 +113,10 @@ class _Dashboard:
                 and setup_diagnostic(self.record) is None
             ):
                 actions = (("resume", "Resume setup"), *actions)
-            if self.view.ssh.passed is True:
+            if self.view.ssh.passed is True and self.record.shell_allowed:
                 actions = (("shell", "Open agent shell"), *actions)
+            return actions
+        if self.record.backend == "hetzner":
             return actions
         return (("shell", "Open shell"), *actions)
 
@@ -169,7 +171,9 @@ class _Dashboard:
             return []
         rows = []
         if isinstance(view, HetznerVisit):
-            if view.ssh.passed:
+            if self.record.reboot_pending:
+                title, color = "Reboot pending", _ORANGE
+            elif view.ssh.passed:
                 title, color = "Ready for agent shell", _GREEN
             elif view.ssh_unreachable:
                 title, color = "SSH unreachable", _ORANGE

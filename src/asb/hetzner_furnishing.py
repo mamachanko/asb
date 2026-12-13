@@ -4,6 +4,7 @@ import hashlib
 import json
 import shlex
 import subprocess
+from collections.abc import Callable
 from importlib.resources import files
 
 from asb.hetzner_first_boot import AdminSSH
@@ -187,7 +188,10 @@ def _observe_furnishing(run: AdminSSH) -> ReadinessCheck:
 
 
 def furnish_agent(
-    run: AdminSSH, progress: SetupProgress | None = None
+    run: AdminSSH,
+    progress: SetupProgress | None = None,
+    *,
+    after_dependencies: Callable[[], None] | None = None,
 ) -> ReadinessCheck:
     """Furnish an independently verified host. Completed steps can be reused."""
     if progress is not None:
@@ -218,6 +222,8 @@ def furnish_agent(
             return ReadinessCheck(_NAME, None, f"{step}: {error}")
         if result.returncode:
             return ReadinessCheck(_NAME, False, f"{step}: {_detail(result)}")
+        if user == "admin" and after_dependencies is not None:
+            after_dependencies()
 
     if progress is not None:
         progress.step("Verify fresh agent login")

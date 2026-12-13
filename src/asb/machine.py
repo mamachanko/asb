@@ -152,6 +152,7 @@ class HetznerAllocation:
     host_verified_at: str | None = None
     last_visit_success_at: str | None = None
     reboot_pending: bool | None = None
+    reboot_boot_id: str | None = None
     agent_verified_at: str | None = None
     purchase_token_digest: str | None = None
     ssh_agent_public_key: str | None = None
@@ -213,8 +214,20 @@ class MachineRecord:
         return self.step in ("baseline", "ready")
 
     @property
+    def reboot_pending(self) -> bool:
+        return self.hetzner is not None and self.hetzner.reboot_pending is True
+
+    @property
+    def shell_allowed(self) -> bool:
+        return self.provisioned and not self.reboot_pending
+
+    @property
+    def recorded_readiness(self) -> str:
+        return "unknown" if self.reboot_pending else self.readiness
+
+    @property
     def setup_complete(self) -> bool:
-        return self.step == "ready"
+        return self.step == "ready" and not self.reboot_pending
 
     @property
     def hetzner_setup_issue(self) -> Literal["ssh", "identity", "unknown"] | None:
@@ -263,6 +276,10 @@ class MachineRecord:
                     "unknown": "Guest setup could not be verified. ",
                 }.get(issue, "Saved setup failure: ")
                 detail = prefix + detail
+                if self.reboot_pending:
+                    detail = "Reboot pending. " + detail
+            elif self.reboot_pending:
+                return "Reboot pending after security updates."
             elif self.step == "allocated":
                 if not allocation.host_public_key:
                     return "First SSH connection pending. Guest health is unknown."
@@ -541,6 +558,19 @@ def _valid_provider_record(record: MachineRecord) -> bool:
         and (
             allocation.reboot_pending is None or type(allocation.reboot_pending) is bool
         )
+        and (
+            allocation.reboot_boot_id is None
+            or (
+                allocation.reboot_pending is True
+                and allocation.host_public_key
+                and record.step == "packages"
+                and isinstance(allocation.reboot_boot_id, str)
+                and re.fullmatch(
+                    r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",
+                    allocation.reboot_boot_id,
+                )
+            )
+        )
         and all(
             native_id is None or re.fullmatch(r"[1-9][0-9]*", native_id)
             for native_id in (record.provider_id, allocation.firewall_id)
@@ -740,7 +770,7 @@ def observe_status(record: MachineRecord) -> MachineStatus:
             setup_detail=record.setup_detail
             if record.error or not record.setup_complete
             else None,
-            readiness=record.readiness,
+            readiness=record.recorded_readiness,
             checked_at=record.checked_at,
         )
     info = _inspect(record)

@@ -105,3 +105,9 @@ if guest.is_file() and json.loads(guest.read_text())["mode"] == "scan-timeout":
     ticks = count(step=8)
     hetzner_guest.monotonic = lambda: next(ticks)
     hetzner_guest.sleep = lambda seconds: None
+
+
+if guest.is_file() and json.loads(guest.read_text()).get("stuck"):
+    from asb import hetzner_setup
+
+    hetzner_setup._REBOOT_TIMEOUT = 0.1

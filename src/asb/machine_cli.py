@@ -121,7 +121,9 @@ def _setup_action(
     state: str | None = None,
 ) -> str:
     if record.backend == "hetzner":
-        diagnostic = setup_diagnostic(record, state)
+        diagnostic = setup_diagnostic(
+            record, state, explicit_project=ctx.obj is not None
+        )
         if diagnostic:
             return diagnostic
     command = resume_command(inventory, record, explicit_project=ctx.obj is not None)
@@ -374,7 +376,9 @@ def _show_setup_error(
         elif record.step == "baseline":
             typer.echo("Resume to continue agent furnishing and checks.", err=True)
 
-    diagnostic = error.diagnostic or setup_diagnostic(record)
+    diagnostic = error.diagnostic or setup_diagnostic(
+        record, explicit_project=ctx.obj is not None
+    )
     if diagnostic:
         typer.echo(diagnostic, err=True)
         if host_key_console is not None:
@@ -570,7 +574,9 @@ def list_machines(ctx: typer.Context) -> None:
             columns.append(record.setup_detail if record.backend == "hetzner" else "")
         if record.backend == "hetzner":
             checked = (
-                _READINESS[record.readiness] if record.checked_at else "Not checked"
+                _READINESS[record.recorded_readiness]
+                if record.checked_at
+                else "Not checked"
             )
             columns.extend((checked, record.last_hetzner_success_at or "Pending"))
         else:
@@ -605,12 +611,12 @@ def _choose_machine(
 
 def _choose_shell(ctx: typer.Context, inventory: Inventory) -> MachineRecord:
     records = inventory.records()
-    if len(records) == 1 and not records[0].provisioned:
+    if len(records) == 1 and not records[0].shell_allowed:
         return records[0]
     candidates = []
     unavailable = []
     for record in records:
-        if record.provisioned:
+        if record.shell_allowed:
             try:
                 if observe_machine(record) in {"running", "exited"}:
                     candidates.append(record)
@@ -866,6 +872,8 @@ def status(
         if result.setup_detail is not None
         else f"Completed ({result.setup_step})"
     )
+    if record.reboot_pending:
+        setup = "Awaiting reboot verification"
     readiness = (
         "Not checked"
         if result.checked_at is None
@@ -921,7 +929,7 @@ def shell(
             if selector is not None
             else _choose_shell(ctx, inventory)
         )
-        if not record.provisioned:
+        if not record.shell_allowed:
             action = _setup_action(ctx, inventory, record)
             raise MachineError(
                 f"{record.name} needs setup. {record.setup_detail}\n{action}"
@@ -992,6 +1000,8 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         else:
             record = inventory.resolve(selector)
         diagnosis = doctor_machine(inventory, record.id)
+        if record.backend == "hetzner" and "setup" in diagnosis.recovery:
+            record = inventory.resolve(record.id, stable_id_only=True)
     typer.echo(f"Readiness checks for {record.name}")
     for check in diagnosis.checks:
         result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
