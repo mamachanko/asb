@@ -4,6 +4,7 @@ import os
 from typing import ClassVar, override
 
 import typer
+from rich.cells import cell_len
 from rich.console import Console
 from rich.padding import Padding
 from rich.table import Table
@@ -55,7 +56,7 @@ def _render_help(
         width=output_size().columns,
         color_system=None if "NO_COLOR" in os.environ else "auto",
     )
-    path = " ".join(("asb", *ctx.command_path.split()[1:]))
+    path = "asb" + ctx.command_path.removeprefix(ctx.find_root().command_path)
     usage = " ".join((path, *command.collect_usage_pieces(ctx)))
     summary, _, details = (command.help or "").partition("\n\n")
     arguments = []
@@ -90,10 +91,10 @@ def _print_section(
     console: Console, heading: str, entries: list[tuple[str, str]]
 ) -> None:
     console.print(heading, style=f"bold {ACCENT}")
-    width = max(len(label) for label, _ in entries)
+    width = max(cell_len(label) for label, _ in entries)
     if console.width < width + 32:
         for label, description in entries:
-            indent = min(2, max(0, console.width - len(label)))
+            indent = min(2, max(0, console.width - cell_len(label)))
             console.print(" " * indent + label, style=f"bold {INFO}")
             console.print(Padding(Text(description, style=MUTED), (0, 0, 0, 4)))
         return

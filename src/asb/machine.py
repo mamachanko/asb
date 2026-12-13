@@ -1060,10 +1060,13 @@ def resume_machine(
         return _complete_provision(record, progress)
 
 
+_CHECK_CONTAINER = "Checking the Docker container"
+
+
 def _complete_provision(
     record: MachineRecord, progress: SetupProgress | None
 ) -> MachineRecord:
-    active_step = "Checking the Docker container"
+    active_step = _CHECK_CONTAINER
 
     def step(label: str) -> None:
         nonlocal active_step
@@ -1094,7 +1097,7 @@ def _complete_provision(
 def _provision(
     record: MachineRecord, step: Callable[[str], None], progress: SetupProgress | None
 ) -> None:
-    step("Checking the Docker container")
+    step(_CHECK_CONTAINER)
     if (
         record.baseline not in (LEGACY_BASELINE, BASELINE)
         or record.image != IMAGE

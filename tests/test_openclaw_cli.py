@@ -9,6 +9,14 @@ from asb.cli import app
 runner = CliRunner()
 
 
+def test_openclaw_without_command_points_to_gateway_install_help():
+    result = runner.invoke(app, ["openclaw"])
+
+    assert result.exit_code == 2
+    assert "openclaw install --help" in result.stderr
+    assert "create a machine" not in result.stderr
+
+
 def test_openclaw_is_a_separate_command_for_a_recorded_machine(tmp_path):
     help_result = runner.invoke(app, ["openclaw", "--help"])
     assert help_result.exit_code == 0

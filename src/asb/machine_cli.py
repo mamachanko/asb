@@ -83,13 +83,13 @@ machine_app = typer.Typer(
 )
 
 
-def require_command(ctx: typer.Context, *next_command: str) -> None:
+def require_command(ctx: typer.Context, next_step: str) -> None:
     typer.echo("A command is required.\n", err=True)
     with redirect_stdout(sys.stderr):
         help_text = ctx.get_help()
     if help_text:
         typer.echo(help_text, err=True)
-    typer.echo(f"\nTo create a machine, run: {asb_command(*next_command)}", err=True)
+    typer.echo(f"\n{next_step}", err=True)
     raise typer.Exit(2)
 
 
@@ -106,7 +106,8 @@ def machines(
     ctx.obj = project
     if ctx.invoked_subcommand is None:
         if not supports_interactive_screen():
-            require_command(ctx, "machine", "create")
+            command = _command(ctx, "create")
+            require_command(ctx, f"To create a machine, run: {command}")
         from asb.machine_dashboard import show_dashboard
 
         with _report_error():
@@ -580,10 +581,11 @@ def create(
 
 _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
 _READINESS = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
+_NO_MACHINES = "No machines in this project."
 
 
 def _empty_inventory(ctx: typer.Context) -> None:
-    typer.echo("No machines in this project.")
+    typer.echo(_NO_MACHINES)
     typer.echo(f"Create one with: {_command(ctx, 'create')}")
 
 
@@ -841,7 +843,7 @@ def delete(
             records = inventory.records()
             if not records:
                 screen.close()
-                typer.echo("No machines in this project.")
+                typer.echo(_NO_MACHINES)
                 return
             if visual and len(records) > 1:
                 choice = choose_menu(
@@ -1179,9 +1181,7 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             records = inventory.records()
             if not records:
                 command = _command(ctx, "create")
-                raise MachineError(
-                    f"No machines in this project. Create one with: {command}"
-                )
+                raise MachineError(f"{_NO_MACHINES} Create one with: {command}")
             record = _choose_machine(ctx, "doctor", records)
         else:
             record = inventory.resolve(selector)

@@ -17,7 +17,7 @@ The inventory lists machines with stable IDs, live Docker state, and their last 
 
 Start with a fresh project. Provision a sandbox after the empty check.
 
-- Run `(cd "$ASB_PROJECT" && "$ASB_BIN" machine ls)`. Expect `No sandboxes in` with the project's `.asb` path and a create example. Check that `.asb` remains absent.
+- Run `(cd "$ASB_PROJECT" && "$ASB_BIN" machine ls)`. Expect `No machines in this project.` and a create example. Check that `.asb` remains absent.
 - After creation, run `"$ASB_BIN" machine --project "$ASB_PROJECT" ls`. Expect a row with `sandbox`, its machine ID, `Docker`, `Running`, and `Passed`. Compare the ID with the inventory record.
 - Run `mkdir -p "$ASB_PROJECT/nested" "$ASB_PROJECT/../unrelated"` and `(cd "$ASB_PROJECT/nested" && "$ASB_BIN" machine ls)`. Expect the same row. Run `(cd "$ASB_PROJECT/../unrelated" && "$ASB_BIN" machine ls)` and expect an empty inventory. From that directory, pass `--project "$ASB_PROJECT"` before `ls` and expect the original row.
 - Stop the owned container using the [shell recipe](shell.md). Run the same explicit list command. Expect `Stopped` with the same ID and `Passed`.
