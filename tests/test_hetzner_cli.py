@@ -930,6 +930,79 @@ def unpinned_hetzner(tmp_path, subprocess_cloud):
     return asb, cloud_file, guest, record.stem
 
 
+@pytest.mark.parametrize("after_dependencies", [False, True])
+def test_setup_restarts_before_agent_install_and_verifies_new_boot(
+    unpinned_hetzner, after_dependencies
+):
+    asb, cloud, guest, machine_id = unpinned_hetzner
+    state = json.loads(guest.read_text())
+    state.update(
+        boot_id="12345678-1234-4234-8234-123456789abc",
+        reboot_pending=not after_dependencies,
+        reboot_after_dependencies=after_dependencies,
+        agent_ready=False,
+        ssh_errors={"reboot": "Connection closed by remote host"},
+    )
+    guest.write_text(json.dumps(state))
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 0, stdout + stderr
+    commands = json.loads(guest.read_text())["commands"]
+    assert commands.count("reboot") == commands.count("keyscan") == 1
+    restart = commands.index("reboot")
+    assert (restart > commands.index("agent-dependencies")) is after_dependencies
+    assert commands[restart + 1 : restart + 5] == [
+        "boot-id",
+        "observe",
+        "admin-policy",
+        "agent-policy",
+    ]
+    assert restart < commands.index("agent-install")
+    assert commands[-1] == "agent-readiness"
+    record, _ = _deletion_paths(cloud, machine_id)
+    saved = json.loads(record.read_text())
+    assert saved["readiness"] == "ready"
+    assert saved["hetzner"]["reboot_boot_id"] is None
+    assert saved["hetzner"]["reboot_pending"] is False
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("persistent", "still requires a reboot"),
+        ("swap_key", "Host key verification failed"),
+        ("stuck", "did not restart"),
+    ],
+)
+def test_resume_waits_for_an_authenticated_new_boot_without_requesting_another(
+    unpinned_hetzner, case, message
+):
+    asb, cloud, guest, machine_id = unpinned_hetzner
+    state = json.loads(guest.read_text())
+    old_id = "12345678-1234-4234-8234-123456789abc"
+    state.update(boot_id=old_id, reboot_pending=True)
+    state[case] = True
+    guest.write_text(json.dumps(state))
+    for _ in range(2):
+        code, stdout, stderr = asb("create", "--resume", "sandbox")
+        assert code == 1, stdout + stderr
+        assert message in stderr
+        record, _ = _deletion_paths(cloud, machine_id)
+        saved = json.loads(record.read_text())
+        assert saved["readiness"] == "unknown"
+        assert saved["hetzner"]["reboot_boot_id"] == old_id
+        assert saved["hetzner"]["reboot_pending"] is True
+        state = json.loads(guest.read_text())
+        assert "agent-readiness" not in state["commands"]
+    state.update(boot_id="00000000-1111-4222-8333-444444444444", reboot_pending=False)
+    state.pop("host_key", None)
+    guest.write_text(json.dumps(state))
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 0, stdout + stderr
+    commands = json.loads(guest.read_text())["commands"]
+    assert commands.count("reboot") == commands.count("keyscan") == 1
+    assert json.loads(cloud.read_text())["applies"] == 1
+
+
 def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_hetzner):
     asb, cloud_file, guest, machine_id = unpinned_hetzner
     record, _ = _deletion_paths(cloud_file, machine_id)
@@ -1335,6 +1408,126 @@ def test_hetzner_selector_opens_the_saved_agent_login_in_a_fresh_process(ready_h
         assert code == 7, stdout + stderr
         assert stdout == "agent /home/agent sandbox\n"
         assert stderr == ""
+
+
+@pytest.mark.parametrize("recorded_pending", [False, True])
+def test_resume_never_restarts_a_previously_completed_machine(
+    ready_hetzner, recorded_pending
+):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    legacy = json.loads(path.read_text())
+    legacy["hetzner"]["reboot_pending"] = recorded_pending
+    legacy["hetzner"].pop("agent_verified_at")
+    path.write_text(json.dumps(legacy))
+    guest.write_text(
+        json.dumps({"mode": "completed", "commands": [], "reboot_pending": True})
+    )
+    code, stdout, stderr = asb("create", "--resume", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "machine doctor sandbox" in stderr
+    assert "Restarting the machine" not in stderr
+    assert json.loads(guest.read_text())["commands"] == ["observe"]
+    saved = json.loads(path.read_text())
+    assert saved["step"] == "ready"
+    assert saved["hetzner"]["reboot_pending"] is True
+    assert saved["error"] is None
+
+
+def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path = cloud.parent / ".asb" / "machines" / f"{machine_id}.json"
+    legacy = json.loads(path.read_text())
+    legacy["hetzner"]["reboot_pending"] = True
+    legacy["hetzner"].pop("reboot_boot_id", None)
+    path.write_text(json.dumps(legacy))
+    guest.write_text(
+        json.dumps({"mode": "completed", "commands": [], "reboot_pending": True})
+    )
+
+    for args in (("ls",), ("status", "sandbox")):
+        code, stdout, stderr = asb(*args)
+        assert code == 0, stderr
+        assert "Running" in stdout
+        assert "Reboot pending" in stdout
+        assert "Passed" not in stdout and "Completed" not in stdout
+    assert "machine doctor sandbox" in stdout
+    code, stdout, stderr = asb("--project", str(cloud.parent), "status", "sandbox")
+    assert code == 0, stderr
+    assert f"--project {shlex.quote(str(cloud.parent))} doctor sandbox" in stdout
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stderr
+    status = json.loads(stdout)
+    assert status["setup_step"] == "ready"
+    assert status["readiness"] == "unknown"
+    assert "Reboot pending" in status["setup_detail"]
+
+    code, stdout, stderr = asb("shell", "sandbox", input="exit\n")
+    assert code == 1
+    assert "machine doctor sandbox" in stderr
+    assert json.loads(guest.read_text())["commands"] == []
+    with asb.dashboard() as terminal:
+        frame = terminal.wait_for("Reboot pending", "Check again", frame=True)
+        assert "Resume setup" not in frame
+        assert "Open agent shell" not in frame
+        assert "Ready for agent shell" not in frame
+        terminal.send(b"\x1b")
+    code, stdout, stderr = asb("doctor", "sandbox")
+    assert code == 1, stdout + stderr
+    assert "FAIL  Host" in stdout
+    assert "machine doctor sandbox" in stderr
+    assert "reboot" not in json.loads(guest.read_text())["commands"]
+    guest.write_text(json.dumps({"mode": "timeout", "commands": []}))
+    assert asb("doctor", "sandbox")[0] == 1
+    assert json.loads(path.read_text())["hetzner"]["reboot_pending"]
+
+    stale = json.loads(path.read_text())
+    stale["error"] = "Could not verify reboot."
+    path.write_text(json.dumps(stale))
+    guest.write_text(json.dumps({"mode": "completed", "commands": []}))
+    code, stdout, stderr = asb("doctor", "sandbox")
+    assert code == 0, stdout + stderr
+    assert not json.loads(path.read_text())["hetzner"]["reboot_pending"]
+    assert json.loads(path.read_text())["error"] is None
+    assert "Passed" in asb("status", "sandbox")[1]
+    assert asb("shell", "sandbox", input="exit\n")[0] == 0
+
+
+def test_dashboard_detects_reboot_during_interrupted_furnishing(ready_hetzner):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    interrupted = json.loads(path.read_text())
+    interrupted.update(step="baseline", readiness="unknown")
+    interrupted["hetzner"].update(agent_verified_at=None, reboot_pending=False)
+    path.write_text(json.dumps(interrupted))
+    guest.write_text(
+        json.dumps({"mode": "completed", "commands": [], "reboot_pending": True})
+    )
+    with asb.dashboard() as terminal:
+        frame = terminal.wait_for("Reboot pending", "Resume setup", frame=True)
+        assert "Open agent shell" not in frame
+        assert "Ready for agent shell" not in frame
+        terminal.send(b"\x1b")
+
+    assert json.loads(path.read_text())["hetzner"]["reboot_pending"]
+    assert "create --resume sandbox" in asb("status", machine_id)[1]
+    code, stdout, stderr = asb("shell", machine_id, input="exit\n")
+    assert code == 1, stdout + stderr
+    assert "create --resume sandbox" in stderr
+    assert "reboot" not in json.loads(guest.read_text())["commands"]
+
+
+def test_doctor_records_new_reboot_requirement_without_restarting(ready_hetzner):
+    asb, _, guest, machine_id = ready_hetzner
+    guest.write_text(
+        json.dumps({"mode": "completed", "commands": [], "reboot_pending": True})
+    )
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1, stdout + stderr
+    assert "machine doctor sandbox" in stderr
+    assert "Reboot pending" in asb("status", machine_id)[1]
+    assert asb("shell", machine_id, input="exit\n")[0] == 1
+    assert "reboot" not in json.loads(guest.read_text())["commands"]
 
 
 def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_hetzner):
@@ -2101,7 +2294,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     assert "914" in stdout
     assert "Host ready" in stdout
     assert "Agent environment ready" in stdout
-    assert "Reboot pending" in stdout
+    assert "Reboot pending" not in stdout
     assert "yq 4.52.2 installed." in stderr
 
     code, stdout, stderr = asb("create", "--resume", "sandbox")
@@ -2117,12 +2310,14 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
         "agent-policy",
         "agent-readiness",
         "agent-dependencies",
+        "observe",
         "agent-install",
         "observe",
         "admin-policy",
         "agent-policy",
         "agent-readiness",
         "agent-dependencies",
+        "observe",
         "agent-install",
         "agent-readiness",
         "observe",

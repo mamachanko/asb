@@ -53,7 +53,9 @@ def resume_command(
     )
 
 
-def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | None:
+def setup_diagnostic(
+    record: MachineRecord, state: str | None = None, *, explicit_project: bool = False
+) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
     if record.hetzner_setup_issue == "identity":
@@ -63,6 +65,13 @@ def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | N
     if state == "missing":
         return (
             "Check the original Hetzner project and recorded server in Hetzner Console."
+        )
+    if record.step == "ready" and record.reboot_pending:
+        project = ("--project", str(record.root)) if explicit_project else ()
+        command = asb_command("machine", *project, "doctor", record.name)
+        return (
+            "If still required, restart in Hetzner Console when safe. "
+            f"Recheck with: {command}"
         )
     if record.provider_id is None and allocation.purchase_state in {
         "confirmed",

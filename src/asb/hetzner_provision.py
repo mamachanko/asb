@@ -32,6 +32,7 @@ from asb.hetzner_guest import (
     render_guest_cloud_config,
 )
 from asb.hetzner_setup import (
+    ExistingMachineRebootRequired,
     HetznerSetupInterrupted,
     HetznerSetupUnknown,
     complete_hetzner_setup,
@@ -499,7 +500,7 @@ def _setup_failure(record: MachineRecord, error: BaseException) -> ProvisionErro
         allocation.setup_issue = "unknown"
     else:
         allocation.setup_issue = None
-    record.error = detail
+    record.error = None if isinstance(error, ExistingMachineRebootRequired) else detail
     try:
         _save(record)
     except MachineError as save_error:

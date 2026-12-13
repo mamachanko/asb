@@ -480,14 +480,14 @@ def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
             name="one",
             backend="docker",
             context="default",
-            provisioned=True,
+            shell_allowed=True,
         ),
         SimpleNamespace(
             id="m-two",
             name="two",
             backend="docker",
             context="default",
-            provisioned=True,
+            shell_allowed=True,
         ),
     ]
     monkeypatch.setattr(
@@ -566,7 +566,7 @@ def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
     monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
 ) -> None:
     record = shell_inventory[0]
-    record.provisioned = False
+    record.shell_allowed = False
     shell_inventory[:] = [record]
     checked = []
 
@@ -609,7 +609,7 @@ def test_shell_explains_how_to_resume_only_incomplete_sandbox(
     shell_inventory: list[SimpleNamespace],
 ) -> None:
     record = shell_inventory[0]
-    record.provisioned = False
+    record.shell_allowed = False
     record.setup_detail = "Mirror timed out"
     shell_inventory[:] = [record]
 
@@ -624,7 +624,7 @@ def test_shell_explains_how_to_resume_only_incomplete_sandbox(
 def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
     monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
 ) -> None:
-    shell_inventory[1].provisioned = False
+    shell_inventory[1].shell_allowed = False
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
 
     def check(_inventory, selector):

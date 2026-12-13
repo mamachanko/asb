@@ -52,7 +52,9 @@ def _current_time() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _save_success(record: MachineRecord, checked_at: str) -> str:
+def _save_visit(
+    record: MachineRecord, checked_at: str, *, reboot_pending: bool
+) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
     with Inventory(record.root).locked_record(
@@ -61,22 +63,39 @@ def _save_success(record: MachineRecord, checked_at: str) -> str:
         latest = current.hetzner
         assert latest is not None
         if (
+            current.step,
+            latest.reboot_pending,
             current.provider_id,
             latest.address,
             latest.firewall_id,
             latest.host_public_key,
         ) != (
+            record.step,
+            allocation.reboot_pending,
             record.provider_id,
             allocation.address,
             allocation.firewall_id,
             allocation.host_public_key,
         ):
             raise MachineError("The recorded guest changed during the check.")
-        latest.last_visit_success_at = max(
-            current.last_hetzner_success_at or "", checked_at
-        )
+        if not reboot_pending:
+            latest.last_visit_success_at = max(
+                current.last_hetzner_success_at or "", checked_at
+            )
+        if current.reboot_pending != reboot_pending:
+            latest.reboot_pending = reboot_pending
+            current.readiness = "unknown" if reboot_pending else "ready"
+            current.checked_at = checked_at
+            if not reboot_pending:
+                current.error = None
+                latest.setup_issue = None
         _save(current)
-        return latest.last_visit_success_at
+        allocation.reboot_pending = latest.reboot_pending
+        allocation.setup_issue = latest.setup_issue
+        record.error = current.error
+        record.readiness = current.readiness
+        record.checked_at = current.checked_at
+        return current.last_hetzner_success_at
 
 
 def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
@@ -106,6 +125,11 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         visit,
         provider=ReadinessCheck("Hetzner", running, server["status"].capitalize()),
     )
+    if record.reboot_pending and record.step != "ready":
+        return replace(
+            visit,
+            host=ReadinessCheck(_HOST, None, "Resume setup to verify the reboot."),
+        )
     if not running or not record.provisioned:
         if running and not allocation.host_public_key:
             return replace(
@@ -130,7 +154,14 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
                 _SSH, True, f"Verified agent at /home/agent on {record.name}"
             ),
         )
-        visit = replace(visit, host=observe_host(record, ssh))
+        host, reboot_pending = observe_host(record, ssh)
+        visit = replace(visit, host=host)
+        if reboot_pending and not record.reboot_pending:
+            try:
+                _save_visit(record, _current_time(), reboot_pending=True)
+            except MachineError as error:
+                allocation.reboot_pending = True
+                visit = replace(visit, save_error=str(error))
         visit = replace(visit, agent=observe_agent(ssh.run))
         gateway = observe_openclaw(ssh)
     except GuestSSHError as error:
@@ -153,9 +184,10 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         gateway_absent=gateway.passed is None,
         checked_at=checked_at,
     )
-    if visit.host.passed:
+    if visit.host.passed and (not record.reboot_pending or visit.agent.passed):
         try:
-            return replace(visit, last_success_at=_save_success(record, checked_at))
+            last_success = _save_visit(record, checked_at, reboot_pending=False)
+            return replace(visit, last_success_at=last_success)
         except MachineError as error:
             return replace(visit, save_error=str(error))
     return visit
@@ -164,7 +196,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
 def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
     visit = observe_hetzner_visit(record)
     checks = visit.checks
-    passed = all(
+    passed = not record.reboot_pending and all(
         check.passed is True or (check is visit.gateway and visit.gateway_absent)
         for check in checks
     )
@@ -183,6 +215,8 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
 def run_hetzner_command(
     record: MachineRecord, argv: tuple[str, ...], *, terminal: bool
 ) -> int:
+    if record.reboot_pending:
+        raise MachineError("Reboot pending. Check machine status before connecting.")
     ssh = running_guest_session(record)
     verify_agent_login(ssh, record.name)
     return ssh.agent_command(argv, terminal=terminal)
