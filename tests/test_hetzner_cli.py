@@ -399,7 +399,7 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
     provider_requests = tmp_path / "provider-requests"
     with asb.dashboard(*args, capture_stdout=json_output) as terminal:
         terminal.wait_for(
-            "Inspect a sandbox",
+            "Inspect a machine",
             "stopped · Docker",
             f"{hetzner.name} · Hetzner",
             frame=True,
@@ -442,7 +442,7 @@ def test_status_refreshes_the_selected_id_after_waiting_at_the_picker(status_inv
         "--project", str(docker.root), "status", "--json", capture_stdout=True
     ) as terminal:
         label = f"{hetzner.name} · Hetzner"
-        terminal.wait_for("Inspect a sandbox", label, frame=True)
+        terminal.wait_for("Inspect a machine", label, frame=True)
         for record, new_name in ((hetzner, "renamed"), (docker, hetzner.id)):
             saved = json.loads(record.path.read_text())
             record.path.write_text(json.dumps({**saved, "name": new_name}))
@@ -467,7 +467,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     with asb.dashboard("--project", str(docker.root), "status") as terminal:
         transcript = terminal.wait_for(*expected)
         assert terminal.process.wait(timeout=5) == 0
-    assert "Inspect a sandbox" not in transcript
+    assert "Inspect a machine" not in transcript
     assert "Sandbox:" not in transcript
 
 
@@ -486,7 +486,7 @@ def test_terminal_status_without_selection_leaves_json_stdout_empty(
         if empty:
             terminal.wait_for(f"No sandboxes in {project / '.asb'}.", "Create one with")
         else:
-            terminal.wait_for("Esc cancel", frame=True)
+            terminal.wait_for("[Esc] Cancel", frame=True)
             terminal.send(b"\x1b")
             terminal.wait_for("Cancelled.")
         stdout, _ = terminal.process.communicate(timeout=5)
@@ -621,11 +621,15 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
     assert "Preview only" in stdout
     assert not (tmp_path / "agent-queries").exists()
 
-    with asb.dashboard(*args) as terminal:
+    with asb.dashboard(*args, width=80, height=17) as terminal:
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         assert b"Machine name" not in terminal.output
         terminal.send(b"\r")
-        terminal.wait_for("Choose an SSH key", "First key", "Work key", frame=True)
+        compact = terminal.wait_for(
+            "Choose an SSH key", "First key", "Work key", "host key", frame=True
+        )
+        assert fingerprint in compact
+        assert chosen not in compact and str(socket) not in compact
         terminal.send(b"\x1b")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
@@ -648,7 +652,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         terminal.send(b"\r")
         terminal.wait_for(
             "Choose an SSH key",
-            "local SSH agent",
+            "local OpenSSH agent",
             "First key",
             "Work key",
             fingerprint,
@@ -660,11 +664,11 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
             terminal.send(b"\x1b[B\r\r\r")
         terminal.wait_for(
             "Review machine",
-            "Local SSH agent · Work key",
+            "Local OpenSSH agent · Work key",
             fingerprint,
             "11.80 USD/month",
             "Hetzner bills the project that issued HCLOUD_TOKEN.",
-            "> Create machine",
+            "▸ Create machine",
             "Release Enter",
             frame=True,
         )
@@ -672,11 +676,11 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
             for _ in range(8):
                 terminal.send(b"\r")
                 sleep(0.15)
-        terminal.wait_for("Review machine", "Enter or click select", frame=True)
+        terminal.wait_for("Review machine", "[Enter] Select", frame=True)
         assert not (tmp_path / ".asb").exists()
         assert json.loads(cloud_file.read_text())["applies"] == 0
         if choose_with_mouse:
-            terminal.click("> Create machine")
+            terminal.click("▸ Create machine")
         else:
             terminal.send(b"\r")
         terminal.wait_for(
@@ -757,14 +761,14 @@ def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
         terminal.wait_for(
             "Review machine",
             name,
-            "> Create machine",
-            "Enter or click select",
+            "▸ Create machine",
+            "[Enter] Select",
             frame=True,
         )
         assert json.loads(cloud_file.read_text())["applies"] == 0
-        terminal.click("> Create machine")
+        terminal.click("▸ Create machine")
         terminal.wait_for(
-            "Host ready", "Agent environment ready", "Esc  Finish", frame=True
+            "Host ready", "Agent environment ready", "[Esc] Finish", frame=True
         )
         terminal.send(b"\x1b")
         terminal.wait_for(f"{name} is ready. Host and agent environment verified.")
@@ -812,9 +816,9 @@ def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.click("Review")
         terminal.wait_for(
-            "Review machine", "> Create machine", "Enter or click select", frame=True
+            "Review machine", "▸ Create machine", "[Enter] Select", frame=True
         )
-        terminal.click("> Create machine")
+        terminal.click("▸ Create machine")
         terminal.wait_for(
             "Setting up Hetzner machine · sandbox",
             "Waiting for SSH to accept connections",
@@ -824,8 +828,8 @@ def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
             "sandbox",
             "Host ready",
             "Agent environment ready",
-            "Enter  Open agent shell",
-            "Esc  Finish",
+            "[Enter] Open agent shell",
+            "[Esc] Finish",
             frame=True,
         )
         assert frame.lower().count("finish") == 1
@@ -1223,6 +1227,94 @@ def test_hetzner_key_swap_after_discovery_rejects_the_first_login(unpinned_hetzn
     assert json.loads(cloud_file.read_text())["applies"] == 1
 
 
+def test_review_single_agent_key_and_resize_do_not_authorize_creation(
+    tmp_path, subprocess_cloud
+):
+    asb, cloud = subprocess_cloud
+    disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
+    public = " ".join(disk_key.read_text().split()[:2])
+    socket = tmp_path / "ambient agent.sock"
+    socket.write_text(f"{public} Personal SSH\n")
+    with asb.dashboard(
+        "create", "--backend", "hetzner", "--name", "sandbox", width=80, height=17
+    ) as terminal:
+        terminal.wait_for("Monthly incl. public IPs", frame=True)
+        terminal.send(b"\r")
+        frame = terminal.wait_for(
+            "Local OpenSSH agent · Personal SSH",
+            "SHA256:",
+            "admin and agent",
+            "private key stays local",
+            "starts billing",
+            "Release Enter",
+            frame=True,
+        )
+        assert "Choose an SSH key" not in frame
+        assert public not in frame and str(socket) not in frame
+        terminal.click("▸ Create machine")
+        fcntl.ioctl(
+            terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 60, 0, 0)
+        )
+        terminal.wait_for("Enlarge terminal", frame=True)
+        sleep(1.1)
+        fcntl.ioctl(
+            terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 120, 0, 0)
+        )
+        terminal.wait_for(
+            "Estimated total",
+            "11.80 USD/month",
+            "starts billing",
+            "Release Enter",
+            frame=True,
+        )
+        terminal.send(b"\t")
+        terminal.wait_for("▸ Change offer", frame=True)
+        terminal.send(b"\t\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(cloud.read_text())["applies"] == 0
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_plain_similar_key_labels_are_distinguished_by_fingerprint(
+    tmp_path, subprocess_cloud
+):
+    asb, _ = subprocess_cloud
+    disk_key = tmp_path / ".ssh" / "id_ed25519.pub"
+    public = " ".join(disk_key.read_text().split()[:2])
+    second = (
+        "ssh-ed25519 "
+        "AAAAC3NzaC1lZDI1NTE5AAAAIB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgEA"
+    )
+    socket = tmp_path / "ambient agent.sock"
+    socket.write_text(f"{public} Personal SSH\n{second} Personal SSH\n")
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\n2\nn\n"
+    )
+    assert code == 0, transcript
+    assert "local OpenSSH agent" in transcript
+    assert "Local OpenSSH agent · Personal SSH" in transcript
+    assert public not in transcript and second not in transcript
+    assert str(socket) not in transcript
+    first, other, reviewed = re.findall(r"SHA256:\S+", transcript)
+    assert first != other == reviewed
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_missing_login_key_explains_local_sources(tmp_path, subprocess_cloud):
+    asb, _ = subprocess_cloud
+    (tmp_path / ".ssh" / "id_ed25519.pub").unlink()
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\n"
+    )
+    assert code == 1, transcript
+    assert "local OpenSSH agent" in transcript
+    assert "id_ed25519.pub" in transcript
+    assert "--ssh-key" in transcript
+    assert "Create machine?" not in transcript
+    assert not (tmp_path / ".asb").exists()
+
+
 def test_review_changes_offer_and_cancels_with_one_compact_screen(
     tmp_path, subprocess_cloud
 ):
@@ -1244,9 +1336,11 @@ def test_review_changes_offer_and_cancels_with_one_compact_screen(
                 "Review machine",
                 "11.20 USD/month",
                 "IPv4 off",
+                "Local file · id_ed25519.pub  (fallback)",
+                "Creating this machine starts billing.",
                 "Ingress · SSH (TCP 22) over IPv6",
                 "Hetzner bills the project that issued HCLOUD_TOKEN.",
-                "> Create machine",
+                "▸ Create machine",
                 "Change offer",
                 "Cancel",
                 frame=True,
@@ -1288,7 +1382,13 @@ def test_hetzner_agent_defaults_and_explicit_key_precedence(
     )
     assert code == 0, stdout + stderr
     assert "SSH key fingerprint" in stdout
-    assert ("Default agent key" in stdout) == (expected_source == "agent")
+    if expected_source == "agent":
+        assert "Local OpenSSH agent · Default agent key" in stdout
+    else:
+        source = "--ssh-key" if explicit_key else "fallback"
+        assert f"Local file · id_ed25519.pub  ({source})" in stdout
+        assert "Default agent key" not in stdout
+    assert "private key stays local" in stdout
     assert "Cancelled." in stdout
     assert not (tmp_path / ".asb").exists()
     queries = tmp_path / "agent-queries"
@@ -1390,7 +1490,9 @@ def test_ready_screen_click_opens_shell_on_narrow_terminal(ready_hetzner):
     with asb.dashboard(
         "create", "--resume", "sandbox", width=32, height=12
     ) as terminal:
-        frame = terminal.wait_for("Enter  Open agent shell", "Esc  Finish", frame=True)
+        frame = terminal.wait_for(
+            "[Enter] Open agent shell", "[Esc] Finish", frame=True
+        )
         assert frame.lower().count("finish") == 1
         terminal.click("Open agent shell")
         terminal.wait_for("agent /home/agent sandbox")
@@ -1789,7 +1891,9 @@ def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner
     }
     (path / f"{second['id']}.json").write_text(json.dumps(second))
     with asb.dashboard() as terminal:
-        terminal.wait_for("another-machine", "sandbox", "Pending allocation", "Esc")
+        terminal.wait_for(
+            "another-machine", "sandbox", "Pending allocation", "Esc", frame=True
+        )
         start = len(terminal.output)
         terminal.click("sandbox")
         terminal.wait_for(
@@ -1843,7 +1947,7 @@ def test_dashboard_blocks_shell_after_ssh_fails_during_readiness_checks(
     guest.write_text(json.dumps({**ready, "ssh_errors": {check: error}}))
 
     with asb.dashboard() as terminal:
-        frame = terminal.wait_for("Last successful check", "Esc close", frame=True)
+        frame = terminal.wait_for("Last successful check", "[Esc] Close", frame=True)
         assert title in frame
         assert diagnostic in frame
         assert "Open agent shell" not in frame
@@ -2125,8 +2229,8 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     ) as terminal:
         terminal.wait_for("Monthly incl. public IPs", "Review", frame=True)
         terminal.click("Review")
-        terminal.wait_for("Review machine", "Enter or click select", frame=True)
-        terminal.click("> Create machine")
+        terminal.wait_for("Review machine", "[Enter] Select", frame=True)
+        terminal.click("▸ Create machine")
         terminal.wait_for("Waiting for SSH to accept connections")
         terminal.process.send_signal(signal.SIGINT)
         output = terminal.wait_for(
@@ -2255,6 +2359,9 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     )
     with asb.dashboard("create", "--resume", machine_id, "--verbose") as terminal:
         terminal.wait_for("Updates verified", "Installing yq 4.52.2.")
+        current = terminal.wait_for("Installing yq 4.52.2.", frame=True)
+        assert "Updates verified" not in current
+        assert "Ubuntu security updates verified" in current
         terminal.process.send_signal(signal.SIGINT)
         terminal.wait_for(
             "Setup paused for sandbox",
@@ -2627,6 +2734,110 @@ def _deletion_paths(cloud_file, machine_id):
         inventory / "machines" / f"{machine_id}.json",
         inventory / "hetzner" / machine_id,
     )
+
+
+def test_machine_listing_and_docker_review_are_compact_and_cancellable(
+    status_inventory,
+):
+    asb, cloud, docker, _ = status_inventory
+    project = ("--project", str(docker.root))
+    (docker.root / ".asb" / "inventory.json").write_text(
+        json.dumps({"id": docker.inventory_id})
+    )
+    before = docker.path.read_bytes()
+    trace = cloud.parent / "provider-requests"
+    code, stdout, stderr = asb(*project, "ls", "--ids")
+    assert code == 0, stderr
+    assert f"stopped\t{docker.id}" in stdout
+    assert not trace.read_text()
+    with asb.dashboard(*project, "ls", width=100) as terminal:
+        output = terminal.wait_for(
+            "Machines", "Falkenstein", "recorded", "Stopped", "ls --ids"
+        )
+        assert "LAST SUCCESSFUL CHECK" not in output
+        assert terminal.process.wait(timeout=5) == 0
+    with asb.dashboard(*project, "delete", width=80, height=18) as terminal:
+        terminal.wait_for("Select a machine", "stopped", frame=True)
+        terminal.click("stopped")
+        review = terminal.wait_for(
+            "Review deletion", "▸ Cancel", "Docker", "bind-mounted", frame=True
+        )
+        assert docker.id not in review
+        assert docker.provider_id not in review
+        assert str(docker.root) not in review
+        terminal.click("Details")
+        terminal.wait_for("Machine details", docker.id, docker.provider_id, frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Review deletion", "▸ Cancel", frame=True)
+        terminal.send(b"\r\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+    assert docker.path.read_bytes() == before
+    assert "container rm" not in trace.read_text()
+
+
+def test_hetzner_delete_review_resizes_and_requires_deliberate_confirmation(
+    ready_hetzner,
+):
+    asb, cloud, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud, machine_id)
+    before = cloud.read_bytes(), record.read_bytes()
+    with asb.dashboard("delete", width=80, height=18) as terminal:
+        review = terminal.wait_for(
+            "Review deletion", "▸ Cancel", "Hetzner Backups", "Primary IPV4", frame=True
+        )
+        assert machine_id not in review
+        terminal.send(b"\t")
+        terminal.wait_for("▸ Delete", frame=True)
+        fcntl.ioctl(
+            terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 24, 0, 0)
+        )
+        terminal.wait_for("Enlarge window", frame=True)
+        terminal.send(b"\r")
+        fcntl.ioctl(
+            terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 84, 0, 0)
+        )
+        terminal.wait_for("▸ Cancel", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (cloud.read_bytes(), record.read_bytes()) == before
+    with asb.dashboard("delete", "sandbox") as terminal:
+        terminal.wait_for("Review deletion", "▸ Cancel", frame=True)
+        terminal.send(b"\t")
+        terminal.wait_for("▸ Delete", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Deleted sandbox.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not record.exists()
+    assert not json.loads(cloud.read_text())["servers"]
+
+
+def test_delete_review_limits_missing_guest_to_local_cleanup(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud, machine_id)
+    state = json.loads(cloud.read_text())
+    state.update(servers=[], firewalls=[], primary_ips=[])
+    cloud.write_text(json.dumps(state))
+    before = cloud.read_bytes()
+    with asb.dashboard("delete", "sandbox") as terminal:
+        frame = terminal.wait_for(
+            "The server is already gone.", "Finish cleanup", frame=True
+        )
+        assert "Hetzner Backups" not in frame
+        terminal.send(b"d")
+        terminal.wait_for("Machine details", machine_id, frame=True)
+        terminal.click("Back")
+        terminal.wait_for("▸ Cancel", "Finish cleanup", frame=True)
+        terminal.click("Finish cleanup")
+        terminal.wait_for("▸ Finish cleanup", "click again", frame=True)
+        assert record.exists() and cloud.read_bytes() == before
+        terminal.click("Finish cleanup")
+        terminal.wait_for("Removed the inventory record for sandbox.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not record.exists()
+    assert cloud.read_bytes() == before
 
 
 def test_hetzner_delete_previews_exact_resources_and_bare_delete_defaults_to_no(

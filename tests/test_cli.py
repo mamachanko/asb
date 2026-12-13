@@ -50,7 +50,10 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     result = run_cli(args, entry_point=entry_point)
 
     assert result.returncode == 0, result.stderr
-    assert "Agent sandboxes" in result.stdout
+    assert "machines for agents" in result.stdout
+    assert result.stdout.index("Commands") < result.stdout.index("Global options")
+    assert "asb machine create" in result.stdout
+    assert "<bool>" not in result.stdout
     assert "machine" in result.stdout
     assert "openclaw" not in result.stdout
     assert "--version" in result.stdout
@@ -198,3 +201,36 @@ def test_shell_completion_suggests_machine_doctor() -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "doctor"
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
+@pytest.mark.parametrize("width", [40, 120])
+def test_interactive_root_help_is_a_successful_landing_page(
+    tmp_path, entry_point, width
+):
+    pty = pytest.importorskip("pty")
+    termios = pytest.importorskip("termios")
+    master, child = pty.openpty()
+    try:
+        termios.tcsetwinsize(child, (26, width))
+        result = subprocess.run(
+            entry_point,
+            cwd=tmp_path,
+            stdin=child,
+            stdout=child,
+            stderr=subprocess.PIPE,
+            env=os.environ
+            | {"TERM": "xterm-256color", "COLUMNS": str(width), "NO_COLOR": "1"},
+            timeout=5,
+        )
+        assert result.returncode == 0, result.stderr
+        assert not result.stderr
+        output = os.read(master, 4096).decode()
+        assert "A command is required" not in output
+        assert "asb machine create" in output
+        assert output.index("Commands") < output.index("Global options")
+        assert max(map(len, output.splitlines())) <= width
+        assert not (tmp_path / ".asb").exists()
+    finally:
+        os.close(child)
+        os.close(master)

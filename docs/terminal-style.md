@@ -1,0 +1,64 @@
+# ASB in Terminal
+
+Start with the decision someone can make now. In a picker, show what is selected and what Enter will do. In setup, show what has finished and what is happening. In recovery, give one usable next step. Use machine names in the usual path. Reserve stable identifiers and inventory paths for details, scripts and ambiguous names.
+
+## The frame
+
+Use the Rich helpers in [theme.py](../src/asb/theme.py). Keep `asb  /  Task` at the upper left. The title names the task, such as **Choose an offer** or **Review deletion**. Keep the current machine and its location together. Avoid repeating a page title as instructions. Separate sections with a blank row when space permits. Leave the final physical row free to avoid scrolling.
+
+Use terminal cells for alignment and mouse targets. Recompute the visible rows and hit areas on resize. At 80 × 18 the primary action, current selection and cost must fit. Use spare height for more comparisons, a larger map, space between groups or more activity. Keep prices close to names even on a wide terminal. At smaller sizes collapse decoration first. When a decision depends on information that cannot fit, show the resize instruction and keep Esc available. Never enable billing while the estimate is hidden.
+
+### Color and focus
+
+| Cue | Role | Without color |
+| --- | --- | --- |
+| Violet | ASB, sections and architecture | Heading or architecture text |
+| Mint | Verified, available primary action and price | Check mark, focus arrow or currency and period |
+| Cyan | Information, shortcuts and RAM | Labels, bracketed keys and GB RAM |
+| Orange | Attention and CPU | Warning text and vCPU |
+| Yellow | Storage | GB disk |
+| Coral | Irreversible action or loss | Delete or Erased |
+| Muted blue-grey | Secondary context | Indentation and spacing |
+
+Use dark text on a bright active button and light text on the inactive surface. Keep dim text for unavailable options. A marker identifies the selected row even while a separate arrow tracks a focused control. Use written states such as **Sold out** and **SSH unreachable**. Check with `NO_COLOR=1` and with ANSI color in a real terminal.
+
+### Navigation
+
+- Arrows move through rows. Typing replaces the highlighted default name. Left and right move the insertion point.
+- Tab and Shift-Tab move between actions. Enter activates the focused choice. A click uses the displayed row or button bounds. Show keys in brackets, with space before the action.
+- Esc backs out of the current choice. At the ready screen it means Finish. Show that shortcut once, on the action itself.
+- Keep ordinary flows quick. A charge requires a fresh confirmation after the entire review appears. Discard carried input. Explain the brief guard in place. If the quote changes, return to review.
+- Deletion starts on Cancel. Tab to Delete and press Enter, or click Delete to focus it and click again to confirm. D opens details. Reset destructive focus on resize. Keep erased and retained items visible together.
+
+## Two visits
+
+Compact offer excerpt, with illustrative monthly estimates including public IPs, from the offline fixture in [test_hetzner_picker.py](../tests/test_hetzner_picker.py).
+
+```text
+   PLAN         MONTHLY  LOCATION     ARCH
+   cx23     4.60 EUR/mo  Falkenstein  x86   Sold out
+ ▸ cpx02    6.54 EUR/mo  Helsinki     x86   ★
+   cpx02    6.91 EUR/mo  Falkenstein  x86
+```
+
+The star marks the recommendation. Use exact values with independent logarithmic bars for CPU, RAM and disk. Each scale uses the visible offers, so changing the viewport can change bar lengths. Never read a capacity from a bar alone. Keep the city text beside the offer even when the map fits. Location lookup is opt-in. Show the login key source and fingerprint again on review, including when there was only one key.
+
+Keep guided creation in one alternate screen until a shell starts, the user leaves or setup stops. Show verified steps above the active operation. Indent its output and clear that output when the step changes. After an interruption leave the machine name and resume command in scrollback, plus any billing warning. A successful exit leaves a short result. Restore terminal input and cursor state on every exit.
+
+On return distinguish live provider state, SSH access and the last successful check. An unreachable machine can still be running. Give Retry SSH priority when access fails. Example excerpt from a failed check on a wide dashboard, with the map omitted.
+
+```text
+  ●  SSH unreachable
+     Checked 12:08
+  ✓  Hetzner           Running
+  !  SSH as agent      Failed · Connection timed out
+  ·  Host              Unknown
+  ·  Agent environment Unknown
+
+   ▸ Retry SSH      Close
+[↑↓] Machine   [Tab] Actions   [Enter] Select   [Esc] Close
+```
+
+## Verification
+
+Run `./scripts/verify`. For visual review use the simulated provider tests in [test_hetzner_cli.py](../tests/test_hetzner_cli.py) and the offer fixture at 80 × 18 and 152 × 44. Compare preferred and all offers, Tab focus, a withdrawn offer, a long key label, resizing during confirmation, a reboot, unreachable SSH and a cancelled deletion. Exercise both click and keyboard paths. Check redirected output separately. Help, scripts, IDs and JSON must work without entering the alternate screen.

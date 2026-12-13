@@ -3,9 +3,13 @@ import re
 import struct
 import subprocess
 import sys
+from decimal import Decimal
 
 import pytest
 from pty_terminal import Terminal
+
+from asb.hetzner import Offer
+from asb.hetzner_picker import OfferPicker
 
 fcntl = pytest.importorskip("fcntl")
 termios = pytest.importorskip("termios")
@@ -189,7 +193,7 @@ def test_enter_reviews_the_available_recommendation(terminal):
         "80 GB disk",
         "8.00 EUR",
         "Sold out",
-        "Esc cancel",
+        "[Esc] Cancel",
     )
     rows = re.findall(r"(?:cx23|cx33|ccx13) +([.\d]+ EUR)", picker)
     assert rows == ["4.80 EUR", "8.00 EUR", "9.00 EUR", "10.00 EUR"]
@@ -231,7 +235,7 @@ def test_lookup_failure_keeps_the_offer_selectable(terminal, tmp_path):
 
 
 def test_arrow_keys_skip_an_unavailable_offer(terminal):
-    terminal.wait_for("Esc cancel")
+    terminal.wait_for("[Esc] Cancel")
 
     start = len(terminal.output)
     terminal.send(b"\x1b[A")
@@ -256,20 +260,20 @@ def test_arrow_keys_skip_an_unavailable_offer(terminal):
 
 
 def test_mouse_browses_the_full_catalog_and_carries_offer_into_review(terminal):
-    preferred = terminal.wait_for("Esc cancel", "Sold out")
+    preferred = terminal.wait_for("[Esc] Cancel", "Sold out")
     assert "cax21" not in preferred
 
     start = len(terminal.output)
     terminal.click("cx23")
-    terminal.wait_for("▸ cx33", "◆ Falkenstein · fsn1", "Esc cancel", from_byte=start)
+    terminal.wait_for("▸ cx33", "◆ Falkenstein · fsn1", "[Esc] Cancel", from_byte=start)
 
     start = len(terminal.output)
     terminal.click("Show all offers")
-    terminal.wait_for("cax21", "Show preferred offers", "Esc cancel", from_byte=start)
+    terminal.wait_for("cax21", "Show preferred offers", "[Esc] Cancel", from_byte=start)
 
     start = len(terminal.output)
     terminal.click("cax21")
-    terminal.wait_for("▸ cax21", "◆ Ashburn · ash", "Esc cancel", from_byte=start)
+    terminal.wait_for("▸ cax21", "◆ Ashburn · ash", "[Esc] Cancel", from_byte=start)
 
     start = len(terminal.output)
     terminal.click("Review")
@@ -309,7 +313,11 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
     start = len(terminal.output)
     terminal.send(b"\r")
     terminal.wait_for(
-        "Review machine", "Change offer", "File · test.pub", from_byte=start, frame=True
+        "Review machine",
+        "Change offer",
+        "Local file · test.pub",
+        from_byte=start,
+        frame=True,
     )
 
     start = len(terminal.output)
@@ -347,13 +355,13 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
         "Review machine",
         "ccx13 · Falkenstein (fsn1)",
         "10.30 EUR",
-        "Enter or click select",
+        "[Enter] Select",
         from_byte=start,
         frame=True,
     )
     mode.write_text("repriced-again")
     start = len(terminal.output)
-    terminal.click("> Create machine")
+    terminal.click("▸ Create machine")
     repriced = terminal.wait_for(
         "▸ ccx13",
         "10.60 EUR",
@@ -372,13 +380,13 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
         "Review machine",
         "ccx13 · Falkenstein (fsn1)",
         "10.60 EUR",
-        "Enter or click select",
+        "[Enter] Select",
         from_byte=start,
         frame=True,
     )
     mode.write_text("ccx13-sold-out")
     start = len(terminal.output)
-    terminal.click("> Create machine")
+    terminal.click("▸ Create machine")
     terminal.wait_for(
         "Previous offer unavailable",
         "▸ cx33",
@@ -396,7 +404,7 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
     terminal.wait_for(
         "Review machine",
         "cx33 · Falkenstein (fsn1)",
-        "File · test.pub",
+        "Local file · test.pub",
         from_byte=start,
         frame=True,
     )
@@ -410,7 +418,7 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
 
 @pytest.mark.parametrize("terminal", [{"ip_overlay": "success"}], indirect=True)
 def test_ip_overlay_can_be_hidden(terminal):
-    picker = terminal.wait_for("Your location is off", "L locate", "Esc cancel")
+    picker = terminal.wait_for("Your location is off", "[L] Locate", "[Esc] Cancel")
     assert "Locate me by IP" not in picker
 
     start = len(terminal.output)
@@ -419,7 +427,7 @@ def test_ip_overlay_can_be_hidden(terminal):
 
     start = len(terminal.output)
     terminal.send(b"l")
-    terminal.wait_for("Your location is off", "L locate", from_byte=start)
+    terminal.wait_for("Your location is off", "[L] Locate", from_byte=start)
 
     start = len(terminal.output)
     terminal.send(b"\x1b")
@@ -452,7 +460,7 @@ def test_pending_location_lookup_can_finish_or_be_hidden_after_review(
         terminal.send(b"\r")
         (tmp_path / "ip-release").touch()
         terminal.wait_for(
-            "Review machine", "Enter or click select", from_byte=start, frame=True
+            "Review machine", "[Enter] Select", from_byte=start, frame=True
         )
         assert (tmp_path / "ip-finished").exists()
         start = len(terminal.output)
@@ -481,14 +489,15 @@ def _meters(picker, offer):
     return re.findall(r"[█▏▎▍▌▋▊▉─]+", details.split("│", 1)[0])
 
 
-def test_catalog_filters_share_a_scale_that_distinguishes_small_offers(terminal):
+def test_visible_offers_set_the_meter_scale_and_keep_small_plans_distinct(terminal):
     preferred = terminal.wait_for("Show all offers", "ccx13", frame=True)
     start = len(terminal.output)
     terminal.send(b"A")
     full = terminal.wait_for(
         "Show preferred offers", "ccx63", from_byte=start, frame=True
     )
-    assert _meters(preferred, "cx33") == _meters(full, "cx33")
+    assert _meters(preferred, "cx33") != _meters(full, "cx33")
+    assert "log scale for visible offers" in full
     small, medium, large = [_meters(full, name) for name in ("cpx11", "cpx12", "cpx14")]
     assert len(small) == len(medium) == len(large) == 3
     assert small[0] != medium[0] == large[0]
@@ -610,3 +619,102 @@ def test_short_picker_keeps_the_offer_and_controls_visible(terminal):
     terminal.send(b"\x1b")
     terminal.wait_for("Cancelled.", from_byte=start)
     assert terminal.process.wait(timeout=3) == 0
+
+
+def preview_picker():
+    """Render the offer picker offline across responsive terminal sizes."""
+    offers = [
+        Offer(
+            city,
+            plan,
+            arch,
+            cpu,
+            ram,
+            disk,
+            available,
+            "EUR",
+            Decimal(price),
+            Decimal("0.60"),
+            Decimal(0),
+        )
+        for city, plan, arch, cpu, ram, disk, available, price in (
+            ("fsn1", "cx23", "x86", 2, 4, 40, False, "4.00"),
+            ("hel1", "cpx02", "x86", 1, 1, 20, True, "5.94"),
+            ("fsn1", "cpx02", "x86", 1, 1, 20, True, "6.31"),
+            ("nbg1", "cx33", "x86", 2, 2, 40, True, "7.20"),
+            ("hel1", "cax11", "arm", 4, 4, 80, True, "8.20"),
+            ("fsn1", "ccx13", "x86", 2, 8, 80, True, "9.20"),
+            ("ash", "cax21", "arm", 8, 16, 160, True, "9.95"),
+            ("hil", "cpx32", "x86", 4, 8, 160, True, "12.95"),
+            ("ash", "ccx63", "x86", 48, 192, 960, True, "128.95"),
+        )
+    ]
+    return OfferPicker(offers, reload_catalog=lambda: offers)
+
+
+@pytest.mark.parametrize("size", [(80, 12), (118, 25), (153, 44)])
+def test_price_city_arch_and_availability_share_columns(size):
+    picker = preview_picker()
+    frame = [row.plain for row in picker.frame(*size)]
+    helsinki, falkenstein = [row for row in frame if "cpx02" in row]
+    sold = next(row for row in frame if "cx23" in row)
+    assert "6.54 EUR/mo" in helsinki
+    assert "6.91 EUR/mo" in falkenstein
+    assert helsinki.index("EUR/mo") == falkenstein.index("EUR/mo")
+    assert helsinki.index("Helsinki") == falkenstein.index("Falkenstein")
+    assert helsinki.index("x86") == falkenstein.index("x86") == sold.index("x86")
+    assert helsinki.index("★") == sold.index("Sold out")
+    assert len(frame) < size[1]
+
+
+@pytest.mark.parametrize("terminal", [{"size": (152, 44)}], indirect=True)
+def test_tall_catalog_retains_map_spacing_and_click_targets(terminal):
+    terminal.wait_for("Show all offers", "Sold out", frame=True)
+    start = len(terminal.output)
+    terminal.send(b"a")
+    frame = terminal.wait_for(
+        "ccx63",
+        "Show preferred offers",
+        "◆ Falkenstein · fsn1",
+        from_byte=start,
+        frame=True,
+    )
+    locations = [i for i, line in enumerate(frame.splitlines()) if "EUR/mo" in line]
+    assert len(locations) == 9
+    assert locations[-1] - locations[0] >= 24
+    start = len(terminal.output)
+    terminal.click("ccx63")
+    terminal.wait_for("▸ ccx63", "◆ Ashburn · ash", from_byte=start, frame=True)
+    start = len(terminal.output)
+    terminal.send(b"sr")
+    terminal.wait_for(
+        "Sort: CPU ↓",
+        "Prices and availability refreshed.",
+        "▸ ccx63",
+        from_byte=start,
+        frame=True,
+    )
+
+
+def test_small_plans_differ_by_whole_cells_alongside_a_large_dedicated_plan():
+    picker = preview_picker()
+    picker.handle("toggle")
+    frame = "\n".join(line.plain for line in picker.frame(118, 25))
+    assert "ccx63" in frame
+    for resource in range(3):
+        lengths = [
+            _meters(frame, plan)[resource].count("█")
+            for plan in ("cpx02", "cx33", "cax11")
+        ]
+        assert 0 < lengths[0] < lengths[1] < lengths[2]
+
+
+def test_focus_and_refresh_warning_survive_without_color():
+    picker = preview_picker()
+    picker.notice = "Previous offer unavailable. Selected the recommendation."
+    assert any(picker.notice in row.plain for row in picker.frame(80, 10))
+    for label in ("Review", "Show all offers", "Price", "Refresh", "Cancel"):
+        picker.handle("next")
+        assert any(
+            "▸" in row.plain and label in row.plain for row in picker.frame(80, 17)
+        )

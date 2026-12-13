@@ -4,7 +4,7 @@ import select
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
-from math import sqrt
+from math import log1p
 from operator import attrgetter
 from queue import Empty, Queue
 from threading import Thread
@@ -12,6 +12,7 @@ from threading import Thread
 from rich.console import Console
 from rich.text import Text
 
+from asb import theme
 from asb.hetzner import Offer, recommend_offer
 from asb.hetzner_map import distance_km, location_chart, location_name
 from asb.ip_location import IpLocation, lookup_ip_location
@@ -24,9 +25,9 @@ from asb.terminal_ui import (
     read_event,
 )
 
-_CPU, _RAM, _COST, _ARCH = "#ffb369", "#65d8ff", "#9ae79e", "#c5a1ff"
+_CPU, _RAM, _COST, _ARCH = theme.WARN, theme.INFO, theme.GOOD, theme.ACCENT
 _DISK = "#d8ca79"
-_INK, _MUTED, _EDGE, _HIGHLIGHT = "#e9f4f4", "#9bb6bd", "#477681", "#152b33"
+_INK, _MUTED, _EDGE = theme.INK, theme.MUTED, theme.EDGE
 _PREFERRED = ("fsn1", "nbg1", "hel1")
 
 
@@ -56,14 +57,16 @@ def _price_order(offer: Offer) -> tuple[Decimal, str, str]:
 
 
 def _add_meter(
-    line: Text, value: float, maximum: float, width: int, color: str
+    line: Text, value: float, minimum: float, maximum: float, width: int, color: str
 ) -> None:
-    # The square-root scale gives small offers room to differ in fractional cells.
-    units = round(width * 8 * sqrt(value / maximum)) if maximum else 0
+    # Normalize by the smallest visible capacity so a 20 GB disk and one
+    # CPU start at the same point when both comparison ranges double.
+    ratio = log1p(value / minimum) / log1p(maximum / minimum) if value > 0 else 0
+    units = round(width * 8 * ratio)
     whole, eighths = divmod(max(1, units) if value > 0 else 0, 8)
     partial = "▏▎▍▌▋▊▉"[eighths - 1] if eighths else ""
     line.append("█" * whole + partial, style=f"bold {color}")
-    line.append("─" * (width - whole - bool(partial)), style="#4c6672")
+    line.append("─" * (width - whole - bool(partial)), style=_EDGE)
 
 
 class _LocationOverlay:
@@ -154,13 +157,19 @@ class OfferPicker:
         for offer in (self.recommended, self.selected):
             if offer is not None and offer not in self.preferred:
                 self.preferred.append(offer)
-        self.name_width = max((len(offer.server_type) for offer in offers), default=0)
-        self.price_width = max((len(self._price(offer)) for offer in offers), default=0)
-        self.capacity_max = {}
+        self.name_width = max([4, *(len(offer.server_type) for offer in offers)])
+        self.price_width = max([7, *(len(self._price(offer)) for offer in offers)])
+        self.arch_width = max([4, *(len(offer.architecture) for offer in offers)])
+
+    def _scale(self, visible: list[Offer]) -> None:
+        self.capacity_range = {}
         self.capacity_digits = {}
         for name, *_ in _CAPACITIES:
-            values = [getattr(offer, name) for offer in offers]
-            self.capacity_max[name] = max(values, default=0)
+            values = [getattr(offer, name) for offer in visible]
+            self.capacity_range[name] = (
+                min((value for value in values if value > 0), default=1),
+                max(values, default=0),
+            )
             self.capacity_digits[name] = max(
                 (len(f"{value:g}") for value in values), default=0
             )
@@ -190,14 +199,20 @@ class OfferPicker:
         offers = self.offers if self.expanded else self.preferred or self.offers
         return sorted(offers, key=lambda offer: (sort_key(offer), _price_order(offer)))
 
-    def _actions(self) -> list[tuple[str, str]]:
+    def _actions(self, width: int) -> list[tuple[str, str]]:
         expansion = "Show preferred offers" if self.expanded else "Show all offers"
         sort, _ = _SORTS[self.sort]
-        actions = [("toggle", expansion), ("sort", f"Sort: {sort}")]
+        sort_label = f"Sort: {sort}" if width >= 95 else sort.replace(" ", "")
+        actions = [
+            ("toggle", f"[A] {expansion}"),
+            ("sort", f"[S] {sort_label}"),
+            ("refresh", "[R] Refresh"),
+            ("cancel", "[Esc] Cancel"),
+        ]
         if self.selected is not None:
-            actions.insert(0, ("review", "Review"))
-        actions.append(("refresh", "Refresh"))
-        actions.append(("cancel", "Cancel"))
+            actions.insert(
+                0, ("review", "[Enter] Review" if width >= 95 else "↵ Review")
+            )
         return actions
 
     def handle(self, event: str | Click | None) -> Offer | str | None:
@@ -278,29 +293,37 @@ class OfferPicker:
 
     @staticmethod
     def _price(offer: Offer) -> str:
-        return f"{offer.total_monthly:.2f} {offer.currency}"
+        return f"{offer.total_monthly:.2f} {offer.currency}/mo"
 
-    def _offer_head(self, offer: Offer, width: int) -> Text:
+    def _offer_head(self, offer: Offer | None, width: int) -> Text:
+        gap = " " * (4 if width >= 76 else 2 if width >= 52 else 1)
+        city_width = 13 if width >= 76 else 11 if width >= 52 else 4
+        if offer is None:
+            return Text(
+                f"   {'PLAN':{self.name_width}}{gap}{'MONTHLY':>{self.price_width}}"
+                f"{gap}{'LOCATION' if city_width >= 8 else 'SITE':{city_width}}"
+                f"{gap}ARCH",
+                _MUTED,
+            )
+        city = location_name(offer.location) if city_width > 4 else offer.location
         marker = " ▸ " if offer == self.selected else "   "
-        location = location_name(offer.location) if width >= 55 else offer.location
         head = Text.assemble(
-            (marker, _RAM),
-            (f"{offer.server_type:{self.name_width}}  ", f"bold {_INK}"),
+            (marker, f"bold {_RAM}"),
+            (f"{offer.server_type:{self.name_width}}{gap}", f"bold {_INK}"),
             (f"{self._price(offer):>{self.price_width}}", f"bold {_COST}"),
+            (f"{gap}{city:{city_width}}{gap}", _INK),
         )
+        if head.cell_len + self.arch_width + len(gap) + 1 <= width:
+            head.append(f"{offer.architecture:{self.arch_width}}{gap}", _ARCH)
         if not offer.available:
-            head.append(f"  {location}  Sold out", _MUTED)
-        else:
-            head.append(f"  {location}", _INK)
-            if offer == self.recommended:
-                head.append("  ★ Recommended" if width >= 54 else "  ★", _CPU)
-            if width >= 42:
-                head.append(f"  {offer.architecture}", _ARCH)
+            head.append("Sold out" if head.cell_len + 8 <= width else "✕", theme.DANGER)
+        elif offer == self.recommended:
+            head.append("★ Recommended" if head.cell_len + 13 <= width else "★", _CPU)
         return head
 
     def _capacity_row(self, offer: Offer, width: int) -> Text:
         indent = 3
-        for abbreviated, gap in ((False, 2), (True, 1)):
+        for abbreviated, gap in ((False, 3 if width >= 72 else 2), (True, 1)):
             labels = []
             for name, full, short, _ in _CAPACITIES:
                 template = short if abbreviated else full
@@ -308,7 +331,7 @@ class OfferPicker:
                 padding = self.capacity_digits[name]
                 labels.append(template.format(f"{value:>{padding}g}"))
             label_width = sum(map(len, labels))
-            bar_width = min(12, (width - indent - 2 * gap - label_width - 3) // 3)
+            bar_width = min(24, (width - indent - 2 * gap - label_width - 3) // 3)
             if bar_width >= 4:
                 break
         row = Text(" " * indent)
@@ -319,7 +342,11 @@ class OfferPicker:
             if bar_width >= 4:
                 row.append(" ")
                 _add_meter(
-                    row, getattr(offer, name), self.capacity_max[name], bar_width, color
+                    row,
+                    getattr(offer, name),
+                    *self.capacity_range[name],
+                    bar_width,
+                    color,
                 )
         return row
 
@@ -335,76 +362,71 @@ class OfferPicker:
         for row in rows:
             row.truncate(width, overflow="ellipsis", pad=True)
             if offer == self.selected:
-                row.stylize_before(f"on {_HIGHLIGHT}")
+                row.stylize_before(f"on {theme.SELECTION}")
             if not offer.available:
                 row.stylize("dim")
         return rows
 
     def _buttons(self, width: int, height: int) -> list[tuple[Text, list[_Hit]]]:
         rows: list[tuple[Text, list[_Hit]]] = [(Text(), [])]
-        padding = " " if width >= 70 else ""
-        for target, label in self._actions():
+        for target, label in self._actions(width):
             if width < 35 and height < 14 and target not in {"review", "toggle"}:
                 continue
-            button = f"{padding}{label}{padding}"
+            focused = self.focus == target
+            label = ("▸" if focused else " ") + label
+            button = theme.button(label, focused, _COST if target == "review" else _RAM)
             buttons, hits = rows[-1]
-            if buttons and buttons.cell_len + 1 + len(button) > width:
+            if buttons and buttons.cell_len + 1 + button.cell_len > width:
                 buttons, hits = Text(), []
                 rows.append((buttons, hits))
             if buttons:
                 buttons.append(" ")
-            active = self.focus == target or (
-                target == "review" and self.focus == "rows"
-            )
-            style = (
-                f"bold underline black on {_RAM}"
-                if active
-                else f"bold {_INK} on #31434e"
-            )
             start = buttons.cell_len + 1
-            buttons.append(button, style)
+            buttons.append_text(button)
             buttons.truncate(width, overflow="ellipsis")
             hits.append(_Hit(start, buttons.cell_len, 0, target))
         return rows
 
-    def _help(self, width: int) -> Text:
-        for label in (
-            "↑ ↓ browse · Enter · Tab focus · A offers · S sort · R refresh"
-            " · L locate · Esc cancel",
-            "↑ ↓ · Enter · A offers · S sort · R refresh · L locate · Esc cancel",
-            "↑ ↓ · Enter · Tab · A S R · L locate · Esc",
-            "↑↓ · Enter · A S R · L locate · Esc",
-            "↑↓ · Enter · A S R L · Esc",
-            "↑↓ · A S R L · Esc",
-        ):
-            if len(label) + 2 <= width:
-                break
-        return Text(f"  {label}", _MUTED)
+    def _help(self, width: int, height: int) -> Text:
+        if width < 35 and height < 14:
+            return theme.hints(("L", "Locate"), ("Esc", "Cancel"))
+        line = theme.hints(("↑↓", "Browse"), ("Tab", "Move"), ("L", "Locate"))
+        if line.cell_len > width:
+            return theme.hints(("↑↓", "Browse"), ("L", "Locate"))
+        return line
 
     def frame(self, width: int, height: int) -> list[Text]:
         self.hits.clear()
-        side = min(39, max(24, width // 4)) if width >= 77 and height >= 8 else 0
+        side = min(52, max(24, width * 27 // 100)) if width >= 77 and height >= 8 else 0
         left = width - side - 2 if side else width
-        header = Text.assemble(
-            ("  asb", f"bold {_RAM}"),
-            ("  /  machine create", f"bold {_INK}"),
-        )
+        header = theme.heading("Choose an offer")
         subtitle = "Hetzner Cloud · Monthly incl. public IPs"
         lines = [header]
         if width >= 67:
             header.append(f"    {subtitle}", _MUTED)
         elif height >= 12:
-            lines.append(Text(f"  {subtitle}", _MUTED))
+            lines.append(Text(subtitle, _MUTED))
+        if height >= 28:
+            lines.append(Text())
+        if width >= 52 and height >= 17:
+            lines.append(self._offer_head(None, left))
         buttons = self._buttons(width, height)
-        footer_height = len(buttons) + 1
         status = self.notice or ("No available offers" if self.selected is None else "")
-        # Reserve a line for provider feedback even when the catalog must scroll.
-        if status and height >= footer_height + 3:
-            footer_height += 1
+        # Favor another pair of capacity rows in short, wide terminals.
+        scale = "Bars · log scale for visible offers"
+        inline_scale = height < 17 and header.cell_len + 4 + len(scale) <= width
+        if inline_scale:
+            header.append("    " + scale, _MUTED)
+        reserve = (height >= 11 and not inline_scale) or (
+            bool(status) and height >= len(lines) + len(buttons) + 4
+        )
+        footer_height = len(buttons) + 1 + reserve
         body_height = max(1, height - 1 - len(lines) - footer_height)
         locations: list[Text] = []
         if side:
-            chart_height = min(9, max(0, body_height - 4 - bool(self.overlay.origin)))
+            chart_height = min(
+                side // 2, max(0, body_height - 4 - bool(self.overlay.origin))
+            )
             side_rows = self._location_rows(side, chart_height)
         else:
             side_rows = []
@@ -417,7 +439,12 @@ class OfferPicker:
         pane: list[Text] = []
         detail = available_rows >= 2
         row_height = 2 if detail else 1
-        limit = max(1, available_rows // row_height)
+        # Spend spare height on breathing room without losing the first
+        # nine offers. Omit the gap after the last visible plan.
+        gap = 0
+        if choices and detail:
+            gap = max(0, min(2, available_rows // min(9, len(choices)) - row_height))
+        limit = (available_rows + gap) // (row_height + gap)
         selected_index = choices.index(self.selected) if self.selected in choices else 0
         target_row = limit // 2 if self.selected_row is None else self.selected_row
         offset = min(
@@ -426,7 +453,11 @@ class OfferPicker:
         )
         if self.selected is not None and self.selected_row is None:
             self.selected_row = selected_index - offset
-        for offer in choices[offset : offset + limit]:
+        visible = choices[offset : offset + limit]
+        self._scale(visible)
+        for offer in visible:
+            if pane:
+                pane.extend(Text() for _ in range(gap))
             for line in self._offer_rows(offer, left, detail):
                 if offer.available:
                     self.hits.append(_Hit(1, left, len(lines) + len(pane) + 1, offer))
@@ -440,8 +471,17 @@ class OfferPicker:
                 line.append_text(side_rows[index])
             lines.append(line)
         lines.extend(locations)
-        if status and footer_height > len(buttons) + 1:
-            lines.append(Text(f"  {status}", _CPU))
+        while len(lines) < height - 1 - footer_height:
+            lines.append(Text())
+        if reserve:
+            label = "All" if self.expanded else "Preferred"
+            scope = f"{label} · {offset + 1}-{offset + len(visible)} of {len(choices)}"
+            summary = Text(status or scope, _CPU if status else _MUTED)
+            if not inline_scale and summary.cell_len + len(scale) + 4 <= width:
+                summary.append("    " + scale, _MUTED)
+            elif not status:
+                summary = Text(scale, _MUTED)
+            lines.append(summary)
         for button_row, hits in buttons:
             number = len(lines) + 1
             if number <= height - 1:
@@ -449,7 +489,7 @@ class OfferPicker:
                     _Hit(hit.left, hit.right, number, hit.target) for hit in hits
                 )
             lines.append(button_row)
-        lines.append(self._help(width))
+        lines.append(self._help(width, height))
         if self.focus != "rows" and not any(
             hit.target == self.focus for hit in self.hits
         ):

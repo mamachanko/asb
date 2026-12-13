@@ -1,7 +1,9 @@
+import os
 import select
 from dataclasses import replace
 from decimal import Decimal
 from enum import StrEnum
+from itertools import zip_longest
 from pathlib import Path
 from time import monotonic
 
@@ -31,6 +33,7 @@ from asb.machine import (
     MachineRecord,
 )
 from asb.setup_display import setup_display
+from asb.setup_output import scrub_setup_detail
 from asb.ssh_identity import (
     OperatorKey,
     agent_keys,
@@ -39,15 +42,29 @@ from asb.ssh_identity import (
 )
 from asb.terminal_ui import (
     Click,
+    clear_screen_input,
     current_screen_fd,
     draw_frame,
     interactive_screen,
     output_size,
     read_event,
+    read_frame_event,
     supports_interactive_screen,
 )
+from asb.theme import (
+    ACCENT,
+    EDGE,
+    GOOD,
+    INFO,
+    INK,
+    MUTED,
+    SELECTION,
+    WARN,
+    button,
+    heading,
+    hints,
+)
 
-_CONSOLE_HOST = "console.hetzner.com"
 _REVIEW_QUIET_SECONDS = 1.0
 _BILLING_NOTICE = "Hetzner bills the project that issued HCLOUD_TOKEN."
 
@@ -78,11 +95,100 @@ def _select_text_offer(
     return offer if typer.confirm("Review this offer?", default=True) else None
 
 
+_KEY_HELP = (
+    "ASB installs the public key for admin and agent. Your private key stays local."
+)
+_KEY_ORIGIN = "Keys from your local OpenSSH agent, separate from Hetzner project keys."
+_HOST_KEY_HELP = "The server's host key identifies the machine separately."
+
+
+def _key_label(key: OperatorKey) -> str:
+    label = key.path.name if key.path else key.label
+    if key.path is None and ("/" in label or key.public_key in label):
+        return "SSH login key"
+    return scrub_setup_detail(label).replace("\n", " ") or "SSH login key"
+
+
+def _key_source(key: OperatorKey, explicit: bool) -> str:
+    label = _key_label(key)
+    if key.path is None:
+        return f"Local OpenSSH agent · {label}"
+    return f"Local file · {label}  ({'--ssh-key' if explicit else 'fallback'})"
+
+
+def _agent_key_frame(
+    size: os.terminal_size, keys: list[OperatorKey], selected: int
+) -> tuple[list[Text], dict[int, int]]:
+    width, height = size
+    lines = [heading("Choose an SSH key")]
+    footer = hints(("↑↓", "Move"), ("Enter", "Select"), ("Esc", "Cancel"))
+    roomy = height >= 16
+    if roomy:
+        lines.append(Text())
+    lines.extend(
+        [
+            Text(_KEY_ORIGIN, f"bold {INFO}"),
+            Text(_KEY_HELP, INK),
+            Text(_HOST_KEY_HELP, MUTED),
+        ]
+    )
+    if roomy:
+        lines.append(Text())
+    console = Console(width=width)
+    lines = [
+        row for line in lines for row in line.wrap(console, width, overflow="fold")
+    ]
+    capacity = height - len(lines) - 2
+    stacked = width < 94
+    stride = (2 if stacked else 1) + int(roomy and stacked)
+    visible = capacity // stride
+    if visible < 1 or width < 55:
+        return [
+            heading("Choose an SSH key"),
+            Text("Enlarge terminal to select a key.", WARN),
+            hints(("Esc", "Cancel")),
+        ][: max(1, height - 1)], {}
+    first = min(max(0, selected - visible // 2), max(0, len(keys) - visible))
+    hits = {}
+    for index in range(first, min(first + visible, len(keys))):
+        key = keys[index]
+        active = selected == index
+        marker = "  ▸ " if active else "    "
+        label = Text(_key_label(key), f"bold {GOOD}" if active else INK)
+        label.truncate(
+            width - 4 if stacked else min(40, width - 58),
+            overflow="ellipsis",
+            pad=not stacked,
+        )
+        row = Text.assemble((marker, GOOD), label)
+        fingerprint = Text(key.fingerprint, INFO if active else MUTED)
+        rows = [row]
+        if stacked:
+            rows.append(Text.assemble("    ", fingerprint))
+        else:
+            row.append("    ")
+            row.append(fingerprint)
+        for row in rows:
+            if active:
+                row.pad_right(max(0, width - row.cell_len))
+                row.stylize(f"on {SELECTION}")
+            lines.append(row)
+            hits[len(lines)] = index
+        if roomy and stacked:
+            lines.append(Text())
+    if roomy and not stacked and len(lines) < height - 2:
+        lines.append(Text())
+    lines.append(footer)
+    return lines, hits
+
+
 def _pick_agent_key(keys: list[OperatorKey]) -> OperatorKey | None:
     if not supports_interactive_screen():
-        console = Console(highlight=False, markup=False)
+        typer.echo(_KEY_ORIGIN)
+        typer.echo(_KEY_HELP)
+        typer.echo(_HOST_KEY_HELP)
         for number, key in enumerate(keys, 1):
-            console.print(f"{number}. {key.label} · {key.fingerprint}")
+            typer.echo(f"{number}. {_key_label(key)} · {key.fingerprint}")
         choices = {str(number): key for number, key in enumerate(keys, 1)}
         while True:
             answer = typer.prompt("Choose an SSH key (number or q to cancel)").strip()
@@ -95,40 +201,22 @@ def _pick_agent_key(keys: list[OperatorKey]) -> OperatorKey | None:
     selected = 0
     try:
         with interactive_screen() as fd:
+            clear_screen_input(fd)
             while True:
                 size = output_size()
-                visible = max(1, size.lines - 5)
-                first = min(
-                    max(0, selected - visible // 2), max(0, len(keys) - visible)
-                )
-                rows = keys[first : first + visible]
-                lines = [
-                    Text("Choose an SSH key", "bold"),
-                    Text("Source · local SSH agent", "dim"),
-                    Text(),
-                ]
-                for index, key in enumerate(rows, first):
-                    label = Text(key.label)
-                    label.truncate(
-                        max(8, size.columns - len(key.fingerprint) - 5),
-                        overflow="ellipsis",
-                    )
-                    active = index == selected
-                    line = Text("> " if active else "  ", "reverse" if active else "")
-                    line.append(label)
-                    line.append(f" · {key.fingerprint}")
-                    lines.append(line)
-                lines.append(
-                    Text("↑ ↓ move · Enter or click select · Esc cancel", "dim")
-                )
+                lines, hits = _agent_key_frame(size, keys, selected)
                 draw_frame(console, lines, size)
-                event = read_event(fd)
+                event = read_frame_event(fd, size)
                 if event == "cancel":
                     return None
-                if event == "activate":
+                if event == "activate" and hits:
                     return keys[selected]
-                if isinstance(event, Click) and 4 <= event.y < 4 + len(rows):
-                    return rows[event.y - 4]
+                if (
+                    isinstance(event, Click)
+                    and event.y in hits
+                    and output_size() == size
+                ):
+                    return keys[hits[event.y]]
                 if event in ("up", "previous"):
                     selected = max(0, selected - 1)
                 if event in ("down", "next"):
@@ -142,7 +230,13 @@ def _select_operator_key(name: str, path: Path | None) -> OperatorKey | None:
         return load_operator_key(path)
     keys = agent_keys(configured_agent(name))
     if not keys:
-        return load_operator_key(None)
+        try:
+            return load_operator_key(None)
+        except MachineError as error:
+            raise MachineError(
+                "No usable keys in the local OpenSSH agent or the fallback file "
+                "id_ed25519.pub. Unlock your agent or pass --ssh-key with a public key."
+            ) from error
     return keys[0] if len(keys) == 1 else _pick_agent_key(keys)
 
 
@@ -152,6 +246,8 @@ def _review(
     offer: Offer,
     network: PublicNetwork,
     key: OperatorKey | None,
+    *,
+    explicit: bool,
 ) -> None:
     def money(amount: Decimal) -> str:
         return f"{amount:.2f} {offer.currency}"
@@ -174,8 +270,7 @@ def _review(
     )
     table.add_row("Image", f"Ubuntu 24.04 LTS ({HETZNER_IMAGE})")
     if key is not None:
-        if key.label:
-            table.add_row("SSH agent key", key.label)
+        table.add_row("SSH login key", _key_source(key, explicit))
         table.add_row("SSH key fingerprint", key.fingerprint)
     table.add_row("Server", money(offer.server_monthly))
     table.add_row("Public IPv4", money(offer.ipv4_monthly) if network.ipv4 else "Off")
@@ -186,6 +281,9 @@ def _review(
     typer.echo(f"ASB inventory  {inventory.root / '.asb'}")
     console.print("Prices include applicable VAT.")
     if key is not None:
+        console.print(_KEY_HELP)
+        console.print(_HOST_KEY_HELP)
+        console.print("Creating this machine starts billing.")
         console.print(_BILLING_NOTICE)
 
 
@@ -230,22 +328,139 @@ def _review_buttons(
     hits = []
     for index, action in enumerate(_ReviewAction):
         primary = action == _ReviewAction.create
-        marker = "> " if index == focused else "  "
-        label = f"{marker}{action} "
-        if rows[-1] and rows[-1].cell_len + len(label) + 1 > width:
+        active = index == focused
+        control = button(
+            f"{'▸ ' if active else '  '}{action}",
+            active and (ready or not primary),
+            GOOD if primary else INFO,
+        )
+        if primary and not ready:
+            control.stylize("dim")
+        if rows[-1] and rows[-1].cell_len + control.cell_len + 2 > width:
             rows.append(Text())
         line = rows[-1]
         if line:
-            line.append(" ")
+            line.append("  ")
         left = line.cell_len + 1
-        style = "bold #e9f4f4 on #31434e"
-        if primary and not ready:
-            style = "dim on #31434e"
-        elif index == focused:
-            style = "bold black on #9ae79e" if primary else "bold black on #65d8ff"
-        line.append(label, style)
+        line.append(control)
         hits.append((len(rows) - 1, left, line.cell_len))
     return rows, hits
+
+
+def _review_frame(
+    size: os.terminal_size,
+    name: str,
+    offer: Offer,
+    network: PublicNetwork,
+    key: OperatorKey,
+    *,
+    explicit: bool = False,
+    focused: int = 0,
+    quiet: bool = True,
+) -> tuple[list[Text], list[tuple[int, int, int]], bool]:
+    width, height = size
+    console = Console(width=width)
+
+    def price(amount: Decimal) -> str:
+        return f"{amount:.2f} {offer.currency}"
+
+    ipv4 = price(offer.ipv4_monthly) if network.ipv4 else "off"
+    ipv6 = price(offer.ipv6_monthly) if network.ipv6 else "off"
+    protocols = " and ".join(
+        family
+        for enabled, family in ((network.ipv4, "IPv4"), (network.ipv6, "IPv6"))
+        if enabled
+    )
+    machine = Text.assemble(
+        (name, f"bold {INK}"),
+        ("  ·  ", EDGE),
+        (f"{offer.server_type} · {_location(offer)}", f"bold {INFO}"),
+    )
+    capacity = Text(
+        f"{offer.architecture} · {offer.cores} vCPU · {offer.memory_gb:g} GB RAM"
+        f" · {offer.disk_gb} GB disk",
+        INK,
+    )
+    total = Text.assemble(
+        (price(offer.total_monthly) + "/month", f"bold {GOOD}"),
+        ("  incl. VAT", MUTED),
+    )
+    if width >= 100 and height >= 20:
+        left = [
+            Text("MACHINE", f"bold {ACCENT}"),
+            machine,
+            capacity,
+            Text("Ubuntu 24.04 LTS", MUTED),
+        ]
+        right = [
+            Text("Estimated total", f"bold {ACCENT}"),
+            total,
+            Text(f"Server {price(offer.server_monthly)}", INK),
+            Text(f"IPv4 {ipv4} · IPv6 {ipv6}", MUTED),
+        ]
+        column = 60
+        left = [row for line in left for row in line.wrap(console, column - 4)]
+        overview = []
+        for row, cost in zip_longest(left, right, fillvalue=Text()):
+            line = row.copy()
+            line.pad_right(column - line.cell_len)
+            line.append(cost)
+            overview.append(line)
+    else:
+        overview = [
+            machine,
+            Text.assemble(capacity, (" · Ubuntu 24.04 LTS", MUTED)),
+            Text.assemble(("Estimated total  ", f"bold {ACCENT}"), total),
+            Text(
+                f"Server {price(offer.server_monthly)} · IPv4 {ipv4} · IPv6 {ipv6}",
+                MUTED,
+            ),
+        ]
+    access = [
+        Text.assemble(
+            ("SSH LOGIN  ", f"bold {ACCENT}"),
+            (_key_source(key, explicit), f"bold {INK}"),
+        ),
+        Text(key.fingerprint, INFO),
+        Text(_KEY_HELP, INK),
+        Text(f"Ingress · SSH (TCP 22) over {protocols}", MUTED),
+    ]
+    if height >= 22:
+        access.append(Text(_HOST_KEY_HELP, MUTED))
+    billing = [
+        Text("Creating this machine starts billing.", f"bold {WARN}"),
+        Text(_BILLING_NOTICE, INK),
+    ]
+    groups = [
+        [row for line in group for row in line.wrap(console, width, overflow="fold")]
+        for group in (overview, access, billing)
+    ]
+    buttons, hits = _review_buttons(width, focused, quiet)
+    spare = height - 4 - len(buttons) - sum(map(len, groups))
+    lines = [heading("Review machine")]
+    if spare < 0 or width < 50:
+        lines.extend(
+            [
+                Text("Enlarge terminal to review all charges.", WARN),
+                hints(("Esc", "Cancel")),
+            ]
+        )
+        return lines[: max(1, height - 1)], [], False
+    for index, group in enumerate(groups):
+        if spare >= (3, 1, 2)[index]:
+            lines.append(Text())
+        lines.extend(group)
+    if spare >= 4:
+        lines.append(Text())
+    hits = [(len(lines) + 1 + row, left, right) for row, left, right in hits]
+    lines.extend(buttons)
+    if spare >= 5:
+        lines.append(Text())
+    if quiet:
+        lines.append(hints(("Tab", "Move"), ("Enter", "Select"), ("Esc", "Cancel")))
+    else:
+        lines.append(Text("Release Enter for 1s to prevent accidental charges.", WARN))
+    return lines, hits, quiet
 
 
 def _screen_review(
@@ -254,89 +469,41 @@ def _screen_review(
     offer: Offer,
     network: PublicNetwork,
     key: OperatorKey,
+    *,
+    explicit: bool,
 ) -> _ReviewAction:
-    import termios
-
     console = Console(force_terminal=True)
-
-    def price(amount: Decimal) -> str:
-        return f"{amount:.2f} {offer.currency}"
-
-    ipv4 = price(offer.ipv4_monthly) if network.ipv4 else "off"
-    ipv6 = price(offer.ipv6_monthly) if network.ipv6 else "off"
-    key_source = (
-        f"Local SSH agent · {key.label}"
-        if key.path is None
-        else f"File · {key.path.name}"
-    )
-    protocols = " and ".join(
-        family
-        for enabled, family in ((network.ipv4, "IPv4"), (network.ipv6, "IPv6"))
-        if enabled
-    )
-    heading = Text.assemble(
-        ("asb", "bold #c5a1ff"), ("  /  Review machine", "bold #e9f4f4")
-    )
-    details = [
-        Text(f"{name} · {offer.server_type} · {_location(offer)}", "bold"),
-        Text(
-            f"{offer.architecture} · {offer.cores} vCPU · {offer.memory_gb:g} GB RAM"
-            f" · {offer.disk_gb} GB disk · Ubuntu 24.04 LTS",
-            "#9bb6bd",
-        ),
-        Text.assemble(
-            ("Estimated total · ", "bold"),
-            (price(offer.total_monthly), "bold #9ae79e"),
-            "/month incl. VAT",
-        ),
-        Text(f"Server {price(offer.server_monthly)} · IPv4 {ipv4} · IPv6 {ipv6}"),
-        Text(f"SSH key · {key_source}"),
-        Text(key.fingerprint, "#9bb6bd"),
-        Text(f"Ingress · SSH (TCP 22) over {protocols}", "#9bb6bd"),
-    ]
-    billing = Text(_BILLING_NOTICE, "bold yellow")
     actions = list(_ReviewAction)
     focused = 0
     rendered = None
-
     # Enter may still be repeating from the offer or key picker.
-    termios.tcflush(fd, termios.TCIFLUSH)
-    ready_at = monotonic() + _REVIEW_QUIET_SECONDS
+    clear_screen_input(fd)
+    ready_at = None
     while True:
         size = output_size()
-        remaining = max(0.0, ready_at - monotonic())
-        quiet = remaining == 0
-        frame = (size, focused, quiet)
+        remaining = (
+            _REVIEW_QUIET_SECONDS
+            if ready_at is None
+            else max(0.0, ready_at - monotonic())
+        )
+        frame = (size, focused, remaining == 0)
         if frame != rendered:
-            body = [
-                line
-                for detail in details
-                for line in detail.wrap(console, size.columns, overflow="fold")
-            ]
-            warnings = billing.wrap(console, size.columns, overflow="fold")
-            buttons, hits = _review_buttons(size.columns, focused, quiet)
-            available = max(0, size.lines - len(buttons) - 3)
-            spare = available - len(body) - len(warnings)
-            fits = spare >= 0 and size.columns >= len(_ReviewAction.create) + 2
-            ready = quiet and fits
-            if not fits:
-                body = body[:available]
-                warnings = []
-                buttons, hits = _review_buttons(size.columns, focused, ready)
-                help_text = "Enlarge the terminal to review the full quote · Esc cancel"
-            elif quiet:
-                help_text = "← → move · Enter or click select · Esc cancel"
-            else:
-                help_text = "Release Enter to enable Create machine · Esc cancel"
-            lines = [heading, *([Text()] if spare >= 3 else []), *body]
-            if spare >= 2:
-                lines.append(Text())
-            lines.extend(warnings)
-            if spare >= 1:
-                lines.append(Text())
-            first_action = len(lines) + 1
-            draw_frame(console, [*lines, *buttons, Text(help_text, "dim")], size)
+            lines, hits, ready = _review_frame(
+                size,
+                name,
+                offer,
+                network,
+                key,
+                explicit=explicit,
+                focused=focused,
+                quiet=remaining == 0,
+            )
+            draw_frame(console, lines, size)
             rendered = frame
+            if not hits:
+                ready_at = None
+            elif ready_at is None:
+                ready_at = monotonic() + _REVIEW_QUIET_SECONDS
         if not select.select([fd], [], [], min(0.25, remaining) if remaining else 0.25)[
             0
         ]:
@@ -344,6 +511,9 @@ def _screen_review(
         event = read_event(fd)
         if event == "cancel":
             return _ReviewAction.cancel
+        if output_size() != size or not hits:
+            ready_at = rendered = None
+            continue
         if event in ("up", "previous"):
             focused = (focused - 1) % len(actions)
         elif event in ("down", "next"):
@@ -353,7 +523,7 @@ def _screen_review(
                 (
                     index
                     for index, (row, left, right) in enumerate(hits)
-                    if event.y == first_action + row and left <= event.x <= right
+                    if event.y == row and left <= event.x <= right
                 ),
                 None,
             )
@@ -416,7 +586,7 @@ def create_hetzner(
     else:
         offers = [network.price(offer) for offer in initial_catalog]
     if not terminal:
-        _review(inventory, name, recommend_offer(offers), network, None)
+        _review(inventory, name, recommend_offer(offers), network, None, explicit=False)
         typer.echo("Preview only. Open a terminal to confirm a purchase.")
         return
     selected = None
@@ -445,10 +615,12 @@ def create_hetzner(
             if key is None:
                 break
         if screen_fd is None:
-            _review(inventory, name, offer, network, key)
+            _review(inventory, name, offer, network, key, explicit=ssh_key is not None)
             decision = _decision()
         else:
-            decision = _screen_review(screen_fd, name, offer, network, key)
+            decision = _screen_review(
+                screen_fd, name, offer, network, key, explicit=ssh_key is not None
+            )
         if decision == _ReviewAction.cancel:
             break
         if decision == _ReviewAction.change:

@@ -2,6 +2,8 @@
 
 `asb` is short for **agent sandboxes**. Use it to create and return to an Ubuntu machine on Hetzner Cloud or Docker.
 
+Run `uv run asb` in a terminal for help. Use `uv run asb machine` to return to a machine. See the [terminal style guide](docs/terminal-style.md) for screen examples and controls.
+
 ## Create and enter a sandbox
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the checkout. For Docker, start a Linux Docker engine first.
@@ -21,7 +23,7 @@ At **Machine name**, press Enter to accept the highlighted suggestion. Type or p
 
 The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new sandbox, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 
-Use the name shown by create, or the stable ID shown by `ls`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
+Use the name shown by create, or the stable ID shown by `machine ls --ids`. Bare `shell` uses the sole eligible sandbox or offers a picker in a terminal. For a stopped sandbox, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the sandbox running. Files inside the container survive a stop and are removed with the container.
 
 `ls` shows live provider state and the last recorded readiness result. Run `doctor` to check a Docker sandbox again.
 
@@ -33,9 +35,9 @@ The interactive guide checks for the Hetzner token and OpenTofu when you choose 
 
 ASB uses the `IdentityAgent` that OpenSSH resolves for the machine name, including a configured 1Password SSH agent. If OpenSSH leaves `IdentityAgent` unset, ASB uses the current `SSH_AUTH_SOCK`. When the agent offers several keys, use the arrow keys and Enter or click a row to select one by its label and fingerprint. If no agent key is available, ASB uses `~/.ssh/id_ed25519.pub`. Pass `--ssh-key PATH` to use a specific public key file with its matching private key beside it or loaded in your default SSH agent.
 
-In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Choose an available offer. The review shows the name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
+In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Press Enter for the recommended offer, or browse with the arrow keys. Press **A** for all offers, **S** to cycle the sort and **R** to refresh. Capacity bars use a logarithmic scale across visible offers. The review shows the name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
 
-On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply `--backend hetzner --name sandbox` and set `HCLOUD_TOKEN`. A read-only token is sufficient.
+On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. Release Enter and wait for the review to accept a fresh confirmation. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply `--backend hetzner --name sandbox` and set `HCLOUD_TOKEN`. A read-only token is sufficient.
 
 **Change offer** and **Refresh** keep your sort, catalog view, and selected offer while it remains available. If an offer becomes unavailable, ASB explains the change and asks you to review another offer. Press **L** in the picker to opt in to an approximate IP location or press it again to hide the location, including while a lookup is pending. The estimate stays in memory for this create session and starts off each time.
 
@@ -84,6 +86,8 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
 In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal. When using `--json` without a selector in a terminal, the picker for multiple machines requires stderr to be attached to a terminal. The result is written to stdout.
+
+Use `asb machine ls --ids` for names and stable IDs without contacting either provider.
 
 `asb machine ls` and `asb machine status` report recorded Hetzner setup progress without opening an SSH connection. A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
 
@@ -136,7 +140,7 @@ ASB keeps the inventory in `.asb/` in the project directory. Later commands find
 
 ## Delete a sandbox
 
-Run `uv run asb machine delete` in a terminal to choose a sandbox from the current project. With one sandbox, ASB goes straight to its deletion preview. Enter at the confirmation prompt cancels. You can also preview or delete a specific sandbox by name or ID.
+Run `uv run asb machine delete` in a terminal to choose a sandbox from the current project. With one sandbox, ASB goes straight to its deletion preview. Cancel starts selected to protect against accidental deletion. Use **D** for details. Tab to Delete and press Enter, or click Delete twice. Esc cancels. You can also preview or delete a specific sandbox by name or ID.
 
 ```sh
 uv run asb machine delete sandbox --plan
@@ -145,11 +149,11 @@ uv run asb machine delete sandbox
 
 Deletion in a terminal asks for confirmation and defaults to no. It permanently removes the container's writable layer, including files in the sandbox home. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
 
-For Hetzner, set `HCLOUD_TOKEN` to a token from the original project. Deletion requires read-write access. The preview shows the verified server, SSH firewall, and Primary IP IDs. ASB checks its OpenTofu plan against the live resources before applying it. Hetzner erases the server disk and its backups on deletion. ASB rechecks firewall attachment and Primary IP assignment before apply. Changes made concurrently in the Hetzner Console or through the API can race these checks.
+For Hetzner, set `HCLOUD_TOKEN` to a token from the original project. Deletion requires read-write access. Details and `--plan` show the verified server, SSH firewall, and Primary IP IDs. ASB checks its OpenTofu plan against the live resources before applying it. Hetzner erases the server disk and its backups on deletion. ASB rechecks firewall attachment and Primary IP assignment before apply. Changes made concurrently in the Hetzner Console or through the API can race these checks.
 
 ASB removes the machine record and its managed OpenTofu state after verifying cleanup. If a Primary IP remains, ASB reports its ID and keeps the local record. Review the IP in the original project's Hetzner Console, resolve the retained IP, and retry deletion. After an interrupted deletion, run the same command with the original project token. If both resources are already missing from an older allocation without a verified token on file, ASB preserves the record because it cannot confirm the project.
 
-For scripts, use the stable ASB ID from `ls` or the preview and pass `--yes`. Names cannot be used with `--yes` because they can be reused for another sandbox.
+For scripts, use the stable ASB ID from `machine ls --ids` or the preview and pass `--yes`. Names cannot be used with `--yes` because they can be reused for another sandbox.
 
 ```sh
 uv run asb machine delete ASB_ID --yes
