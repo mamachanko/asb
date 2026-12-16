@@ -1,0 +1,69 @@
+"""Access an existing ASB container without replacing it."""
+
+import subprocess
+from dataclasses import dataclass
+
+from asb.machine import (
+    MachineError,
+    MachineRecord,
+    _docker,
+    _docker_env,
+    _inspect,
+    _state,
+)
+
+
+def check_guest(record: MachineRecord, *, start: bool = False) -> None:
+    info = _inspect(record)
+    if not record.provider_id or info is None:
+        raise MachineError("Recorded container is missing.")
+    if "runsvdir" not in " ".join(info["Config"].get("Cmd") or []):
+        raise MachineError(
+            "Persistent services require a newer Docker machine with runit. "
+            "Create a new machine to install OpenClaw. This container is unchanged."
+        )
+    state = _state(info)
+    if start and state == "exited":
+        _docker(record, "container", "start", record.provider_id)
+    elif state != "running":
+        raise MachineError("The recorded Docker machine must be running.")
+
+
+@dataclass(frozen=True)
+class DockerGuest:
+    record: MachineRecord
+
+    def run(
+        self, user: str, command: str, *, timeout: int
+    ) -> subprocess.CompletedProcess[str]:
+        record = self.record
+        check_guest(record)
+        if user != "agent" or not record.provisioned:
+            raise MachineError(
+                "Docker workload access requires a provisioned agent account."
+            )
+        try:
+            return subprocess.run(
+                [
+                    "docker",
+                    "--context",
+                    record.context,
+                    "exec",
+                    "--user",
+                    user,
+                    "--env",
+                    "HOME=/home/agent",
+                    "--workdir",
+                    "/home/agent",
+                    record.provider_id,
+                    "/bin/sh",
+                    "-c",
+                    command,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=_docker_env(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise MachineError("The Docker guest command could not complete.") from exc

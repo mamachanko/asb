@@ -188,14 +188,18 @@ else:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
-    elif "asb-openclaw.service" in command and command.endswith(" observe"):
+    elif command.endswith((" observe", " status")):
         assert role == "agent"
         record("gateway")
         gateway = state.get("gateway")
+        if gateway == "inaccessible":
+            sys.exit(1)
         passed = None if gateway == "absent" else gateway != "failed"
         print(
             json.dumps(
                 {
+                    "installed": passed is not None,
+                    "version": "2026.11.12" if passed is not None else None,
                     "passed": passed,
                     "detail": {
                         True: "Gateway passed",

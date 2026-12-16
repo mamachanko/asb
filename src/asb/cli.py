@@ -40,7 +40,7 @@ app = typer.Typer(
 )
 
 app.add_typer(machine_app, name="machine")
-app.add_typer(openclaw_app, name="openclaw", hidden=True)
+app.add_typer(openclaw_app, name="openclaw")
 
 
 @app.callback(invoke_without_command=True)

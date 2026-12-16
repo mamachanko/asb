@@ -59,8 +59,10 @@ def cloud_token() -> str:
     return token
 
 
-def _request(path: str, token: str, *, missing_ok: bool = False) -> dict | None:
-    query = request.Request(f"{_API}{path}", method="GET")
+def _request(
+    path: str, token: str, *, missing_ok: bool = False, method: str = "GET"
+) -> dict | None:
+    query = request.Request(f"{_API}{path}", method=method)
     query.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with request.urlopen(query, timeout=10) as response:
@@ -261,6 +263,10 @@ def get_owned_server(record: MachineRecord, token: str) -> dict | None:
     except (KeyError, TypeError) as error:
         raise MachineError("Hetzner returned an invalid server identity.") from error
     raise MachineError("Hetzner server identity differs from the recorded purchase.")
+
+
+def power_on_server(server_id: int, token: str) -> None:
+    _request(f"/servers/{server_id}/actions/poweron", token, method="POST")
 
 
 def get_owned_firewall(record: MachineRecord, token: str) -> dict | None:

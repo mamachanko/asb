@@ -63,6 +63,7 @@ from asb.machine_recovery import (
     shell_selector,
 )
 from asb.machine_review import machine_location, review_deletion, show_machines
+from asb.openclaw import gateway_status
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
     Click,
@@ -990,7 +991,7 @@ def status(
         bool, typer.Option("--json", help="Print machine status as JSON.")
     ] = False,
 ) -> None:
-    """Show live provider state, setup progress, and last readiness result.
+    """Show provider state, setup progress, last readiness and live OpenClaw health.
 
     Omit the name or ID in a terminal to select from the inventory.
     """
@@ -1019,8 +1020,11 @@ def status(
         else:
             record = inventory.resolve(selector)
         result = observe_status(record)
+        runtime = gateway_status(record, result.state)
     if json_output:
-        typer.echo(json.dumps(asdict(result), indent=2))
+        typer.echo(
+            json.dumps({**asdict(result), "openclaw": asdict(runtime)}, indent=2)
+        )
         return
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (
@@ -1054,6 +1058,23 @@ def status(
     if record.backend == "hetzner":
         last_success = record.last_hetzner_success_at or "Pending"
         typer.echo(f"{'Last successful check':<22}{last_success}")
+    installation = {None: "Unknown", False: "Not installed", True: "Installed"}
+    typer.echo(
+        f"OpenClaw              {runtime.version or installation[runtime.installed]}"
+    )
+    if runtime.installed is not False:
+        typer.echo(
+            f"Gateway               {runtime.gateway.capitalize()} · {runtime.detail}"
+        )
+    project = ("--project", str(record.root)) if ctx.obj is not None else ()
+    target = shell_selector(inventory, record, stable_id_only=True) or shell_selector(
+        inventory, record
+    )
+    args = (target,) if target else ()
+    if runtime.installed is False:
+        typer.echo(asb_command("openclaw", *project, "install", *args))
+    elif runtime.gateway == "unhealthy":
+        typer.echo(asb_command("openclaw", *project, "logs", *args))
     if result.setup_detail is not None:
         typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
         with _report_error():
@@ -1205,7 +1226,11 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
         if "openclaw" in diagnosis.recovery:
             project = ("--project", str(inventory.root)) if ctx.obj is not None else ()
-            command = asb_command("openclaw", *project, "install", record.name)
+            target = shell_selector(inventory, record)
+            args = (target,) if target else ()
+            logs = asb_command("openclaw", *project, "logs", *args)
+            typer.echo(f"Inspect OpenClaw logs with: {logs}", err=True)
+            command = asb_command("openclaw", *project, "install", *args)
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")

@@ -1,29 +1,27 @@
-"""The separately managed OpenClaw workload commands."""
+"""Install OpenClaw and read gateway logs."""
 
-import json
-from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from asb import machine_cli
 from asb.cli_help import HelpCommand, HelpGroup
-from asb.hetzner_guest import GuestSSHError
-from asb.machine import Inventory, MachineError, ReadinessCheck
+from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
 from asb.machine_cli import _report_error, require_command
-from asb.machine_recovery import asb_command
+from asb.machine_recovery import asb_command, shell_selector
 from asb.openclaw import (
-    GATEWAY,
     install_openclaw,
-    observe_openclaw,
     openclaw_session,
+    start_for_install,
 )
+from asb.openclaw_logs import read_logs
 
 openclaw_app = typer.Typer(
     cls=HelpGroup,
-    help="Install and check the OpenClaw gateway on a Hetzner guest.",
+    help="Install OpenClaw or read gateway logs on a Docker or Hetzner machine.",
 )
-Selector = Annotated[str, typer.Argument(help="Recorded Hetzner machine name or ID.")]
+Selector = Annotated[str | None, typer.Argument(help="Recorded machine name or ID.")]
 
 
 @openclaw_app.callback(invoke_without_command=True)
@@ -40,52 +38,102 @@ def openclaw(
     ctx.obj = project
 
 
+def select_machine(ctx: typer.Context, selector: str | None) -> MachineRecord | None:
+    if selector is None and not machine_cli._terminal():
+        raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
+    inventory = Inventory.discover(ctx.obj)
+    if selector is not None:
+        record = inventory.resolve(selector)
+        if not record.shell_allowed:
+            raise MachineError(f"{record.name} needs setup. {record.setup_detail}")
+        return record
+    candidates = [record for record in inventory.records() if record.shell_allowed]
+    if not candidates:
+        raise MachineError("No machine in this project has verified guest access.")
+    try:
+        return machine_cli._choose_machine(ctx, "openclaw", candidates)
+    except (typer.Abort, KeyboardInterrupt):
+        typer.echo("Cancelled.")
+        return None
+
+
 @openclaw_app.command(cls=HelpCommand)
-def install(ctx: typer.Context, selector: Selector) -> None:
+def install(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
     """Install or recover the pinned OpenClaw gateway as agent."""
     with _report_error():
-        inventory = Inventory.discover(ctx.obj)
-        with inventory.locked_record(selector, "install OpenClaw on") as record:
-            session = openclaw_session(record)
-            if session is None:
-                raise MachineError(
-                    "The recorded guest must be running to install OpenClaw."
+        selected = select_machine(ctx, selector)
+        if selected is None:
+            return
+        inventory = Inventory(selected.root)
+        with inventory.locked_record(
+            selected.id, "install OpenClaw on", stable_id_only=True
+        ) as record:
+            typer.echo(
+                f"Target: {record.name} ({record.backend.capitalize()}, {record.id})",
+                err=True,
+            )
+            target = shell_selector(
+                inventory, record, stable_id_only=True
+            ) or shell_selector(inventory, record)
+            project = ("--project", str(record.root)) if ctx.obj is not None else ()
+            args = (target,) if target else ()
+            retry = asb_command("openclaw", *project, "install", *args)
+            logs = asb_command("openclaw", *project, "logs", *args)
+            state = observe_machine(record)
+            if state in ("exited", "off"):
+                if not start and not machine_cli._terminal():
+                    raise MachineError(
+                        f"{record.name} is stopped. To start it, run: {retry} --start"
+                    )
+                if not start and not typer.confirm(
+                    f"Start {record.name} and install OpenClaw?", default=False
+                ):
+                    typer.echo("Cancelled.")
+                    return
+                try:
+                    start_for_install(record)
+                except MachineError as error:
+                    raise MachineError(
+                        f"Starting {record.name}: {error}\nRetry: {retry} --start"
+                    ) from error
+                _completed(f"Starting {record.name}")
+            try:
+                session = openclaw_session(record)
+                if session is None:
+                    raise MachineError(
+                        "The recorded guest must be running to install OpenClaw."
+                    )
+                check = install_openclaw(
+                    session, _completed, lambda stage: typer.echo(f"{stage}…", err=True)
                 )
-            check = install_openclaw(session)
-            if check.passed is not True:
-                raise MachineError(check.detail)
+            except MachineError as error:
+                raise MachineError(
+                    f"{error}\nInspect logs: {logs}\nRetry: {retry}"
+                ) from error
     typer.echo(f"{record.name} OpenClaw gateway is ready. {check.detail}")
 
 
+def _completed(stage: str) -> None:
+    typer.echo(f"Completed: {stage}", err=True)
+
+
 @openclaw_app.command(cls=HelpCommand)
-def status(
+def logs(
     ctx: typer.Context,
-    selector: Selector,
-    json_output: Annotated[
-        bool, typer.Option("--json", help="Print gateway readiness as JSON.")
+    selector: Selector = None,
+    follow: Annotated[
+        bool, typer.Option("--follow", help="Stream new entries until interrupted.")
     ] = False,
 ) -> None:
-    """Check current OpenClaw gateway readiness."""
+    """Show recent OpenClaw gateway logs."""
     with _report_error():
-        record = Inventory.discover(ctx.obj).resolve(selector)
-        session = openclaw_session(record)
-        if session is None:
-            result = ReadinessCheck(
-                GATEWAY, None, "Current guest access is unverified."
-            )
-        else:
-            try:
-                result = observe_openclaw(session)
-            except GuestSSHError as error:
-                result = ReadinessCheck(GATEWAY, None, str(error))
-    if json_output:
-        typer.echo(json.dumps(asdict(result), indent=2))
-        return
-    state = {True: "Ready", False: "Failed", None: "Unknown"}[result.passed]
-    typer.echo(f"{result.name} on {record.name}  {state}")
-    typer.echo(result.detail)
-    if result.passed is not True:
-        project = ("--project", str(record.root)) if ctx.obj is not None else ()
-        typer.echo(
-            f"Recover with {asb_command('openclaw', *project, 'install', record.id)}"
-        )
+        record = select_machine(ctx, selector)
+        if record is None:
+            return
+        raise typer.Exit(read_logs(record, follow=follow))

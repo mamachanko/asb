@@ -49,17 +49,23 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 
 ## Install the OpenClaw gateway
 
-After ASB verifies the Hetzner host, run the workload commands from the same project directory. Use the machine name or its ASB ID.
+Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
 ```sh
 asb openclaw install sandbox
-asb openclaw status sandbox
-asb openclaw status sandbox --json
+asb machine status sandbox
+asb openclaw logs sandbox --follow
 ```
 
-ASB installs pinned versions of OpenClaw and Node.js with a private npm under `/home/agent/.local/share/asb/openclaw`. The user service `asb-openclaw.service` starts at boot and listens on guest loopback port 18789. OpenClaw configuration lives in `state/openclaw.json` under that directory. ASB generates the initial local gateway token on the guest.
+Look for a healthy gateway in the status report. Press Ctrl+C to stop following the logs. Omit `--follow` to read recent entries or diagnose a startup failure.
 
-Run `asb openclaw install sandbox` again to recover the gateway. The command keeps its existing configuration. To inspect startup output, run `journalctl --user -u asb-openclaw.service` from the agent shell. Gateway status reports this workload independently of host and agent setup.
+If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. ASB preserves the configuration and leaves a healthy gateway running.
+
+The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
+
+To check the gateway without a model or provider login, open `asb machine shell sandbox`. Run `openclaw gateway health` and `openclaw logs --limit 3 --plain` as `agent`.
+
+If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 
 ## Sign in to Codex on a machine
 
@@ -89,7 +95,9 @@ In a terminal, run `asb machine status` to inspect the only recorded machine or 
 
 Use `asb machine ls --ids` for names and stable IDs without contacting either provider.
 
-`asb machine ls` and `asb machine status` report recorded Hetzner setup progress without opening an SSH connection. A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
+`asb machine ls` shows saved Hetzner setup progress without opening an SSH connection. On a running machine, `asb machine status` checks the gateway over verified SSH or Docker exec. Gateway health is independent of machine readiness. If the machine is stopped or unreachable, status reports unknown gateway health and explains why. Status never starts a machine.
+
+A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 
@@ -115,6 +123,7 @@ asb machine --project /path/to/project status sandbox --json
 | `setup_step` | Saved checkpoint: `intent`, `allocated`, `packages`, `baseline`, or `ready`. |
 | `setup_detail` | Recorded setup progress or the last issue. `null` for successfully completed setup. |
 | `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live provider state and later setup errors. |
+| `openclaw` | `installed` is true, false for confirmed absence, or null if unknown. `version` is the installed release or null. `gateway` is `healthy`, `unhealthy`, or `unknown`. `detail` explains the result. |
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
 
 Status exits with `0` on success, including stopped containers, incomplete setup, and failed last checks. Unknown or unmanaged selectors, missing containers, ownership mismatches, and other machine errors exit with `1`. Errors go to stderr and leave stdout empty, including with `--json`. Command usage errors exit with `2`.

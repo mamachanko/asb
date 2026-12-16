@@ -118,7 +118,7 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert join((*entry_point, "machine", "create")) in result.stdout.splitlines()
     assert "<bool>" not in result.stdout
     assert "machine" in result.stdout
-    assert "openclaw" not in result.stdout
+    assert "openclaw" in result.stdout
     assert "--version" in result.stdout
     assert "--install-completion" in result.stdout
     assert "--show-completion" in result.stdout
@@ -163,8 +163,7 @@ def test_help_uses_the_console_script_symlink(tmp_path: Path, width: int) -> Non
         (("machine", "codex-login"), "Arguments"),
         (("machine", "doctor"), "Machine name or ID."),
         (("openclaw",), "Commands"),
-        (("openclaw", "install"), "Recorded Hetzner machine name or ID."),
-        (("openclaw", "status"), "--json"),
+        (("openclaw", "install"), "Recorded machine name or ID."),
         (("doctor",), "--json"),
     ],
 )
@@ -203,7 +202,7 @@ def test_missing_root_command_shows_machine_help_on_stderr() -> None:
     assert "Usage:" in result.stderr
     assert "machine" in result.stderr
     assert "machine create" in " ".join(result.stderr.split())
-    assert "openclaw" not in result.stderr
+    assert "openclaw" in result.stderr
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
@@ -324,7 +323,7 @@ def test_completion_script() -> None:
     assert result.stderr == ""
 
 
-def test_root_completion_omits_openclaw() -> None:
+def test_root_completion_includes_openclaw() -> None:
     result = run_cli(
         (),
         extra_env={
@@ -336,7 +335,7 @@ def test_root_completion_omits_openclaw() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "machine" in result.stdout.splitlines()
-    assert "openclaw" not in result.stdout.splitlines()
+    assert "openclaw" in result.stdout.splitlines()
     assert result.stderr == ""
 
 
@@ -371,7 +370,8 @@ def test_interactive_root_help_is_a_successful_landing_page(
     assert "<bool>" not in output
     assert output.index("Commands") < output.index("Global options")
     assert all(
-        len(line) <= width or line.endswith(("asb machine", "asb machine create"))
+        len(line) <= width
+        or line.endswith(("asb machine", "asb machine create", "asb openclaw"))
         for line in output.splitlines()
     )
     assert not (tmp_path / ".asb").exists()

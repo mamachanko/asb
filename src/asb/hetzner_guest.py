@@ -375,7 +375,12 @@ class GuestSSH:
         return result
 
     def stream_command(
-        self, user: str, argv: tuple[str, ...], *, terminal: bool
+        self,
+        user: str,
+        argv: tuple[str, ...],
+        *,
+        terminal: bool,
+        stdin: int | None = None,
     ) -> int:
         """Stream a command as the selected user on the pinned endpoint."""
         command = "exec " + shlex.join(argv)
@@ -384,7 +389,7 @@ class GuestSSH:
             env,
         ):
             try:
-                return subprocess.call(ssh_argv, env=env)
+                return subprocess.call(ssh_argv, env=env, stdin=stdin)
             except OSError as exc:
                 raise GuestSSHError(f"Could not open {user} shell: {exc}") from exc
 

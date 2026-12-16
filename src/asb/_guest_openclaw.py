@@ -1,20 +1,24 @@
 """Install and inspect the OpenClaw workload on an Ubuntu ASB guest."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
 import secrets
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from urllib import request
 
 # renovate: datasource=npm depName=openclaw
 OPENCLAW_VERSION = "2026.11.12"
-# renovate: datasource=node-version depName=node
-NODE_VERSION = "24.22.1"
 _INSTALLER_REVISION = "d8f98b6c6bcc6296fef81a2347bf6121138738d6"
 _INSTALLER_CHECKSUMS = {
     "install-cli.sh": (
@@ -25,7 +29,7 @@ _INSTALLER_CHECKSUMS = {
     ),
 }
 _WORKLOAD = Path(".local/share/asb/openclaw")
-_UNIT = "asb-openclaw.service"
+_UNIT = "openclaw-gateway.service"
 _PORT = 18789
 _READY_URL = f"http://127.0.0.1:{_PORT}/readyz"
 _SYSTEMCTL = ("/usr/bin/systemctl", "--user")
@@ -50,42 +54,117 @@ def _run(*arguments: str | Path, **options) -> str:
     return result.stdout.strip()
 
 
-def _write_private(path: Path, content: str) -> None:
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as temporary:
-        temporary.write(content)
-    pending = Path(temporary.name)
-    try:
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
-
-
 class Workload:
     def __init__(self) -> None:
         home = Path.home()
         if home != Path("/home/agent") or _run("/usr/bin/id", "-un") != "agent":
             raise WorkloadError("OpenClaw workload commands must run as agent.")
         self.directory = home / _WORKLOAD
-        self.runtime = self.directory / "runtime"
-        self.node = self.runtime / "tools" / f"node-v{NODE_VERSION}" / "bin" / "node"
-        self.wrapper = self.runtime / "bin" / "openclaw"
-        self.state = self.directory / "state"
-        self.config = self.state / "openclaw.json"
+        self.runtime = home / ".openclaw"
+        self.wrapper = self.runtime / "bin/openclaw"
+        self.launcher = home / ".local/bin/openclaw"
+        self.marker = self.runtime / ".asb-managed"
+        self.receipt = self.directory / "service.sha256"
+        self.pending = self.directory / "native-install.pending"
+        self.config = self.runtime / "openclaw.json"
         self.unit = home / ".config/systemd/user" / _UNIT
 
-    def _runtime_versions(self) -> None:
-        if _run(self.node, "--version", timeout=10) != f"v{NODE_VERSION}":
-            raise WorkloadError(f"Expected private Node v{NODE_VERSION}.")
-        cli_version = _run(self.wrapper, "--version", timeout=15)
-        if cli_version.split()[:2] != ["OpenClaw", OPENCLAW_VERSION]:
-            raise WorkloadError(f"Expected OpenClaw {OPENCLAW_VERSION}.")
-        npm = self.node.with_name("npm").resolve(strict=True)
-        if not npm.is_relative_to(self.node.parent.parent):
-            raise WorkloadError("Expected npm within the private Node runtime.")
+    def _version(self) -> str:
+        path = _run("/bin/bash", "--login", "-ic", "command -v openclaw", timeout=15)
+        if path != str(self.launcher) or not self.launcher.samefile(self.wrapper):
+            raise WorkloadError("Unexpected OpenClaw launcher.")
+        version = _run(self.launcher, "--version", timeout=15).split()
+        if len(version) < 2 or version[0] != "OpenClaw":
+            raise WorkloadError("Invalid OpenClaw version.")
+        return version[1]
 
-    def install(self) -> None:
+    def _record_service(self, path: Path) -> None:
+        with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as receipt:
+            receipt.write(hashlib.sha256(path.read_bytes()).hexdigest().encode())
+        os.replace(receipt.name, self.receipt)
+
+    def _owned_service(self) -> bool:
+        if self.unit.is_symlink() or not self.unit.is_file():
+            return False
+        if self.receipt.is_file() and not self.receipt.is_symlink():
+            return (
+                self.receipt.read_text()
+                == hashlib.sha256(self.unit.read_bytes()).hexdigest()
+            )
+        if not self.pending.is_file() or self.pending.is_symlink():
+            return False
+        # A native install can be interrupted before its receipt is published.
+        commands = [
+            line
+            for line in self.unit.read_text().splitlines()
+            if line.strip().startswith("Exec")
+        ]
+        if len(commands) != 1 or not commands[0].startswith("ExecStart="):
+            return False
+        try:
+            args = shlex.split(commands[0].split("=", 1)[1])
+        except ValueError:
+            return False
+        if len(args) == 6 and re.fullmatch(
+            r"--max-old-space-size=[1-9][0-9]*", args[1]
+        ):
+            del args[1]
+        prefix = (self.runtime / "tools/node").resolve()
+        return (
+            len(args) == 5
+            and args[2:] == ["gateway", "--port", str(_PORT)]
+            and prefix.is_relative_to(self.runtime)
+            and Path(args[0]).resolve() == prefix / "bin/node"
+            and Path(args[1]).resolve()
+            == prefix / "lib/node_modules/openclaw/dist/index.js"
+        )
+
+    def _check_native_unit(self) -> None:
+        properties = _run(
+            *_SYSTEMCTL, "show", _UNIT, "--property", "FragmentPath", timeout=10
+        )
+        fragment = dict(line.split("=", 1) for line in properties.splitlines()).get(
+            "FragmentPath"
+        )
+        if fragment and fragment != str(self.unit):
+            raise WorkloadError(f"Found independent OpenClaw service at {fragment}.")
+
+    def preflight(self) -> None:
+        home = Path.home()
+        managed = (
+            self.marker.is_file()
+            and not self.marker.is_symlink()
+            and not self.runtime.is_symlink()
+        )
+        conflicts = [
+            home / ".config/systemd/user/asb-openclaw.service",
+            Path("/etc/systemd/user/openclaw-gateway.service"),
+            Path("/etc/systemd/system/openclaw-gateway.service"),
+        ]
+        if not managed:
+            conflicts.extend([self.runtime, self.launcher, self.unit])
+        else:
+            if (
+                not self.launcher.is_symlink()
+                or self.launcher.readlink() != self.wrapper
+            ):
+                conflicts.append(self.launcher)
+            if not self._owned_service():
+                conflicts.append(self.unit)
+            conflicts.extend(
+                path for path in (self.wrapper, self.config) if path.is_symlink()
+            )
+        for path in conflicts:
+            if os.path.lexists(path):
+                raise WorkloadError(
+                    f"Found independent OpenClaw installation at {path}."
+                )
+        self._check_native_unit()
+        launcher = shutil.which("openclaw")
+        if launcher and Path(launcher) != self.launcher:
+            raise WorkloadError(f"Found independent OpenClaw launcher at {launcher}.")
+
+    def install(self, *, check_only: bool = False) -> None:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.directory / "install.lock").open("a") as lock:
             try:
@@ -94,29 +173,60 @@ class Workload:
                 raise WorkloadError(
                     "An OpenClaw installation is still running. Retry after it exits."
                 ) from error
+            self.preflight()
+            if not check_only and self.pending.exists() and self.unit.is_file():
+                self._record_service(self.unit)
+                self.pending.unlink()
+            if _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}"):
+                if not self.unit.exists():
+                    raise WorkloadError(
+                        f"An independent service is using port {_PORT}."
+                    )
+                if not check_only:
+                    if not self.launcher.exists() and self.wrapper.is_file():
+                        self._verify_listener(self.service_group())
+                        self._link_launcher()
+                    self._version()
+                    self.verify_gateway(self.service_group())
+                return
+            if check_only:
+                return
+            if not self.runtime.exists():
+                self.runtime.mkdir(mode=0o700)
+                self.marker.touch()
             self._install(lock.fileno())
+            self.activate()
+
+    def _link_launcher(self) -> None:
+        self.launcher.parent.mkdir(parents=True, exist_ok=True)
+        if not self.launcher.is_symlink():
+            self.launcher.symlink_to(self.wrapper)
 
     def _install(self, lock_fd: int) -> None:
-        try:
-            self._runtime_versions()
-        except (OSError, WorkloadError, subprocess.TimeoutExpired):
+        installing = (
+            not self.wrapper.is_file() or self.marker.read_text() != "installed"
+        )
+        if installing:
             self._install_runtime(lock_fd)
-            self._runtime_versions()
-
-        self.state.mkdir(mode=0o700, exist_ok=True)
-        if not self.config.exists():
-            config = {
-                "agents": {"defaults": {"workspace": str(self.state / "workspace")}},
-                "gateway": {
-                    "mode": "local",
-                    "bind": "loopback",
-                    "auth": {"mode": "token", "token": secrets.token_hex(32)},
-                },
-            }
-            _write_private(self.config, json.dumps(config, indent=2) + "\n")
-
-        self.unit.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _write_private(self.unit, self._unit_content())
+        self._link_launcher()
+        if self._version() != OPENCLAW_VERSION and installing:
+            raise WorkloadError(f"Expected OpenClaw {OPENCLAW_VERSION}.")
+        if installing:
+            self.marker.write_text("installed")
+        if self.config.is_file():
+            return
+        config = {
+            "gateway": {
+                "mode": "local",
+                "bind": "loopback",
+                "port": _PORT,
+                "auth": {"mode": "token", "token": secrets.token_hex(32)},
+            },
+        }
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.runtime) as file:
+            json.dump(config, file)
+            file.flush()
+            os.link(file.name, self.config)
 
     def _install_runtime(self, lock_fd: int) -> None:
         # Keep the official versioned installer and its shared policy together.
@@ -164,8 +274,6 @@ class Workload:
                     self.runtime,
                     "--version",
                     OPENCLAW_VERSION,
-                    "--node-version",
-                    NODE_VERSION,
                 ],
                 cwd=directory,
                 env={
@@ -185,59 +293,70 @@ class Workload:
                     f"OpenClaw installer exited with {result.returncode}."
                 )
 
-    def _unit_content(self) -> str:
-        # All runtime, configuration, and probe paths are resolved by the service.
-        prefix = f"%h/{_WORKLOAD}"
-        runtime = f"{prefix}/runtime"
-        wrapper = f"{runtime}/bin/openclaw"
-        node = f"{runtime}/tools/node-v{NODE_VERSION}/bin/node"
-        version = OPENCLAW_VERSION.replace(".", "[.]")
-        check_version = (
-            f'test "$$({node} --version)" = v{NODE_VERSION} && '
-            f'{wrapper} --version | /usr/bin/grep -Eq "^OpenClaw {version}( |$$)"'
-        )
-        check_ready = (
-            "/usr/bin/curl --noproxy '*' --silent --fail --retry 30 "
-            "--retry-connrefused --retry-delay 2 --retry-max-time 75 "
-            f"--max-time 2 --output /dev/null {_READY_URL}"
-        )
-        return f"""\
-[Unit]
-Description=ASB OpenClaw gateway
-After=network.target
-
-[Service]
-Type=exec
-Environment=OPENCLAW_STATE_DIR={prefix}/state
-Environment=OPENCLAW_CONFIG_PATH={prefix}/state/openclaw.json
-Environment=PATH={runtime}/tools/node-v{NODE_VERSION}/bin:/usr/bin:/bin
-WorkingDirectory={prefix}/state
-UMask=0077
-ExecStartPre=/bin/bash -o pipefail -c '{check_version}'
-ExecStart={wrapper} gateway run --bind loopback --port {_PORT}
-ExecStartPost={check_ready}
-Restart=on-failure
-RestartSec=5s
-TimeoutStartSec=90s
-
-[Install]
-WantedBy=default.target
-"""
+    def start_service(self) -> None:
+        if not self.unit.exists():
+            self.receipt.unlink(missing_ok=True)
+            self.pending.touch()
+            _run(self.launcher, "gateway", "install", timeout=90)
+            if self.unit.is_symlink() or not self.unit.is_file():
+                raise WorkloadError("Native gateway service was not installed.")
+            self._record_service(self.unit)
+            self.pending.unlink()
+        _run(self.launcher, "gateway", "start", timeout=90)
 
     def activate(self) -> None:
-        try:
-            _run(*_SYSTEMCTL, "daemon-reload", timeout=15)
-            _run(*_SYSTEMCTL, "enable", _UNIT, timeout=15)
-            _run(*_SYSTEMCTL, "restart", _UNIT, timeout=100)
-        except (WorkloadError, subprocess.TimeoutExpired) as error:
-            raise WorkloadError(
-                "Gateway service failed to start. On the guest run "
-                "'journalctl --user -u asb-openclaw.service' as agent."
-            ) from error
+        self.start_service()
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                self.verify_gateway(self.service_group())
+                return
+            except (WorkloadError, OSError, subprocess.TimeoutExpired):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(2)
 
-    def observe(self) -> str | None:
-        if not self.unit.exists():
-            return None
+    def status(self) -> dict:
+        try:
+            self.preflight()
+        except WorkloadError as error:
+            return {
+                "installed": None,
+                "version": None,
+                "passed": None,
+                "detail": str(error),
+            }
+        try:
+            self.runtime.lstat()
+        except FileNotFoundError:
+            return {
+                "installed": False,
+                "version": None,
+                "passed": None,
+                "detail": "Not installed",
+            }
+        version = None
+        try:
+            version = self._version()
+            if not self.unit.is_file():
+                raise WorkloadError("Gateway service is missing.")
+            self.verify_gateway(self.service_group())
+        except (OSError, subprocess.TimeoutExpired, WorkloadError) as error:
+            return {
+                "installed": True,
+                "version": version,
+                "passed": False,
+                "detail": str(error),
+            }
+        return {
+            "installed": True,
+            "version": version,
+            "passed": True,
+            "detail": f"OpenClaw {version} · agent · loopback port {_PORT}"
+            " · enabled at boot",
+        }
+
+    def service_group(self) -> str:
         if (
             _run("/usr/bin/loginctl", "show-user", "agent", "-p", "Linger", "--value")
             != "yes"
@@ -258,16 +377,25 @@ WantedBy=default.target
             or service.get("ActiveState") != "active"
         ):
             raise WorkloadError("Gateway service is inactive or its unit path differs.")
-        self._runtime_versions()
-        self._verify_listener(service["ControlGroup"])
+        return service.get("ControlGroup", "")
+
+    def verify_gateway(self, cgroup: str) -> None:
+        self._verify_listener(cgroup)
         opener = request.build_opener(request.ProxyHandler({}))
         with opener.open(_READY_URL, timeout=3) as response:
-            if response.status != 200:
+            try:
+                status = json.load(response)
+            except ValueError as error:
+                raise WorkloadError("Invalid gateway readiness response.") from error
+            if (
+                response.status != 200
+                or not isinstance(status, dict)
+                or status.get("ready") is not True
+            ):
                 raise WorkloadError("The OpenClaw readiness endpoint is unhealthy.")
-        return (
-            f"OpenClaw {OPENCLAW_VERSION} · Node v{NODE_VERSION} · agent · "
-            f"loopback port {_PORT} · enabled at boot"
-        )
+        _run(self.launcher, "gateway", "health", timeout=25)
+        if not _run(self.launcher, "logs", "--limit", "1", "--plain", timeout=25):
+            raise WorkloadError("No OpenClaw logs returned.")
 
     def _verify_listener(self, cgroup: str) -> None:
         listeners = _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}").splitlines()
@@ -275,48 +403,188 @@ WantedBy=default.target
             raise WorkloadError("Gateway is not listening.")
         for listener in listeners:
             address = listener.split()[3]
-            pid = re.search(r"\bpid=([0-9]+)", listener)
-            if address not in (f"127.0.0.1:{_PORT}", f"[::1]:{_PORT}") or pid is None:
+            pids = re.findall(r"\bpid=([0-9]+)", listener)
+            if address not in (f"127.0.0.1:{_PORT}", f"[::1]:{_PORT}") or not pids:
                 raise WorkloadError(
                     "Expected the agent gateway to listen on loopback only."
                 )
-            process = Path("/proc") / pid[1]
-            environment = set((process / "environ").read_bytes().split(b"\0"))
-            if (
-                process.stat().st_uid != os.getuid()
-                or (process / "exe").resolve(strict=True)
-                != self.node.resolve(strict=True)
-                or not cgroup
-                or f"0::{cgroup}" not in (process / "cgroup").read_text().splitlines()
-                or os.fsencode(f"OPENCLAW_STATE_DIR={self.state}") not in environment
-                or os.fsencode(f"OPENCLAW_CONFIG_PATH={self.config}") not in environment
-            ):
-                raise WorkloadError(
-                    "Gateway listener is outside the expected service runtime."
-                )
+            for pid in pids:
+                process = Path("/proc") / pid
+                if process.stat().st_uid != os.getuid() or not self.owns_process(
+                    process, cgroup
+                ):
+                    raise WorkloadError(
+                        "Gateway listener is outside the expected service runtime."
+                    )
+
+    def owns_process(self, process: Path, cgroup: str) -> bool:
+        return (
+            bool(cgroup)
+            and f"0::{cgroup}" in (process / "cgroup").read_text().splitlines()
+        )
+
+
+class RunitWorkload(Workload):
+    def __init__(self) -> None:
+        super().__init__()
+        self.unit = Path.home() / "services/openclaw/run"
+
+    def _check_native_unit(self) -> None:
+        unit = Path.home() / ".config/systemd/user" / _UNIT
+        if os.path.lexists(unit):
+            raise WorkloadError(f"Found independent OpenClaw service at {unit}.")
+
+    def _owned_service(self) -> bool:
+        return self.receipt.is_file() and super()._owned_service()
+
+    def preflight(self) -> None:
+        super().preflight()
+        service = self.unit.parent
+        if (
+            service.parent.is_symlink()
+            or service.is_symlink()
+            or (os.path.lexists(service) and not self.unit.is_file())
+        ):
+            raise WorkloadError(f"Found independent runit service at {service}.")
+
+    def _create_service(self, service: Path) -> None:
+        with tempfile.TemporaryDirectory(dir=service.parent, prefix=".asb-") as temp:
+            staging = Path(temp) / "openclaw"
+            log = staging / "log"
+            (log / "main").mkdir(parents=True, exist_ok=True)
+            (log / "run").write_text("#!/bin/sh\nexec /usr/bin/svlogd -tt main\n")
+            (log / "run").chmod(0o700)
+            (staging / "run").write_text(
+                "#!/bin/sh\n"
+                "exec 2>&1\n"
+                'cd "$HOME"\n'
+                "export OPENCLAW_SUPERVISOR_MODE=external\n"
+                'export PATH="$HOME/.local/bin:$PATH"\n'
+                f'exec "{self.launcher}" gateway run --bind loopback --port {_PORT}\n'
+            )
+            (staging / "run").chmod(0o700)
+            self._record_service(staging / "run")
+            staging.rename(service)
+
+    def start_service(self) -> None:
+        service = self.unit.parent
+        if not self.unit.exists():
+            self._create_service(service)
+        for _ in range(15):
+            if (service / "supervise/ok").exists():
+                break
+            time.sleep(1)
+        _run("/usr/bin/sv", "up", service, timeout=15)
+
+    def service_group(self) -> str:
+        status = _run("/usr/bin/sv", "status", self.unit.parent, timeout=5)
+        match = re.match(r"run: [^;]*: \(pid (\d+)\)", status)
+        if not match or "want down" in status or (self.unit.parent / "down").exists():
+            raise WorkloadError("The runit gateway service is not running or enabled.")
+        return match[1]
+
+    def owns_process(self, process: Path, supervisor_pid: str) -> bool:
+        while process.name not in ("0", "1"):
+            if process.name == supervisor_pid:
+                return True
+            status = (process / "status").read_text()
+            parent = re.search(r"^PPid:\s+(\d+)", status, re.MULTILINE)
+            if not parent:
+                return False
+            process = Path("/proc") / parent[1]
+        return False
+
+
+def read_logs(workload: Workload, *options: str) -> int:
+    supervisor = "runit" if isinstance(workload, RunitWorkload) else "systemd"
+    home = Path.home()
+    try:
+        config = json.loads((home / ".openclaw/openclaw.json").read_text())
+        token = config["gateway"]["auth"]["token"]
+        if not isinstance(token, str) or not token:
+            raise ValueError
+    except (OSError, KeyError, TypeError, ValueError):
+        token = None
+
+    def show(command, destination):
+        try:
+            with subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                errors="replace",
+            ) as process:
+                try:
+                    for line in process.stdout:
+                        print(
+                            line.replace(token, "[redacted]") if token else line,
+                            end="",
+                            file=destination,
+                            flush=True,
+                        )
+                    if process.wait() in (-signal.SIGINT, 130):
+                        raise KeyboardInterrupt
+                    return process.returncode == 0
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        except OSError:
+            return False
+
+    if options:
+        # The host holds stdin open only while the SSH or Docker client is alive.
+        def watch_disconnect():
+            if not os.read(0, 1):
+                os.kill(os.getpid(), signal.SIGINT)
+
+        threading.Thread(target=watch_disconnect, daemon=True).start()
+
+    if token:
+        try:
+            workload.preflight()
+            if workload.unit.is_file() and workload.launcher.is_symlink():
+                workload.service_group()
+                _run(workload.launcher, "gateway", "health", timeout=25)
+                if show([workload.launcher, "logs", "--plain", *options], sys.stdout):
+                    return 0
+        except (OSError, WorkloadError, subprocess.TimeoutExpired):
+            pass
+    print(f"Gateway logs unavailable. {supervisor} startup output:", file=sys.stderr)
+    journal = [
+        "journalctl",
+        "--user",
+        "-u",
+        "openclaw-gateway.service",
+        "-n",
+        "100",
+        "--no-pager",
+    ]
+    if supervisor == "runit":
+        journal = ["tail", "-n", "100", home / "services/openclaw/log/main/current"]
+    if not show(journal, sys.stderr):
+        print("Startup output unavailable.", file=sys.stderr)
+    return 1
 
 
 def main(action: str) -> int:
     try:
-        workload = Workload()
-        if action == "install":
+        os.umask(0o077)
+        workload = RunitWorkload() if sys.argv[2:3] == ["docker"] else Workload()
+        if action == "logs":
+            try:
+                return read_logs(workload, *sys.argv[3:])
+            except KeyboardInterrupt:
+                return 130
+        if action == "status":
+            print(json.dumps(workload.status()))
+        elif action == "install":
             workload.install()
-        elif action == "activate":
-            workload.activate()
+        elif action == "preflight":
+            workload.install(check_only=True)
         else:
-            detail = workload.observe()
-            print(
-                json.dumps(
-                    {
-                        "passed": True if detail is not None else None,
-                        "detail": detail or "OpenClaw has not been installed.",
-                    }
-                )
-            )
+            raise WorkloadError("Unknown workload action.")
     except (OSError, subprocess.TimeoutExpired, WorkloadError) as error:
-        if action == "observe":
-            print(json.dumps({"passed": False, "detail": str(error)}))
-            return 0
         print(error, file=sys.stderr)
         return 1
     return 0

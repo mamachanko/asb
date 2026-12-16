@@ -59,6 +59,7 @@ class Docker:
                 "Config": {
                     "Labels": labels,
                     "Image": machine.IMAGE,
+                    "Cmd": command[command.index(machine.IMAGE) + 1 :],
                     "User": "1001:1001",
                 },
                 "State": {"Status": "created", "Running": False},
@@ -509,6 +510,16 @@ def test_shell_requires_opt_in_start_and_inherits_stdin(inventory, docker, monke
     with pytest.raises(machine.MachineError, match="--start"):
         machine.machine_shell(record, start=False, terminal=False)
 
+    def gateway_status(args, **kwargs):
+        assert args[:4] == ["docker", "--context", TARGET.context, "exec"]
+        assert args[-1].endswith(" status docker")
+        absent = dict(
+            installed=False, version=None, passed=None, detail="Not installed"
+        )
+        return subprocess.CompletedProcess(args, 0, json.dumps(absent), "")
+
+    monkeypatch.setattr(subprocess, "run", gateway_status)
+
     def shell(args, **kwargs):
         assert args[:3] == ["docker", "--context", TARGET.context]
         assert "--interactive" in args
@@ -544,6 +555,15 @@ def test_docker_cli_shell_uses_the_requested_role(
     )
 
     assert result.exit_code == 0, result.output
+    path_env = (
+        []
+        if options
+        else [
+            "--env",
+            "PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin:"
+            "/usr/local/sbin:/usr/sbin:/sbin",
+        ]
+    )
     assert calls == [
         [
             "docker",
@@ -551,6 +571,7 @@ def test_docker_cli_shell_uses_the_requested_role(
             TARGET.context,
             "exec",
             "--interactive",
+            *path_env,
             "--user",
             user,
             "--env",
@@ -1147,3 +1168,116 @@ def test_interrupted_docker_setup_resumes_same_container(
     assert resumed.provider_id == record.provider_id
     assert resumed.step == "ready"
     assert len(docker.allocations()) == 1
+
+
+def simulated_log_command(args, home):
+    import sys
+
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    program, *options = args[args.index("python3") + 2 :]
+    program = program.replace("/home/agent", str(home))
+    return [sys.executable, "-c", simulation.read_text() + "\n" + program, *options]
+
+
+@pytest.fixture
+def docker_logs(inventory, docker, monkeypatch):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    home = inventory.root
+    config = home / ".openclaw/openclaw.json"
+    config.parent.mkdir()
+    config.write_text('{"gateway":{"auth":{"token":"guest-only-secret"}}}')
+    launcher = home / ".local/bin/openclaw"
+    launcher.parent.mkdir(parents=True)
+    import hashlib
+
+    wrapper = home / ".openclaw/bin/openclaw"
+    wrapper.parent.mkdir()
+    wrapper.touch(mode=0o755)
+    launcher.symlink_to(wrapper)
+    (config.parent / ".asb-managed").touch()
+    unit = home / "services/openclaw/run"
+    unit.parent.mkdir(parents=True)
+    unit.touch()
+    receipt = home / ".local/share/asb/openclaw/service.sha256"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(hashlib.sha256(b"").hexdigest())
+    original_call = subprocess.call
+
+    def execute(args, *, env, stdin):
+        assert args[:4] == ["docker", "--context", "recorded", "exec"]
+        assert args[args.index("--user") + 1] == "agent"
+        return original_call(
+            simulated_log_command(args, home),
+            env=dict(env, HOME=str(home)),
+            stdin=stdin,
+        )
+
+    monkeypatch.setattr(subprocess, "call", execute)
+    return ["openclaw", "--project", str(home), "logs", record.id], launcher
+
+
+def test_gateway_logs_failed_native_shows_safe_runit(docker_logs, tmp_path, capfd):
+    args, launcher = docker_logs
+    launcher.write_text("#!/bin/sh\nexit 1\n")
+    log = tmp_path / "services/openclaw/log/main/current"
+    log.parent.mkdir(parents=True)
+    log.write_text("bind failed guest-only-secret\n")
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 1
+    output = capfd.readouterr()
+    assert "runit" in output.err
+    assert "bind failed" in output.err
+    assert "guest-only-secret" not in output.err + output.out + result.output
+
+
+def test_gateway_logs_stopped_machine_stays_stopped(docker_logs, docker):
+    args, _ = docker_logs
+    container = next(iter(docker.containers.values()))
+    container["State"] = {"Status": "exited", "Running": False}
+    docker.calls.clear()
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 1
+    assert "stopped" in result.stderr
+    assert "--start" not in result.stderr
+    assert not any("start" in call or "exec" in call for call in docker.calls)
+
+
+def test_gateway_logs_follow_interrupt_skips_fallback(docker_logs, capfd):
+    args, launcher = docker_logs
+    launcher.write_text(
+        '#!/bin/sh\ntest "$*" = "logs --plain --follow" || exit 1\n'
+        "echo ready\nkill -INT $$\n"
+    )
+    result = CliRunner().invoke(app, [*args, "--follow"])
+
+    assert result.exit_code == 130
+    output = capfd.readouterr()
+    assert output.out == "ready\n"
+    assert output.err == ""
+
+
+def test_gateway_logs_follow_disconnect_stops_idle_reader(docker_logs, monkeypatch):
+    args, launcher = docker_logs
+    launcher.write_text("#!/bin/sh\necho ready\nexec sleep 5\n")
+
+    def disconnect(args, *, env, **options):
+        command = simulated_log_command(args, launcher.parents[2])
+        with subprocess.Popen(
+            command,
+            env=dict(env, HOME=str(launcher.parents[2])),
+            stdout=subprocess.PIPE,
+            **options,
+        ) as process:
+            try:
+                assert process.stdout.readline() == b"ready\n"
+                process.stdin.close()
+                return process.wait(timeout=2)
+            finally:
+                process.kill()
+
+    monkeypatch.setattr(subprocess, "call", disconnect)
+    result = CliRunner().invoke(app, [*args, "--follow"])
+    assert result.exit_code == 130, result.exception

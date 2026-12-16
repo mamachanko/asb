@@ -4,6 +4,14 @@
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `./scripts/verify` from the repository root. The checkout defaults to Python 3.14. Set `UV_PYTHON=3.12` to verify the minimum supported version.
 
+| Command | Checks |
+| --- | --- |
+| `./scripts/verify` | Run unit checks and Docker integration tests. Start a Linux Docker daemon first. |
+| `./scripts/verify unit` | Guest pins, Ruff, tests including simulated Hetzner, distribution builds and installed CLI smoke tests. No running infrastructure required. |
+| `./scripts/verify integration` | Test the installed CLI in disposable Docker containers. Allow access to the Ubuntu and npm registries. |
+
+CI runs unit checks on both Python versions and integration once on a Docker host. All three commands ignore exported `HCLOUD_TOKEN` values and never provision cloud servers.
+
 Format Python files with `uv run --locked ruff format`. Run `uv lock` after you edit dependencies.
 
 ## Open a pull request
@@ -23,3 +31,15 @@ Import [the main ruleset](.github/rulesets/main.json) under **Settings → Rules
 The **Renovate** workflow runs daily and can be dispatched from Actions. It checks Python dependencies, the uv lockfile, GitHub Actions, and the versions and digests pinned in machine provisioning and guest setup. The workflow refreshes guest asset checksums and the Neovim lockfile when their pins change.
 
 The workflow uses GitHub's built-in token and opens pull requests as `github-actions[bot]`. Enable **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings, then approve pending CI runs from bot pull requests. Apply workflow-file updates with an account that can edit workflows.
+
+## Test on a live Hetzner server
+
+**This test incurs charges.** It accepts the recommended server offer with public IPv4 and IPv6 addresses without asking for confirmation. Charges can continue until you delete the resources.
+
+1. Choose a disposable Hetzner project. Set `HCLOUD_TOKEN` to a token with read and write access to that project.
+2. [Set up OpenTofu and OpenSSH](README.md#create-a-hetzner-cloud-machine).
+3. Start Docker. Run `./scripts/verify integration --hetzner` locally. CI rejects this flag.
+
+The command runs the Docker tests, then creates a Hetzner machine with a temporary inventory and SSH key. It installs OpenClaw, reboots the server, interrupts the gateway, and verifies recovery.
+
+ASB attempts cleanup even if a test fails or you press Ctrl+C. If deletion fails, keep the project directory and run the printed cleanup command with the same token. After a forced exit, check the Hetzner project for remaining servers, firewalls, and primary IPs.

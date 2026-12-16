@@ -1,65 +1,176 @@
-"""Install and independently check OpenClaw over the pinned guest SSH session."""
+"""Install and independently check OpenClaw on a running guest."""
 
 import json
 import shlex
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from importlib.resources import files
 
-from asb.hetzner_guest import GuestSSH
-from asb.hetzner_provision import GuestAccessUnavailable, running_guest_session
+from asb.docker_guest import DockerGuest, check_guest
+from asb.hetzner import cloud_token, get_owned_server, power_on_server
+from asb.hetzner_guest import GuestSSH, GuestSSHError, GuestSSHTransientConnectError
+from asb.hetzner_provision import (
+    GuestAccessUnavailable,
+    owned_guest_session,
+    running_guest_session,
+)
 from asb.machine import MachineError, MachineRecord, ReadinessCheck
 
 GATEWAY = "OpenClaw gateway"
 
 
-def openclaw_session(record: MachineRecord) -> GuestSSH | None:
+def openclaw_session(record: MachineRecord) -> GuestSSH | DockerGuest | None:
+    if record.backend == "docker":
+        return DockerGuest(record)
     try:
         return running_guest_session(record)
     except GuestAccessUnavailable:
         return None
 
 
-def _guest_command(action: str) -> str:
+def start_for_install(record: MachineRecord) -> None:
+    if record.backend == "docker":
+        check_guest(record, start=True)
+        return
+    token = cloud_token()
+    server = get_owned_server(record, token)
+    if server is None or server["status"] != "off":
+        raise MachineError(
+            "The recorded server is no longer off. Check machine status."
+        )
+    owned_guest_session(record, server, token)
+    power_on_server(server["id"], token)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        server = get_owned_server(record, token)
+        if server is None:
+            raise MachineError("The recorded server disappeared during startup.")
+        if server["status"] == "running":
+            ssh = owned_guest_session(record, server, token)
+            try:
+                if ssh.run("agent", "true", timeout=10).returncode == 0:
+                    return
+            except GuestSSHTransientConnectError:
+                pass
+        time.sleep(2)
+    raise MachineError("Timed out waiting for the agent account after startup.")
+
+
+def _guest_command(action: str, *, docker: bool = False) -> str:
     program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
-    return shlex.join(("/usr/bin/python3", "-c", program, action))
+    return shlex.join(
+        ("/usr/bin/python3", "-c", program, action, *(("docker",) if docker else ()))
+    )
 
 
-def install_openclaw(ssh: GuestSSH) -> ReadinessCheck:
-    commands = (
+def install_openclaw(
+    session: GuestSSH | DockerGuest,
+    completed: Callable[[str], None],
+    starting: Callable[[str], None],
+) -> ReadinessCheck:
+    docker = isinstance(session, DockerGuest)
+    commands = [
         (
             "agent",
-            _guest_command("install"),
-            950,
-            "Installing the pinned OpenClaw runtime",
-        ),
-        (
-            "admin",
-            "/usr/bin/sudo -n /usr/bin/loginctl enable-linger agent",
-            30,
-            "Enabling the agent user manager at boot",
-        ),
-        ("agent", _guest_command("activate"), 140, "Starting the OpenClaw gateway"),
-    )
+            _guest_command("install", docker=docker),
+            1300,
+            "Installing and starting OpenClaw",
+        )
+    ]
+    if not docker:
+        commands = [
+            ("agent", _guest_command("preflight"), 30, "Checking OpenClaw ownership"),
+            (
+                "admin",
+                "/usr/bin/sudo -n /usr/bin/loginctl enable-linger agent",
+                30,
+                "Enabling the agent user manager at boot",
+            ),
+            *commands,
+        ]
     for user, command, timeout, stage in commands:
-        result = ssh.run(user, command, timeout=timeout)
+        starting(stage)
+        try:
+            result = session.run(user, command, timeout=timeout)
+        except MachineError as error:
+            raise MachineError(f"{stage}: {error}") from error
         if result.returncode:
             detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
             reason = detail[-1] if detail else f"exit status {result.returncode}"
             raise MachineError(f"{stage}: {reason}")
-    return observe_openclaw(ssh)
-
-
-def observe_openclaw(ssh: GuestSSH) -> ReadinessCheck:
-    result = ssh.run("agent", _guest_command("observe"), timeout=35)
-    if result.returncode:
-        return ReadinessCheck(GATEWAY, False, "Could not check the OpenClaw service.")
+        completed(stage)
+    stage = "Verifying the OpenClaw gateway"
+    starting(stage)
     try:
-        observation = json.loads(result.stdout)
-        passed = observation["passed"]
-        detail = observation["detail"]
-        if (passed is not None and type(passed) is not bool) or not isinstance(
-            detail, str
+        check = probe_gateway(session).check()
+    except MachineError as error:
+        raise MachineError(f"{stage}: {error}") from error
+    if check.passed is not True:
+        raise MachineError(f"{stage}: {check.detail}")
+    completed(stage)
+    return check
+
+
+@dataclass(frozen=True)
+class OpenClawStatus:
+    installed: bool | None
+    version: str | None
+    gateway: str
+    detail: str
+
+    def check(self) -> ReadinessCheck:
+        if self.installed is False:
+            return ReadinessCheck(GATEWAY, None, self.detail)
+        return ReadinessCheck(GATEWAY, self.gateway == "healthy", self.detail)
+
+
+def _unknown(detail: str) -> OpenClawStatus:
+    return OpenClawStatus(None, None, "unknown", detail)
+
+
+def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
+    command = _guest_command("status", docker=isinstance(session, DockerGuest))
+    try:
+        result = session.run("agent", command, timeout=80)
+    except GuestSSHError as error:
+        if not isinstance(error.__cause__, subprocess.TimeoutExpired):
+            raise
+        return _unknown(str(error))
+    if result.returncode:
+        return _unknown("Could not run the gateway check as agent.")
+    try:
+        response = json.loads(result.stdout)
+        installed = response["installed"]
+        version = response["version"]
+        passed = response["passed"]
+        detail = response["detail"]
+        if (
+            (installed is not None and type(installed) is not bool)
+            or (version is not None and not isinstance(version, str))
+            or (installed and type(passed) is not bool)
+            or (not installed and (version is not None or passed is not None))
+            or not isinstance(detail, str)
         ):
             raise ValueError
     except (KeyError, TypeError, ValueError):
-        return ReadinessCheck(GATEWAY, False, "Invalid gateway check response.")
-    return ReadinessCheck(GATEWAY, passed, detail)
+        return _unknown("Invalid gateway check response.")
+    if installed is None:
+        return _unknown(detail)
+    health = {True: "healthy", False: "unhealthy", None: "unknown"}[passed]
+    return OpenClawStatus(installed, version, health, detail)
+
+
+def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
+    if state != "running":
+        return _unknown(f"Machine is not running ({state}).")
+    try:
+        if not record.shell_allowed:
+            return _unknown("Guest access is not verified.")
+        session = openclaw_session(record)
+        if session is None:
+            return _unknown("Guest access is unavailable.")
+        return probe_gateway(session)
+    except MachineError as error:
+        return _unknown(str(error))

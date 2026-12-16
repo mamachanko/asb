@@ -9,7 +9,8 @@ root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 container = json.loads((root / "docker-status.json").read_text())
 
 with (root / "provider-requests").open("a") as trace:
-    print("docker", *sys.argv[1:], file=trace)
+    args = sys.argv[1:4] if "exec" in sys.argv else sys.argv[1:]
+    print("docker", *args, file=trace)
 
 if sys.argv[1:] == ["context", "inspect", "recorded"]:
     print(json.dumps([{"Endpoints": {"docker": {"Host": "unix:///fixture.sock"}}}]))
@@ -22,5 +23,19 @@ else:
         print(container["Id"])
     elif command == ["container", "inspect", container["Id"]]:
         print(json.dumps([container]))
+    elif command[0] == "exec":
+        assert command[command.index("--user") + 1] == "agent"
+        assert container["Id"] in command
+        assert container["State"]["Status"] == "running"
+        print(
+            json.dumps(
+                {
+                    "installed": True,
+                    "version": "2026.11.12",
+                    "passed": True,
+                    "detail": "Gateway is ready.",
+                }
+            )
+        )
     else:
         raise AssertionError(command)
