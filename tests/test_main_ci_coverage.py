@@ -19,17 +19,15 @@ PR = {
 }
 
 
+MARKER = f"Validated PR #19 Git tree {TREE}"
+SUCCESS = {"event": "pull_request", "head_sha": HEAD, "conclusion": "success"}
+
+
 @pytest.mark.parametrize("event", [{}, {"action": "edited", "pull_request": PR}])
 @pytest.mark.parametrize(
     "job, result, step, marker, expected",
     [
-        (
-            "Required checks",
-            "success",
-            "success",
-            f"Validated PR #19 Git tree {TREE}",
-            70,
-        ),
+        ("Required checks", "success", "success", MARKER, 70),
         (
             "Required checks",
             "success",
@@ -44,21 +42,9 @@ PR = {
             f"Validated PR #91 Git tree {TREE}",
             None,
         ),
-        (
-            "Required checks",
-            "success",
-            "skipped",
-            f"Validated PR #19 Git tree {TREE}",
-            None,
-        ),
-        (
-            "Required checks",
-            "cancelled",
-            "success",
-            f"Validated PR #19 Git tree {TREE}",
-            None,
-        ),
-        ("Other", "success", "success", f"Validated PR #19 Git tree {TREE}", None),
+        ("Required checks", "success", "skipped", MARKER, None),
+        ("Required checks", "cancelled", "success", MARKER, None),
+        ("Other", "success", "success", MARKER, None),
     ],
 )
 def test_only_full_success_for_this_pr_and_tree_counts(
@@ -74,8 +60,8 @@ def test_only_full_success_for_this_pr_and_tree_counts(
             assert params["status"] == "success"
             return {
                 "workflow_runs": [
-                    {"id": 71, "run_attempt": 1},
-                    {"id": 70, "run_attempt": 2},
+                    {"id": 71, "run_attempt": 1, **SUCCESS},
+                    {"id": 70, "run_attempt": 2, **SUCCESS},
                 ]
             }
         if path == "actions/runs/71/attempts/1/jobs":
@@ -121,3 +107,22 @@ def test_new_code_and_retargeting_always_run_full_ci(action):
     if action == "edited":
         event["changes"] = {"base": {"ref": {"from": "other"}}}
     assert prior_run(pytest.fail, event, LANDED, TREE) is None
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        dict(SUCCESS, event="push"),
+        dict(SUCCESS, head_sha=LANDED),
+        dict(SUCCESS, conclusion="failure"),
+        dict(SUCCESS, conclusion=None),
+        {},
+    ],
+)
+def test_unverified_runs_never_supply_evidence(run):
+    def get(path, params=None):
+        assert path == "actions/workflows/ci.yml/runs"
+        return {"workflow_runs": [{"id": 70, "run_attempt": 1, **run}]}
+
+    event = {"action": "edited", "pull_request": PR}
+    assert prior_run(get, event, LANDED, TREE) is None

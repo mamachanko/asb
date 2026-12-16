@@ -9,12 +9,13 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `.
 | `./scripts/verify` | Run unit checks and Docker integration tests. Start a Linux Docker daemon first. |
 | `./scripts/verify unit` | Guest pins, Ruff, tests including simulated Hetzner, distribution builds and installed CLI smoke tests. No running infrastructure required. |
 | `./scripts/verify integration` | Test the installed CLI in disposable Docker containers. Allow access to the Ubuntu and npm registries. |
+| `./scripts/verify smoke` | Build and install the wheel, then check the CLI version, help, and JSON diagnostics. |
 
 These commands ignore `HCLOUD_TOKEN`. They never provision cloud servers.
 
-Full CI runs unit checks on both Python versions and integration tests once on a Docker host. Editing a PR title or description still triggers the commit checks. CI can reuse a successful full run for the same PR head and Git tree. Changing the target branch always triggers full CI.
+Full CI runs unit checks on both Python versions and integration tests once on a Docker host. CI always checks the PR title and commit subjects.
 
-After a merge, CI runs `./scripts/verify smoke` if the merged files exactly match a successful full PR run. This builds the wheel and checks the installed CLI. If GitHub cannot confirm a match, CI runs the full suite.
+When you edit a PR description or title, CI can reuse a successful full run for the same PR commit and identical files. After a matching merge, CI runs `./scripts/verify smoke` on `main`. If you change the target branch or GitHub cannot confirm a match, CI runs the full suite.
 
 Format Python files with `uv run --locked ruff format`. Run `uv lock` after you edit dependencies.
 
