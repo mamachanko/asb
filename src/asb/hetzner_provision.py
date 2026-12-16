@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from asb.command_stream import stream_command
@@ -51,6 +52,7 @@ from asb.machine import (
     _atomic_json,
     _save,
 )
+from asb.setup_output import scrub_setup_detail
 from asb.ssh_identity import OperatorKey
 
 _SERVER = "hcloud_server.machine"
@@ -138,6 +140,48 @@ def _write_config(
     )
 
 
+def _tofu_errors(result: subprocess.CompletedProcess[str]) -> Iterator[dict]:
+    for stream in (result.stdout, result.stderr):
+        for line in stream.splitlines():
+            if not line.lstrip().startswith("{"):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "diagnostic":
+                continue
+            diagnostic = event.get("diagnostic")
+            if (
+                isinstance(diagnostic, dict)
+                and diagnostic.get("severity") == "error"
+                and isinstance(diagnostic.get("summary"), str)
+                and diagnostic["summary"].strip()
+            ):
+                yield diagnostic
+
+
+def _tofu_reason(stderr: str, errors: Iterable[dict]) -> str:
+    for diagnostic in errors:
+        address = diagnostic.get("address")
+        prefix = f"{address}: " if address in (_SERVER, _FIREWALL) else ""
+        parts = []
+        for field in ("summary", "detail"):
+            value = diagnostic.get(field)
+            if isinstance(value, str) and value.strip():
+                text = scrub_setup_detail(value.strip().splitlines()[0])
+                if text and text not in parts:
+                    parts.append(text)
+        if parts:
+            reason = " — ".join(parts)[:400].rstrip(".")
+            return f" {prefix}{reason}."
+    # Plain CLI errors can be followed by configuration excerpts.
+    for line in stderr.splitlines():
+        if line.strip().startswith("Error:"):
+            return " " + scrub_setup_detail(line)[:400].rstrip(".") + "."
+    return ""
+
+
 class _OpenTofu:
     def __init__(
         self, record: MachineRecord, token: str, progress: SetupProgress | None
@@ -215,9 +259,9 @@ class _OpenTofu:
         result = self._run(*args, timeout=timeout)
         if result.returncode:
             raise MachineError(
-                f"OpenTofu {args[0]} failed (exit {result.returncode}) "
-                f"in {self.directory}. "
-                "Check OpenTofu, the provider connection and token permissions."
+                f"OpenTofu {args[0]} failed (exit {result.returncode})."
+                f"{_tofu_reason(result.stderr, _tofu_errors(result))} "
+                f"Check the OpenTofu workspace at {self.directory}."
             )
         return result.stdout
 
@@ -286,26 +330,15 @@ class _OpenTofu:
         result = self._run("apply", "-input=false", "-json", _PLAN, timeout=600)
         if result.returncode == 0:
             return True
-        for line in result.stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict) or event.get("type") != "diagnostic":
-                continue
-            diagnostic = event.get("diagnostic", {})
-            if (
-                isinstance(diagnostic, dict)
-                and isinstance(diagnostic.get("summary"), str)
-                and diagnostic.get("severity") == "error"
-                and diagnostic.get("address") == _SERVER
-                and re.search(
-                    r"\(resource_unavailable(?:,|\))", diagnostic.get("summary", "")
-                )
+        errors = list(_tofu_errors(result))
+        for diagnostic in errors:
+            if diagnostic.get("address") == _SERVER and re.search(
+                r"\(resource_unavailable(?:,|\))", diagnostic["summary"]
             ):
                 return False
         raise MachineError(
-            f"OpenTofu apply exited with status {result.returncode}. "
+            f"OpenTofu apply exited with status {result.returncode}."
+            f"{_tofu_reason(result.stderr, errors)} "
             "Resume to locate the machine in the original Hetzner project."
         )
 

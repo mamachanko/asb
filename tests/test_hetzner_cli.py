@@ -3335,3 +3335,39 @@ def test_billable_driver_recovers_lost_apply_response(
     assert cloud["applies"] == 1
     assert cloud["servers"] == cloud["firewalls"] == cloud["primary_ips"] == []
     assert json.loads((tmp_path / "guest.json").read_text())["commands"] == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("apply-diagnostic", "connection reset by peer"),
+        ("plan-diagnostic", "rate_limit_exceeded"),
+        ("init-diagnostic", "Failed to install provider"),
+    ],
+)
+def test_tofu_diagnostic_survives_in_status_without_secrets(
+    subprocess_cloud, mode, reason
+):
+    asb, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": mode}))
+    code, transcript, _ = asb(
+        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
+    )
+    assert code == 1, transcript
+    assert reason in transcript
+    if mode == "apply-diagnostic":
+        assert "Resume with:" in transcript
+    else:
+        assert "Review and confirm" in transcript
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stderr
+    detail = json.loads(stdout)["setup_detail"]
+    assert reason in detail
+    if mode == "apply-diagnostic":
+        assert "hcloud_server.machine" in detail
+        assert "Server creation failed" in detail
+    (record,) = (cloud_file.parent / ".asb/machines").glob("*.json")
+    for secret in ("fixture-token", "private-value", "ignore-me", "secret.example"):
+        assert secret not in transcript + stdout + stderr + record.read_text()
+    assert len(json.loads(record.read_text())["error"]) < 600
