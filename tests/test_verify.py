@@ -9,7 +9,7 @@ def verify(
     tmp_path: Path, *args: str, docker: str = "exit 1", env=None
 ) -> subprocess.CompletedProcess[str]:
     uv = """
-if [ "$3" = pytest ]; then
+if [ "$3" = pytest ] || [ "$1" = build ]; then
     echo "Docker=$ASB_TEST_DOCKER Token=${HCLOUD_TOKEN-unset}"
     echo "$@"
     exit 99
@@ -77,3 +77,11 @@ def test_local_hetzner_requires_flag_and_credentials(tmp_path, env, reason):
         assert result.returncode == 99
         assert "Docker=1 Token=fixture-token" in result.stdout
         assert "--hetzner" in result.stdout
+
+
+def test_smoke_builds_only_the_wheel_without_live_providers(tmp_path):
+    result = verify(tmp_path, "smoke")
+    assert result.returncode == 99
+    assert "Docker= Token=unset" in result.stdout
+    assert "build --no-sources" in result.stdout
+    assert "--wheel" in result.stdout

@@ -34,6 +34,12 @@ def find_successful_pr_run(get, pull_request, tree):
     }
     runs = get("actions/workflows/ci.yml/runs", query)["workflow_runs"]
     for run in runs:
+        if (
+            run.get("event") != "pull_request"
+            or run.get("head_sha") != query["head_sha"]
+            or run.get("conclusion") != "success"
+        ):
+            continue
         run_id, attempt = run["id"], run["run_attempt"]
         jobs = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs")["jobs"]
         for job in jobs:
