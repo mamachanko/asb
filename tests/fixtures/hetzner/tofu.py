@@ -38,6 +38,46 @@ def bind(address, resource_id):
     save_state()
 
 
+if cloud["mode"] == f"{operation}-diagnostic":
+    if operation == "init":
+        print("Error: Failed to install provider", file=sys.stderr)
+        print("password=private-value", file=sys.stderr)
+        sys.exit(1)
+    print("malformed ignore-me")
+    print(
+        json.dumps(
+            {
+                "type": "diagnostic",
+                "diagnostic": {"severity": "warning", "summary": "ignore-me"},
+            }
+        )
+    )
+    print(
+        json.dumps(
+            {"type": "diagnostic", "diagnostic": {"severity": "error", "summary": None}}
+        )
+    )
+    diagnostic = {
+        "severity": "error",
+        "address": server_address,
+        "summary": "Server creation failed"
+        if operation == "apply"
+        else "Request failed (rate_limit_exceeded, 123)",
+        "detail": (
+            "connection reset by peer fixture-token https://secret.example"
+            + " more" * 150
+            + "\npassword=private-value"
+        )
+        if operation == "apply"
+        else "Authorization: Bearer private-value",
+        "snippet": {"code": "ignore-me"},
+    }
+    print(
+        json.dumps({"type": "diagnostic", "diagnostic": diagnostic}),
+        file=sys.stderr if operation == "plan" else sys.stdout,
+    )
+    sys.exit(1)
+
 if operation == "plan" and "-destroy" in args:
     changes = []
     for resource in resources:
