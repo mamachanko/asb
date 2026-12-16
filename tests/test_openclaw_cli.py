@@ -788,3 +788,39 @@ def test_gateway_timeout_preserves_verified_ssh(verified_machine, monkeypatch):
     assert "PASS  SSH as agent" in result.stdout, result.output
     assert "FAIL  OpenClaw gateway" in result.stdout
     assert "timed out" in result.stdout
+
+
+def test_native_start_skips_already_active_service(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    (simulated_agent / "auto-start").touch()
+    (simulated_agent / "fail-start").touch()
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(record.root), "install", record.name]
+    )
+    assert result.exit_code == 0, result.output
+    assert (simulated_agent / "health").exists()
+    assert (simulated_agent / "logs").exists()
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_native_start_timeout_checks_service(
+    verified_machine, simulated_agent, running
+):
+    record, _, _ = verified_machine
+    (simulated_agent / "timeout-start").touch()
+    if not running:
+        (simulated_agent / "oom").touch()
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(record.root), "install", record.name]
+    )
+    assert "guest-local-secret" not in result.output
+    if running:
+        assert result.exit_code == 0, result.output
+        assert (simulated_agent / "health").exists()
+        assert (simulated_agent / "logs").exists()
+    else:
+        assert result.exit_code == 1
+        assert "gateway start timed out" in result.stderr
+        assert "oom-kill" in result.stderr
+        assert "NRestarts=3" in result.stderr
+        assert "gateway is ready" not in result.stdout
