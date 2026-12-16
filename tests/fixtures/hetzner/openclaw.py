@@ -49,6 +49,8 @@ def simulate(args, **options):
             )
             (home / "proc/123").mkdir(parents=True)
             (home / "proc/123/cgroup").write_text("0::/gateway")
+            if (home / "auto-start").exists():
+                (home / "starts").touch()
             if (home / "interrupt").exists():
                 import os
 
@@ -65,6 +67,11 @@ def simulate(args, **options):
     if command == "/usr/bin/systemctl" and "show" in args:
         if (home / "vendor-unit").exists():
             return "FragmentPath=/usr/lib/systemd/user/openclaw-gateway.service"
+        if (home / "oom").exists():
+            return (
+                f"FragmentPath={unit}\nUnitFileState=enabled\nActiveState=failed\n"
+                "Result=oom-kill\nNRestarts=3\nEnvironment=guest-local-secret"
+            )
         active = "active" if (home / "starts").exists() else "inactive"
         return (
             f"FragmentPath={unit}\nUnitFileState=enabled\n"
@@ -93,6 +100,12 @@ def run(args, **options):
         partial.parent.mkdir()
         partial.touch()
         return subprocess.CompletedProcess(args, 8, "", "")
+    if args[1:] == ("gateway", "start") and (home / "timeout-start").exists():
+        if not (home / "oom").exists():
+            (home / "starts").touch()
+        raise subprocess.TimeoutExpired(
+            args, options["timeout"], stderr=b"guest-local-secret"
+        )
     if args[1:] == ("gateway", "start") and (home / "fail-start").exists():
         return subprocess.CompletedProcess(args, 7, "", "")
     return subprocess.CompletedProcess(args, 0, simulate(args, **options), "")
@@ -108,7 +121,7 @@ class Ready(BytesIO):
 subprocess.run = run
 request.build_opener = lambda *args: Ready()
 
-if (home / "shared").exists():
+if (home / "shared").exists() or (home / "oom").exists():
     time.monotonic = iter([0, 1000]).__next__
 
 if (home / "interrupt-runit").exists():

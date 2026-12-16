@@ -120,12 +120,7 @@ class Workload:
         )
 
     def _check_native_unit(self) -> None:
-        properties = _run(
-            *_SYSTEMCTL, "show", _UNIT, "--property", "FragmentPath", timeout=10
-        )
-        fragment = dict(line.split("=", 1) for line in properties.splitlines()).get(
-            "FragmentPath"
-        )
+        fragment = self._native_service().get("FragmentPath")
         if fragment and fragment != str(self.unit):
             raise WorkloadError(f"Found independent OpenClaw service at {fragment}.")
 
@@ -293,7 +288,18 @@ class Workload:
                     f"OpenClaw installer exited with {result.returncode}."
                 )
 
-    def start_service(self) -> None:
+    def _native_service(self) -> dict[str, str]:
+        properties = _run(
+            *_SYSTEMCTL,
+            "show",
+            _UNIT,
+            "--property",
+            "FragmentPath,UnitFileState,ActiveState,ControlGroup,Result,NRestarts",
+            timeout=10,
+        )
+        return dict(line.split("=", 1) for line in properties.splitlines())
+
+    def start_service(self) -> str | None:
         if not self.unit.exists():
             self.receipt.unlink(missing_ok=True)
             self.pending.touch()
@@ -302,17 +308,29 @@ class Workload:
                 raise WorkloadError("Native gateway service was not installed.")
             self._record_service(self.unit)
             self.pending.unlink()
-        _run(self.launcher, "gateway", "start", timeout=90)
+        service = self._native_service()
+        if service.get("FragmentPath") != str(self.unit):
+            raise WorkloadError("Gateway service unit path differs.")
+        if service.get("ActiveState") == "active":
+            return None
+        try:
+            _run(self.launcher, "gateway", "start", timeout=90)
+        except subprocess.TimeoutExpired:
+            # The systemd job can outlive the client that submitted it.
+            return "OpenClaw gateway start timed out after 90 seconds."
+        return None
 
     def activate(self) -> None:
-        self.start_service()
+        start_warning = self.start_service()
         deadline = time.monotonic() + 90
         while True:
             try:
                 self.verify_gateway(self.service_group())
                 return
-            except (WorkloadError, OSError, subprocess.TimeoutExpired):
+            except (WorkloadError, OSError, subprocess.TimeoutExpired) as error:
                 if time.monotonic() >= deadline:
+                    if start_warning:
+                        raise WorkloadError(f"{start_warning} {error}") from error
                     raise
                 time.sleep(2)
 
@@ -362,21 +380,18 @@ class Workload:
             != "yes"
         ):
             raise WorkloadError("The agent user manager is not enabled at boot.")
-        properties = _run(
-            *_SYSTEMCTL,
-            "show",
-            _UNIT,
-            "--property",
-            "FragmentPath,UnitFileState,ActiveState,ControlGroup",
-        )
-        service = dict(line.split("=", 1) for line in properties.splitlines())
+        service = self._native_service()
         if service.get("UnitFileState") != "enabled":
             raise WorkloadError("Gateway service is not enabled.")
-        if (
-            service.get("FragmentPath") != str(self.unit)
-            or service.get("ActiveState") != "active"
-        ):
-            raise WorkloadError("Gateway service is inactive or its unit path differs.")
+        if service.get("FragmentPath") != str(self.unit):
+            raise WorkloadError("Gateway service unit path differs.")
+        if service.get("ActiveState") != "active":
+            state = " ".join(
+                f"{key}={service[key]}"
+                for key in ("ActiveState", "Result", "NRestarts")
+                if key in service
+            )
+            raise WorkloadError(f"Gateway service is inactive. {state}".strip())
         return service.get("ControlGroup", "")
 
     def verify_gateway(self, cgroup: str) -> None:
