@@ -14,7 +14,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Check commits and prior CI results
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.coverage.outputs.reuse }}
+      tree: ${{ steps.coverage.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the pull request title and commit subjects
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            printf '%s\n' "$PR_TITLE"
+            git log --no-merges --format=%s "$BASE_SHA..$HEAD_SHA"
+          } | python3 scripts/check_commit_subjects.py
+      - name: Check whether a successful PR run tested these files
+        id: coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if python3 scripts/main_ci_coverage.py "$tree"; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: github.event_name == 'push' && steps.coverage.outputs.reuse == 'true'
+        with:
+          version: '0.13.14'
+          enable-cache: true
+      - name: Smoke-test the installed wheel
+        if: github.event_name == 'push' && steps.coverage.outputs.reuse == 'true'
+        env:
+          UV_PYTHON: '3.12'
+        run: ./scripts/verify smoke
+
   verify:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     name: Verify (Python ${{ matrix.python }})
     runs-on: ubuntu-slim
     timeout-minutes: 10
@@ -35,6 +86,8 @@ jobs:
       - run: ./scripts/verify unit
 
   docker:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     name: Docker machine (installed wheel)
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -51,41 +104,28 @@ jobs:
       - name: Exercise the installed wheel against Docker
         run: ./scripts/verify integration
 
-  commits:
-    name: Conventional Commits
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check the pull request title and commit subjects
-        shell: bash
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          {
-            printf '%s\n' "$PR_TITLE"
-            git log --no-merges --format=%s "$BASE_SHA..$HEAD_SHA"
-          } | python3 scripts/check_commit_subjects.py
-
   required:
     name: Required checks
     if: always()
-    needs: [verify, docker, commits]
+    needs: [plan, verify, docker]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Check results
         env:
+          PLAN: ${{ needs.plan.result }}
+          REUSE: ${{ needs.plan.outputs.reuse }}
           VERIFICATION: ${{ needs.verify.result }}
           DOCKER: ${{ needs.docker.result }}
-          COMMITS: ${{ needs.commits.result }}
         run: |
-          test "$VERIFICATION" = success &&
-            test "$DOCKER" = success &&
-            { test "$GITHUB_EVENT_NAME" = push || test "$COMMITS" = success; }
+          test "$PLAN" = success
+          expected=success
+          if [ "$REUSE" = true ]; then expected=skipped; fi
+          test "$VERIFICATION" = "$expected"
+          test "$DOCKER" = "$expected"
+      # Only a full PR run can provide evidence for another run.
+      - name: "Validated PR #${{ github.event.number }} Git tree ${{ needs.plan.outputs.tree }}"
+        if: github.event_name == 'pull_request' && needs.plan.outputs.reuse != 'true'
+        env:
+          TESTED_TREE: ${{ needs.plan.outputs.tree }}
+        run: test -n "$TESTED_TREE"
