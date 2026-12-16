@@ -2,6 +2,7 @@ import json
 import os
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -564,18 +565,19 @@ def cleanup_owned_machines(project: Path) -> None:
 
 @pytest.fixture(params=["docker", "hetzner"])
 def disposable_machine(request, installed_asb, tmp_path):
-    from disposable import create_cloud, delete_disposable
+    from disposable import cloud_project, create_cloud, delete_disposable
 
     backend = request.param
     if backend == "hetzner" and not request.config.getoption("--hetzner"):
         pytest.skip("local integration --hetzner only")
+    project = cloud_project() if backend == "hetzner" else tmp_path
     name = f"oc-{uuid.uuid4().hex[:12]}"
 
     def cli(*args, input=None, expected=0, timeout=120):
         return run(
             str(installed_asb),
             *args,
-            cwd=tmp_path,
+            cwd=project,
             input=input,
             expected=expected,
             timeout=timeout,
@@ -584,7 +586,7 @@ def disposable_machine(request, installed_asb, tmp_path):
     def follow_logs():
         with subprocess.Popen(
             [str(installed_asb), "openclaw", "logs", name, "--follow"],
-            cwd=tmp_path,
+            cwd=project,
             stdout=subprocess.PIPE,
             start_new_session=True,
         ) as follower:
@@ -601,7 +603,7 @@ def disposable_machine(request, installed_asb, tmp_path):
     def restart():
         if backend == "docker":
             record = json.loads(
-                next((tmp_path / ".asb/machines").glob("*.json")).read_text()
+                next((project / ".asb/machines").glob("*.json")).read_text()
             )
             run(
                 "docker",
@@ -609,7 +611,7 @@ def disposable_machine(request, installed_asb, tmp_path):
                 record["context"],
                 "restart",
                 record["provider_id"],
-                cwd=tmp_path,
+                cwd=project,
             )
         else:
             boot = "cat /proc/sys/kernel/random/boot_id\n"
@@ -628,7 +630,7 @@ def disposable_machine(request, installed_asb, tmp_path):
                     [str(installed_asb), "machine", "shell", name, "--admin"],
                     input=boot + "sudo -n ss -H -ltnp 'sport = :18789'\n"
                     "curl -fsS http://127.0.0.1:18789/readyz >/dev/null\n",
-                    cwd=tmp_path,
+                    cwd=project,
                     capture_output=True,
                     text=True,
                     timeout=90,
@@ -666,13 +668,15 @@ def disposable_machine(request, installed_asb, tmp_path):
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
         if backend == "hetzner":
-            create_cloud(installed_asb, tmp_path, name)
+            create_cloud(installed_asb, project, name)
         else:
             cli("machine", "create", "--backend", backend, "--name", name, timeout=1800)
         yield name, cli, follow_logs, restart, control
     finally:
         signal.signal(signal.SIGTERM, previous)
-        delete_disposable(installed_asb, tmp_path)
+        delete_disposable(installed_asb, project)
+        if backend == "hetzner":
+            shutil.rmtree(project)
 
 
 def assert_gateway_listeners(lines):
