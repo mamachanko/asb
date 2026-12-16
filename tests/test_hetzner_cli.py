@@ -321,6 +321,7 @@ def subprocess_cloud(tmp_path, catalog):
                     process.kill()
 
     asb.dashboard = interactive
+    asb.environment = env
     return asb, cloud_file
 
 
@@ -415,6 +416,12 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
                 "context": "hetzner",
                 "provider_id": None,
                 "state": "pending",
+                "openclaw": {
+                    "installed": None,
+                    "version": None,
+                    "gateway": "unknown",
+                    "detail": "Machine is not running (pending).",
+                },
                 "setup_step": "intent",
                 "setup_detail": "Allocation has not completed.",
                 "readiness": "unknown",
@@ -1784,9 +1791,24 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
         "setup_detail",
         "readiness",
         "checked_at",
+        "openclaw",
     }
     assert status["id"] == machine_id
     assert status["provider_id"] == "914"
+
+
+def test_doctor_does_not_suggest_install_on_gateway_access_failure(ready_hetzner):
+    asb, _, guest, machine_id = ready_hetzner
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, "gateway": "inaccessible"}))
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1
+    assert "PASS  Agent environment" in stdout
+    assert "FAIL  OpenClaw gateway" in stdout
+    assert "openclaw install" not in stderr
+    status = json.loads(asb("status", machine_id, "--json")[1])
+    assert status["readiness"] == "ready"
+    assert status["openclaw"]["installed"] is None
 
 
 def test_doctor_succeeds_when_optional_openclaw_is_absent(ready_hetzner):
@@ -1841,7 +1863,13 @@ def test_hetzner_commands_keep_saved_status_during_an_ssh_timeout(ready_hetzner)
     assert during_outage["commands"] == ready["commands"] + ["ssh-timeout"] * 2
     code, stdout, stderr = asb("status", machine_id, "--json")
     assert code == 0, stderr
-    assert json.loads(stdout) == saved
+    outage = json.loads(stdout)
+    assert saved.pop("openclaw")["gateway"] == "healthy"
+    runtime = outage.pop("openclaw")
+    assert runtime["installed"] is None
+    assert runtime["gateway"] == "unknown"
+    assert "Operation timed out" in runtime["detail"]
+    assert outage == saved
 
     guest.write_text(json.dumps({**during_outage, "mode": "completed"}))
     code, stdout, stderr = asb("doctor", "sandbox")
@@ -2599,6 +2627,8 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
         "agent-dependencies",
         "observe",
         "agent-install",
+        "gateway",
+        "gateway",
         "observe",
         "admin-policy",
         "agent-policy",
@@ -3216,3 +3246,57 @@ def test_hetzner_delete_preserves_the_firewall_of_an_unresolved_purchase(ready_h
     assert json.loads(cloud_file.read_text()) == cloud
     assert json.loads(record.read_text()) == pending
     assert json.loads(state_file.read_text()) == state
+
+
+def test_status_checks_only_running_docker_guests(tmp_path, status_inventory):
+    asb, _, docker, _ = status_inventory
+    args = ("--project", str(docker.root), "status", docker.name, "--json")
+    trace = tmp_path / "provider-requests"
+    code, stdout, stderr = asb(*args)
+    assert code == 0, stderr
+    stopped = json.loads(stdout)
+    assert stopped["openclaw"]["installed"] is None
+    assert stopped["openclaw"]["gateway"] == "unknown"
+    assert " exec" not in trace.read_text()
+    assert " start " not in trace.read_text()
+
+    fixture = tmp_path / "docker-status.json"
+    container = json.loads(fixture.read_text())
+    container["State"]["Status"] = "running"
+    container["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    fixture.write_text(json.dumps(container))
+    code, stdout, stderr = asb(*args)
+    assert code == 0, stderr
+    running = json.loads(stdout)
+    assert running["openclaw"]["gateway"] == "healthy"
+    assert running["readiness"] == stopped["readiness"]
+    assert " exec" in trace.read_text()
+    assert " start " not in trace.read_text()
+
+
+def test_billable_driver_creates_and_deletes_simulated_guest(
+    tmp_path, subprocess_cloud, monkeypatch, capsys
+):
+    from disposable import create_cloud, delete_disposable
+
+    _, cloud_file = subprocess_cloud
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
+    for key, value in subprocess_cloud[0].environment.items():
+        monkeypatch.setenv(key, value)
+    executable = Path(sys.executable).with_name("asb")
+    create_cloud(executable, tmp_path, "oc-fixture")
+    assert len(json.loads(cloud_file.read_text())["servers"]) == 1
+    cloud = json.loads(cloud_file.read_text())
+    cloud_file.write_text(json.dumps({**cloud, "mode": "wrong-destroy-id"}))
+    with pytest.raises(subprocess.CalledProcessError):
+        delete_disposable(executable, tmp_path)
+    error = capsys.readouterr().err
+    assert "provider=914" in error and "firewall=724" in error
+    assert "110" in error and "112" in error
+    machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
+    assert f"delete {machine_id} --yes" in error
+    cloud_file.write_text(json.dumps(cloud))
+    delete_disposable(executable, tmp_path)
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["servers"] == cloud["firewalls"] == []

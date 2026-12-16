@@ -26,8 +26,8 @@ class Terminal:
                 return
         pytest.fail(f"{label!r} is missing from:\n{frame}")
 
-    def wait_for(self, *expected, from_byte=0, frame=False):
-        deadline = time.monotonic() + 8
+    def wait_for(self, *expected, from_byte=0, frame=False, timeout=8):
+        deadline = time.monotonic() + timeout
         while True:
             transcript = self.output[from_byte:]
             if frame:

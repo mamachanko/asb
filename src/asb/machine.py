@@ -51,6 +51,10 @@ class MachineError(Exception):
     """A machine operation could not be completed safely."""
 
 
+class ContainerStopped(MachineError):
+    """A command requires an already running container."""
+
+
 class SetupProgress(Protocol):
     def step(self, label: str, *, polling: bool = False) -> None: ...
     def output(self, line: str) -> None: ...
@@ -612,9 +616,7 @@ def _valid_primary_ip_ids(ids: dict) -> bool:
     )
 
 
-def _run(
-    args: list[str], *, timeout: int = 60, output: Callable[[str], None] | None = None
-) -> str:
+def _docker_env() -> dict[str, str]:
     env = os.environ.copy()
     for name in (
         "DOCKER_HOST",
@@ -623,6 +625,13 @@ def _run(
         "DOCKER_CERT_PATH",
     ):
         env.pop(name, None)
+    return env
+
+
+def _run(
+    args: list[str], *, timeout: int = 60, output: Callable[[str], None] | None = None
+) -> str:
+    env = _docker_env()
     try:
         if output is None:
             result = subprocess.run(
@@ -990,6 +999,23 @@ def create_machine(
         return _complete_provision(record, progress)
 
 
+def _docker_start(home: str) -> str:
+    return f"""set -e
+export HOME={home}
+trap 'exit 0' TERM INT
+until command -v runsvdir >/dev/null && test -w "$HOME"; do sleep 1; done
+mkdir -p "$HOME/services"
+shutdown() {{
+    set -- "$HOME"/services/*/
+    if test -d "$1"; then sv -w 8 down "$@" || true; fi
+    exit 0
+}}
+trap shutdown TERM INT
+runsvdir "$HOME/services" &
+wait "$!"
+"""
+
+
 def _setup_commands(record: MachineRecord):
     user = record.shell_user
     group = f"asb-{user}"
@@ -1019,7 +1045,9 @@ touch /var/lib/asb/{record.baseline}
                 (
                     "Installing agent tools",
                     "apt-get install -y --no-install-recommends "
-                    "ca-certificates nodejs npm vim && mkdir -p /var/lib/asb && "
+                    "ca-certificates nodejs npm vim runit curl "
+                    "python3 iproute2 xz-utils "
+                    "&& mkdir -p /var/lib/asb && "
                     "touch /var/lib/asb/packages-updated",
                 ),
             ),
@@ -1125,9 +1153,11 @@ def _provision(
             "1001:1001",
             "--workdir",
             "/",
+            "--init",
             record.image,
-            "sleep",
-            "infinity",
+            "/bin/sh",
+            "-c",
+            _docker_start(record.shell_home),
             timeout=600,
             progress=progress,
         )
@@ -1291,6 +1321,16 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
         record = inventory.resolve(initial.id)
         checks = _readiness(record)
         _record_checks(record, checks)
+        if record.readiness == "ready":
+            from asb.openclaw import gateway_status
+
+            runtime = gateway_status(record, "running")
+            gateway = runtime.check()
+            return MachineDiagnosis(
+                (*checks, gateway),
+                gateway.passed is not False,
+                ("openclaw",) if runtime.gateway == "unhealthy" else (),
+            )
         return MachineDiagnosis(
             tuple(checks),
             all(check.passed for check in checks),
@@ -1303,9 +1343,12 @@ def machine_shell(
 ) -> int:
     login = terminal or (admin and record.backend == "hetzner")
     argv = ("/bin/bash", "-l") if login else ("/bin/bash",)
-    return run_machine_command(
-        record, argv, start=start, terminal=terminal, admin=admin
-    )
+    try:
+        return run_machine_command(
+            record, argv, start=start, terminal=terminal, admin=admin
+        )
+    except ContainerStopped as error:
+        raise MachineError(f"{error} Add --start to the same shell command.") from error
 
 
 def run_machine_command(
@@ -1315,12 +1358,15 @@ def run_machine_command(
     start: bool,
     terminal: bool,
     admin: bool = False,
+    stdin: int | None = None,
 ) -> int:
     if record.backend == "hetzner":
         from asb.hetzner_visit import run_hetzner_command
 
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
-        return run_hetzner_command(record, argv, terminal=terminal, admin=admin)
+        return run_hetzner_command(
+            record, argv, terminal=terminal, admin=admin, stdin=stdin
+        )
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
         info = _inspect(record)
@@ -1333,14 +1379,19 @@ def run_machine_command(
             )
         if _state(info) != "running":
             if not start:
-                raise MachineError(
-                    "Container is stopped. Add --start to the same shell command."
-                )
+                raise ContainerStopped("Container is stopped.")
             _docker(record, "container", "start", container_id)
     _verify_target(record.target)
     user = "root" if admin else record.shell_user
     home = "/root" if admin else record.shell_home
     args = ["docker", "--context", record.context, "exec", "--interactive"]
+    if not admin:
+        args.extend(
+            [
+                "--env",
+                f"PATH={home}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+            ]
+        )
     if terminal:
         args.append("--tty")
     args.extend(
@@ -1355,15 +1406,10 @@ def run_machine_command(
             *argv,
         ]
     )
-    env = os.environ.copy()
-    for name in (
-        "DOCKER_HOST",
-        "DOCKER_CONTEXT",
-        "DOCKER_TLS_VERIFY",
-        "DOCKER_CERT_PATH",
-    ):
-        env.pop(name, None)
+    env = _docker_env()
     try:
+        if stdin is not None:
+            return subprocess.call(args, env=env, stdin=stdin)
         return subprocess.call(args, env=env)
     except OSError as exc:
         raise MachineError(f"Could not open Docker shell as {user}: {exc}") from exc

@@ -3,7 +3,36 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+mode=${1-full}
+if [ "$mode" = integration ]; then shift; fi
+case "$mode:$#:${1-}" in
+    full:0:|unit:1:unit|integration:0:) unset HCLOUD_TOKEN ;;
+    integration:1:--hetzner)
+        if [ -n "${CI+x}${GITHUB_ACTIONS+x}" ]; then
+            echo "Live Hetzner verification is forbidden in CI." >&2
+            exit 2
+        fi
+        case "${HCLOUD_TOKEN:-}" in
+            *[![:space:]]*) ;;
+            *) echo "Set HCLOUD_TOKEN for live Hetzner verification." >&2; exit 2 ;;
+        esac ;;
+    *) echo "Usage: ./scripts/verify [unit|integration [--hetzner]]" >&2; exit 2 ;;
+esac
+
+unset ASB_TEST_DOCKER
+if [ "$mode" != unit ]; then
+    if [ "$(docker info --format '{{.OSType}}')" != linux ]; then
+        echo "Verification needs a running Linux Docker daemon. Use ./scripts/verify unit to skip Docker." >&2
+        exit 1
+    fi
+    export ASB_TEST_DOCKER=1
+fi
+
 uv sync --locked
+if [ "$mode" = integration ]; then
+    exec uv run --locked pytest -q -s tests/test_machine_docker.py "$@"
+fi
+
 uv run --locked python scripts/refresh_guest_pins.py check
 uv run --locked ruff check
 uv run --locked ruff format --check

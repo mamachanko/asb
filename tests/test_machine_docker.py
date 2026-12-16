@@ -1,8 +1,11 @@
 import json
 import os
+import select
 import shlex
+import signal
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -171,6 +174,12 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "setup_detail": None,
             "readiness": "ready",
             "checked_at": record["checked_at"],
+            "openclaw": {
+                "installed": False,
+                "version": None,
+                "gateway": "unknown",
+                "detail": "Not installed",
+            },
         }
         assert status(machine_id) == running_status
         status_text = asb("machine", "status", "sandbox")
@@ -231,6 +240,56 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert "Operator shell" in checked
         assert "sandbox is ready" in checked
 
+        asb(
+            "machine",
+            "shell",
+            machine_id,
+            input='ln -s "$HOME/independent" services/openclaw\n',
+        )
+        refused = asb("openclaw", "install", machine_id, expected=1)
+        assert "independent runit service" in refused.stderr
+        asb(
+            "machine",
+            "shell",
+            machine_id,
+            input="set -eu\ntest ! -e .openclaw\nunlink services/openclaw\n",
+        )
+        installed = asb("openclaw", "install", machine_id, timeout=1500)
+        assert "OpenClaw gateway is ready" in installed.stdout
+        assert status(machine_id)["openclaw"]["gateway"] == "healthy"
+        assert (
+            inspect(container_id, cwd=project, context=context)["HostConfig"]
+            == before["HostConfig"]
+        )
+        wait_for_service = """
+for attempt in {1..20}; do
+    if test -f events && test "$(tail -1 events)" = "started agent"; then
+        cat events
+        exit 0
+    fi
+    sleep 1
+done
+exit 1
+"""
+        service = asb(
+            "machine",
+            "shell",
+            "sandbox",
+            input="""set -eu
+mkdir probe
+cat > probe/run <<'EOF'
+#!/bin/sh
+cd "$HOME"
+trap 'sleep 1; echo stopped >> events; exit 0' TERM
+echo "started $(whoami)" >> events
+while :; do sleep 1; done
+EOF
+chmod +x probe/run
+mv probe services/probe
+"""
+            + wait_for_service,
+        )
+        assert service.stdout.splitlines() == ["started agent"]
         run(
             "docker",
             "--context",
@@ -238,7 +297,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "container",
             "stop",
             "--time",
-            "1",
+            "10",
             container_id,
             cwd=project,
         )
@@ -273,14 +332,38 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "shell",
             machine_id,
             "--start",
-            input='cat "$HOME/asb-probe-marker"\nexit\n',
+            input='cat "$HOME/asb-probe-marker"\n' + wait_for_service,
         )
-        assert "asb-retained" in restarted.stdout.splitlines()
+        assert restarted.stdout.splitlines() == [
+            "asb-retained",
+            "started agent",
+            "stopped",
+            "started agent",
+        ]
         assert (
             inspect(container_id, cwd=project, context=context)["State"]["Running"]
             is True
         )
 
+        asb(
+            "machine",
+            "shell",
+            machine_id,
+            input="""set -eu
+for attempt in {1..60}; do
+    if curl -fsS http://127.0.0.1:18789/readyz 2>/dev/null; then break; fi
+    sleep 1
+done
+openclaw gateway health --json | python3 -c '
+import json,sys
+health = json.load(sys.stdin)
+assert health["ok"] and health["recentCrashes"] == []
+'
+openclaw logs --limit 3 --plain >/dev/null
+test -s services/openclaw/log/main/current
+""",
+            timeout=120,
+        )
         run(
             "docker",
             "--context",
@@ -288,7 +371,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "container",
             "stop",
             "--time",
-            "1",
+            "10",
             container_id,
             cwd=project,
         )
@@ -477,3 +560,201 @@ def cleanup_owned_machines(project: Path) -> None:
                 container_id,
                 cwd=project,
             )
+
+
+@pytest.fixture(params=["docker", "hetzner"])
+def disposable_machine(request, installed_asb, tmp_path):
+    from disposable import create_cloud, delete_disposable
+
+    backend = request.param
+    if backend == "hetzner" and not request.config.getoption("--hetzner"):
+        pytest.skip("local integration --hetzner only")
+    name = f"oc-{uuid.uuid4().hex[:12]}"
+
+    def cli(*args, input=None, expected=0, timeout=120):
+        return run(
+            str(installed_asb),
+            *args,
+            cwd=tmp_path,
+            input=input,
+            expected=expected,
+            timeout=timeout,
+        )
+
+    def follow_logs():
+        with subprocess.Popen(
+            [str(installed_asb), "openclaw", "logs", name, "--follow"],
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        ) as follower:
+            try:
+                assert select.select([follower.stdout], [], [], 60)[0]
+                assert os.read(follower.stdout.fileno(), 4096).strip()
+                assert follower.poll() is None
+                os.killpg(follower.pid, signal.SIGINT)
+                assert follower.wait(timeout=20) in (130, -signal.SIGINT)
+            finally:
+                if follower.poll() is None:
+                    os.killpg(follower.pid, signal.SIGKILL)
+
+    def restart():
+        if backend == "docker":
+            record = json.loads(
+                next((tmp_path / ".asb/machines").glob("*.json")).read_text()
+            )
+            run(
+                "docker",
+                "--context",
+                record["context"],
+                "restart",
+                record["provider_id"],
+                cwd=tmp_path,
+            )
+        else:
+            boot = "cat /proc/sys/kernel/random/boot_id\n"
+            old = cli("machine", "shell", name, "--admin", input=boot).stdout.strip()
+            cli(
+                "machine",
+                "shell",
+                name,
+                "--admin",
+                input="sudo -n systemd-run --on-active=3s systemctl reboot\n",
+            )
+            deadline = time.monotonic() + 240
+            while time.monotonic() < deadline:
+                time.sleep(6)
+                probe = subprocess.run(
+                    [str(installed_asb), "machine", "shell", name, "--admin"],
+                    input=boot + "sudo -n ss -H -ltnp 'sport = :18789'\n"
+                    "curl -fsS http://127.0.0.1:18789/readyz >/dev/null\n",
+                    cwd=tmp_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                lines = probe.stdout.splitlines()
+                if probe.returncode == 0 and lines and lines[0] != old:
+                    assert_gateway_listeners(lines[1:])
+                    return
+            pytest.fail("Gateway did not start before agent login on a new boot")
+
+    def control(action, *, check_clean=False):
+        command = (
+            {
+                "interrupt": "sv kill ./services/openclaw",
+                "stop": "sv -w 30 down ./services/openclaw",
+                "start": "sv up ./services/openclaw",
+            }
+            if backend == "docker"
+            else {
+                "interrupt": "systemctl --user kill -s KILL openclaw-gateway.service",
+                "stop": "systemctl --user stop openclaw-gateway.service",
+                "start": "systemctl --user start openclaw-gateway.service",
+            }
+        )[action]
+        if check_clean and backend == "hetzner":
+            command += (
+                " && test $(systemctl --user show openclaw-gateway.service "
+                "-p Result --value) = success"
+            )
+        cli("machine", "shell", name, input=command + "\n")
+
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        if backend == "hetzner":
+            create_cloud(installed_asb, tmp_path, name)
+        else:
+            cli("machine", "create", "--backend", backend, "--name", name, timeout=1800)
+        yield name, cli, follow_logs, restart, control
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        delete_disposable(installed_asb, tmp_path)
+
+
+def assert_gateway_listeners(lines):
+    assert lines
+    for line in lines:
+        assert line.split()[3] in {"127.0.0.1:18789", "[::1]:18789"}
+        assert "pid=" in line
+
+
+def test_installed_openclaw(disposable_machine):
+    name, cli, follow_logs, restart, control = disposable_machine
+
+    def status():
+        return json.loads(cli("machine", "status", name, "--json").stdout)["openclaw"]
+
+    assert status()["installed"] is False
+    assert "SKIP  OpenClaw gateway" in cli("machine", "doctor", name).stdout
+    assert "gateway is ready" in cli("openclaw", "install", name, timeout=1500).stdout
+    assert status()["gateway"] == "healthy"
+    assert "Healthy" in cli("machine", "status", name).stdout
+    assert "PASS  OpenClaw gateway" in cli("machine", "doctor", name).stdout
+    assert cli("openclaw", "logs", name).stdout.strip()
+    follow_logs()
+
+    def shell(script):
+        return cli(
+            "machine", "shell", name, input="set -eu\n" + script + "\n"
+        ).stdout.strip()
+
+    shell("""
+test "$(whoami)" = agent
+bash --login -ic 'set -e
+openclaw --version
+openclaw gateway health
+openclaw logs --plain --limit 3'
+printf '\\n' >> .openclaw/openclaw.json
+""")
+    snapshot = """sha256sum .openclaw/openclaw.json
+ss -H -ltnp 'sport = :18789'"""
+    before = shell(snapshot)
+    assert_gateway_listeners(before.splitlines()[1:])
+    cli("openclaw", "install", name, timeout=240)
+    assert shell(snapshot) == before
+
+    def wait_healthy():
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            time.sleep(4)
+            if status()["gateway"] == "healthy":
+                return
+        pytest.fail("Gateway failed to recover")
+
+    restart()
+    wait_healthy()
+    old = shell(snapshot)
+    control("interrupt")
+    wait_healthy()
+    assert shell(snapshot) != old
+    control("stop", check_clean=True)
+    assert not shell("ss -H -ltn 'sport = :18789'")
+    shell("""
+cp -p .openclaw/openclaw.json .openclaw/backup.json
+printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.json
+""")
+    try:
+        control("start")
+        deadline = time.monotonic() + 60
+        while True:
+            fallback = cli("openclaw", "logs", name, expected=1)
+            assert "startup output" in fallback.stderr
+            if "gateway.mode" in fallback.stderr or "Invalid config" in fallback.stderr:
+                break
+            if time.monotonic() > deadline:
+                pytest.fail("Missing gateway configuration error in supervisor output")
+            time.sleep(2)
+        assert status()["gateway"] == "unhealthy"
+        diagnosis = cli("machine", "doctor", name, expected=1)
+        assert "FAIL  OpenClaw gateway" in diagnosis.stdout
+        assert "openclaw logs" in diagnosis.stderr
+    finally:
+        control("stop")
+        shell("mv .openclaw/backup.json .openclaw/openclaw.json")
+    cli("openclaw", "install", name, timeout=240)
+    assert status()["gateway"] == "healthy"
+    assert shell(snapshot).splitlines()[0] == before.splitlines()[0]

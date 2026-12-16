@@ -21,7 +21,8 @@ def test_openclaw_is_a_separate_command_for_a_recorded_machine(tmp_path):
     help_result = runner.invoke(app, ["openclaw", "--help"])
     assert help_result.exit_code == 0
     assert "install" in help_result.stdout
-    assert "status" in help_result.stdout
+    assert "status" not in help_result.stdout
+    assert runner.invoke(app, ["openclaw", "status", "sandbox"]).exit_code == 2
 
     result = runner.invoke(
         app, ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
@@ -30,14 +31,11 @@ def test_openclaw_is_a_separate_command_for_a_recorded_machine(tmp_path):
     assert "No unique recorded machine matches 'sandbox'." in result.stderr
 
 
-def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
-    tmp_path, monkeypatch
-):
+@pytest.fixture
+def verified_machine(tmp_path, monkeypatch):
     from io import BytesIO
-    from subprocess import CompletedProcess
     from urllib import request
 
-    from asb.hetzner_guest import GuestSSH
     from asb.machine import HETZNER_IMAGE, HetznerAllocation, Inventory, MachineRecord
 
     public_key = (
@@ -129,6 +127,17 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     monkeypatch.setenv("HCLOUD_TOKEN", "simulated-token")
     monkeypatch.setattr(request, "urlopen", provider)
 
+    return record, initial_inventory, public_key
+
+
+def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
+    tmp_path, monkeypatch, verified_machine
+):
+    from subprocess import CompletedProcess
+
+    from asb.hetzner_guest import GuestSSH
+
+    record, initial_inventory, public_key = verified_machine
     fail_activation = True
     active = False
     installs = 0
@@ -138,24 +147,25 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
         assert ssh.address == "192.0.2.19"
         assert ssh.host_public_key == public_key
         operation = shlex.split(command)[-1]
-        if operation == "install":
+        if operation == "preflight":
             assert user == "agent"
             installs += 1
         elif operation == "agent":
             assert user == "admin"
             assert "enable-linger" in command
-        elif operation == "activate":
+        elif operation == "install":
             assert user == "agent"
             if fail_activation:
                 return CompletedProcess(
                     command, 1, "", "Gateway service failed to start."
                 )
             active = True
-        elif operation == "observe":
+        elif operation in ("observe", "status"):
             assert user == "agent"
             detail = "OpenClaw 2026.11.12 · Node v24.22.1 · agent · loopback"
             response = {
-                "name": "OpenClaw gateway",
+                "installed": bool(installs),
+                "version": "2026.11.12" if installs else None,
                 "passed": active if installs else None,
                 "detail": detail if active else "Gateway service is inactive.",
             }
@@ -167,25 +177,614 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     monkeypatch.setattr(GuestSSH, "run", guest)
 
     base = ["openclaw", "--project", str(tmp_path)]
-    before = runner.invoke(app, [*base, "status", record.id, "--json"])
+    status = ["machine", "--project", str(tmp_path), "status", record.id, "--json"]
+    before = runner.invoke(app, status)
     assert before.exit_code == 0, before.output
-    assert json.loads(before.stdout)["passed"] is None
+    assert json.loads(before.stdout)["openclaw"]["installed"] is False
 
     failed = runner.invoke(app, [*base, "install", "sandbox"])
     assert failed.exit_code == 1, repr(failed.exception)
     assert "Gateway service failed to start." in failed.stderr
+    assert "Installing and starting OpenClaw…" in failed.stderr
+    assert "Completed: Checking OpenClaw ownership" in failed.stderr
+    assert "Installing and starting OpenClaw: Gateway service failed" in failed.stderr
+    assert (
+        f"openclaw --project {shlex.quote(str(tmp_path))} logs {record.id}"
+        in failed.stderr
+    )
+    assert (
+        f"openclaw --project {shlex.quote(str(tmp_path))} install {record.id}"
+        in failed.stderr
+    )
     assert record.path.read_bytes() == initial_inventory
-    current = runner.invoke(app, [*base, "status", "sandbox", "--json"])
+    current = runner.invoke(app, status)
     assert current.exit_code == 0, repr(current.exception)
-    assert json.loads(current.stdout)["passed"] is False
+    assert json.loads(current.stdout)["openclaw"]["gateway"] == "unhealthy"
 
     fail_activation = False
     recovered = runner.invoke(app, [*base, "install", record.id])
     assert recovered.exit_code == 0, repr(recovered.exception)
     assert "OpenClaw gateway is ready" in recovered.stdout
-    current = runner.invoke(app, [*base, "status", "sandbox", "--json"])
+    current = runner.invoke(app, status)
     assert current.exit_code == 0, repr(current.exception)
-    assert json.loads(current.stdout)["passed"] is True
-    assert json.loads(current.stdout)["detail"].startswith("OpenClaw 2026.11.12")
+    assert json.loads(current.stdout)["openclaw"]["gateway"] == "healthy"
+    assert json.loads(current.stdout)["openclaw"]["version"] == "2026.11.12"
     assert record.path.read_bytes() == initial_inventory
     assert installs == 2
+
+
+@pytest.fixture
+def simulated_agent(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from asb.hetzner_guest import GuestSSH
+
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+
+    def guest(ssh, user, command, *, timeout):
+        if user == "admin":
+            assert command.endswith("loginctl enable-linger agent")
+            (tmp_path / "linger").touch()
+            return subprocess.CompletedProcess(command, 0, "", "")
+        assert user == "agent"
+        if command == "true":
+            return subprocess.CompletedProcess(command, 0, "", "")
+        _, _, program, action = shlex.split(command)
+        program = program.replace("/home/agent", str(tmp_path)).replace(
+            "/proc", str(tmp_path / "proc")
+        )
+        return subprocess.run(
+            [sys.executable, "-c", simulation.read_text() + "\n" + program, action],
+            text=True,
+            capture_output=True,
+            env={**os.environ, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        )
+
+    monkeypatch.setattr(GuestSSH, "run", guest)
+    return tmp_path
+
+
+def test_install_preserves_independent_openclaw(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    config = simulated_agent / ".openclaw/openclaw.json"
+    config.parent.mkdir()
+    config.write_text('{"existing":true}')
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(record.root), "install", record.id]
+    )
+    assert result.exit_code == 1
+    assert "independent" in result.stderr
+    assert config.read_text() == '{"existing":true}'
+    assert not (simulated_agent / "linger").exists()
+
+
+def test_install_checks_native_gateway(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(record.root), "install", record.name]
+    )
+    assert result.exit_code == 0, result.output
+    assert "OpenClaw gateway is ready" in result.stdout
+    assert (simulated_agent / ".local/bin/openclaw").is_file()
+    assert (simulated_agent / ".config/systemd/user/openclaw-gateway.service").is_file()
+    assert (simulated_agent / "health").exists()
+    assert (simulated_agent / "logs").exists()
+    assert "guest-local-secret" not in result.output
+
+
+def test_install_rejects_listener_shared_with_unrelated_process(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    (simulated_agent / "shared").touch()
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(record.root), "install", record.name]
+    )
+    assert result.exit_code == 1
+    assert "outside the expected service" in result.stderr
+    assert not (simulated_agent / "logs").exists()
+
+
+def test_repeat_install_keeps_healthy_version_and_process(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    first = runner.invoke(app, command)
+    assert first.exit_code == 0, first.output
+    config = simulated_agent / ".openclaw/openclaw.json"
+    original = config.read_bytes()
+    (simulated_agent / "version").write_text("2026.10.1")
+    started = (simulated_agent / "starts").stat().st_mtime_ns
+    second = runner.invoke(app, command)
+    assert second.exit_code == 0, second.output
+    assert "2026.10.1" in second.stdout
+    assert config.read_bytes() == original
+    assert (simulated_agent / "starts").stat().st_mtime_ns == started
+
+
+def test_retry_failed_and_stopped_gateway_preserves_credentials(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    failure = simulated_agent / "fail-start"
+    failure.touch()
+    failed = runner.invoke(app, command)
+    assert failed.exit_code == 1
+    assert "exited with 7" in failed.stderr
+    config = simulated_agent / ".openclaw/openclaw.json"
+    original = config.read_bytes()
+    failure.unlink()
+    for _ in range(2):
+        recovered = runner.invoke(app, command)
+        assert recovered.exit_code == 0, recovered.output
+        assert config.read_bytes() == original
+        (simulated_agent / "starts").unlink()
+
+
+def test_retry_partial_runtime(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    failure = simulated_agent / "fail-installer"
+    failure.touch()
+    failed = runner.invoke(app, command)
+    assert failed.exit_code == 1
+    assert "installer exited with 8" in failed.stderr
+    failure.unlink()
+    recovered = runner.invoke(app, command)
+    assert recovered.exit_code == 0, recovered.output
+
+
+def test_retry_refuses_replaced_service(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    installed = runner.invoke(app, command)
+    assert installed.exit_code == 0, installed.output
+    service = simulated_agent / ".config/systemd/user/openclaw-gateway.service"
+    service.write_text("[Service]\nExecStart=/bin/other")
+    (simulated_agent / "starts").unlink()
+    retry = runner.invoke(app, command)
+    assert retry.exit_code == 1
+    assert "independent" in retry.stderr
+    assert not (simulated_agent / "starts").exists()
+
+
+def test_contending_install_stops_before_enabling_boot(
+    verified_machine, simulated_agent
+):
+    import fcntl
+
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    lock = simulated_agent / ".local/share/asb/openclaw/install.lock"
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        result = runner.invoke(app, command)
+        assert result.exit_code == 1
+        assert "still running" in result.stderr
+        assert not (simulated_agent / "linger").exists()
+    retry = runner.invoke(app, command)
+    assert retry.exit_code == 0, retry.output
+
+
+def test_unrelated_listener_prevents_install(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    (simulated_agent / "starts").touch()
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, command)
+    assert result.exit_code == 1
+    assert "18789" in result.stderr
+    assert not (simulated_agent / ".openclaw").exists()
+
+
+@pytest.fixture
+def logs_guest(tmp_path, monkeypatch, verified_machine):
+    import os
+    import sys
+
+    def executable(name, body):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nset -eu\n" + body)
+        path.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    import hashlib
+    from pathlib import Path
+
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    executable(
+        "ssh",
+        rf"""
+while [ "$1" != -l ]; do shift; done
+test "$2" = agent
+case "$4" in
+    *hostname*) exit 0 ;;
+    *) exec "{sys.executable}" -c '
+import shlex, sys
+from pathlib import Path
+command = shlex.split(sys.argv[1])
+program, *args = command[command.index("-c")+1:]
+sys.argv = ["guest", *args]
+program = program.replace("/home/agent", str(Path.home()))
+exec(Path("{simulation}").read_text() + "\n" + program)
+' "$4" ;;
+esac
+""",
+    )
+    (tmp_path / "starts").touch()
+    unit = tmp_path / ".config/systemd/user/openclaw-gateway.service"
+    unit.parent.mkdir(parents=True)
+    unit.touch()
+    receipt = tmp_path / ".local/share/asb/openclaw/service.sha256"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(hashlib.sha256(b"").hexdigest())
+    launcher = tmp_path / ".local/bin/openclaw"
+    launcher.parent.mkdir(parents=True)
+    wrapper = tmp_path / ".openclaw/bin/openclaw"
+    wrapper.parent.mkdir(parents=True)
+    launcher.symlink_to(wrapper)
+    (tmp_path / ".openclaw/.asb-managed").touch()
+    config = tmp_path / ".openclaw/openclaw.json"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text('{"gateway":{"auth":{"token":"guest-only-secret"}}}')
+    return executable
+
+
+def test_gateway_logs_snapshot(tmp_path, logs_guest, capfd):
+    logs_guest(
+        ".local/bin/openclaw",
+        """
+test "$*" = "logs --plain"
+echo 'gateway ready'
+""",
+    )
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(tmp_path), "logs", "sandbox"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert capfd.readouterr().out == "gateway ready\n"
+
+
+def test_gateway_logs_failed_native_shows_safe_journal(tmp_path, logs_guest, capfd):
+    logs_guest(".local/bin/openclaw", "echo guest-only-secret >&2; exit 1")
+    logs_guest(
+        "journalctl",
+        """
+test "$*" = "--user -u openclaw-gateway.service -n 100 --no-pager"
+echo "startup failed guest-only-secret"
+""",
+    )
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(tmp_path), "logs", "sandbox"]
+    )
+
+    assert result.exit_code == 1
+    output = capfd.readouterr()
+    assert "systemd" in output.err
+    assert "startup failed" in output.err
+    assert output.out == ""
+    assert "guest-only-secret" not in output.err + result.output
+
+
+def test_gateway_logs_follow_streams_before_exit(tmp_path, logs_guest, capfd):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    logs_guest(
+        ".local/bin/openclaw",
+        """
+test "$*" = "logs --plain --follow"
+echo 'first guest-only-secret'
+for i in $(seq 100); do
+    if test -f "$HOME/continue"; then echo second; exit 0; fi
+    sleep 0.05
+done
+exit 1
+""",
+    )
+    args = ["openclaw", "--project", str(tmp_path), "logs", "--follow", "sandbox"]
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(runner.invoke, app, args)
+        deadline = monotonic() + 4
+        output = ""
+        while not future.done() and monotonic() < deadline:
+            output += capfd.readouterr().out
+            if output:
+                break
+            sleep(0.02)
+        (tmp_path / "continue").touch()
+        result = future.result()
+    assert result.exit_code == 0, result.output
+    assert output == "first [redacted]\n"
+    assert capfd.readouterr().out == "second\n"
+
+
+def test_gateway_logs_terminal_uses_only_machine(
+    tmp_path, logs_guest, capfd, monkeypatch
+):
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    logs_guest(".local/bin/openclaw", "echo gateway")
+    result = runner.invoke(app, ["openclaw", "--project", str(tmp_path), "logs"])
+
+    assert result.exit_code == 0, result.output
+    assert capfd.readouterr().out == "gateway\n"
+
+
+def test_gateway_logs_requires_selector_outside_terminal(tmp_path):
+    result = runner.invoke(app, ["openclaw", "--project", str(tmp_path), "logs"])
+    assert result.exit_code == 2
+    assert "Provide a machine name or ID outside a terminal." in result.stderr
+
+
+def test_status_confirms_missing_openclaw(verified_machine, simulated_agent):
+    record, initial, _ = verified_machine
+    args = ["machine", "--project", str(record.root), "status", record.name]
+    result = runner.invoke(app, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["state"] == "running"
+    assert report["openclaw"] == {
+        "installed": False,
+        "version": None,
+        "gateway": "unknown",
+        "detail": "Not installed",
+    }
+    text = runner.invoke(app, args)
+    assert "Not installed" in text.stdout
+    assert (
+        f"openclaw --project {shlex.quote(str(record.root))} install {record.id}"
+        in text.stdout
+    )
+    assert record.path.read_bytes() == initial
+    assert not (simulated_agent / ".openclaw").exists()
+
+
+def test_status_checks_gateway_live_without_repair(verified_machine, simulated_agent):
+    record, initial, _ = verified_machine
+    project = ["--project", str(record.root)]
+    result = runner.invoke(app, ["openclaw", *project, "install", record.name])
+    assert result.exit_code == 0, result.output
+    args = ["machine", *project, "status", record.id]
+    healthy = json.loads(runner.invoke(app, [*args, "--json"]).stdout)
+    assert healthy["openclaw"]["installed"] is True
+    assert healthy["openclaw"]["version"] == "2026.11.12"
+    assert healthy["openclaw"]["gateway"] == "healthy"
+    unit = simulated_agent / ".config/systemd/user/openclaw-gateway.service"
+    unit.unlink()
+    failed = json.loads(runner.invoke(app, [*args, "--json"]).stdout)
+    assert failed["openclaw"]["gateway"] == "unhealthy"
+    assert failed["openclaw"]["version"] == "2026.11.12"
+    assert failed["readiness"] == healthy["readiness"]
+    text = runner.invoke(app, args)
+    assert "Unhealthy" in text.stdout
+    assert "missing" in text.stdout
+    assert f"logs {record.id}" in text.stdout
+    assert not unit.exists()
+    assert record.path.read_bytes() == initial
+
+
+def test_status_preserves_running_provider_on_ssh_failure(
+    verified_machine, monkeypatch
+):
+    from asb.hetzner_guest import GuestSSH, GuestSSHError
+
+    def unavailable(*args, **kwargs):
+        raise GuestSSHError("Host key changed.")
+
+    monkeypatch.setattr(GuestSSH, "run", unavailable)
+    record, initial, _ = verified_machine
+    args = ["machine", "--project", str(record.root), "status", record.name]
+    result = runner.invoke(app, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["state"] == "running"
+    assert report["openclaw"] == {
+        "installed": None,
+        "version": None,
+        "gateway": "unknown",
+        "detail": "Host key changed.",
+    }
+    text = runner.invoke(app, args)
+    assert "Unknown" in text.stdout
+    assert "Host key changed." in text.stdout
+    assert "Not installed" not in text.stdout
+    assert record.path.read_bytes() == initial
+
+
+def test_status_never_executes_an_independent_launcher(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    launcher = simulated_agent / ".local/bin/openclaw"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("external")
+    result = runner.invoke(
+        app, ["machine", "--project", str(record.root), "status", record.name]
+    )
+    assert result.exit_code == 0, result.output
+    assert "independent" in result.stdout
+    assert launcher.read_text() == "external"
+
+
+def test_redirected_install_requires_target_even_with_one_machine(verified_machine):
+    record, *_ = verified_machine
+    result = runner.invoke(app, ["openclaw", "--project", str(record.root), "install"])
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Provide a machine name or ID outside a terminal." in result.stderr
+
+
+def test_terminal_install_uses_sole_machine(
+    verified_machine, simulated_agent, monkeypatch
+):
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    record, *_ = verified_machine
+    result = runner.invoke(app, ["openclaw", "--project", str(record.root), "install"])
+    assert result.exit_code == 0, result.output
+    assert f"sandbox (Hetzner, {record.id})" in result.stderr
+
+
+@pytest.fixture
+def stopped_server(verified_machine, monkeypatch):
+    from io import BytesIO
+    from urllib import request
+
+    original = request.urlopen
+    starts = []
+
+    def provider(req, *, timeout):
+        if req.get_method() == "POST":
+            assert (
+                req.full_url
+                == "https://api.hetzner.cloud/v1/servers/711/actions/poweron"
+            )
+            starts.append(req.full_url)
+            return BytesIO(b'{"action":{"id":12,"status":"running"}}')
+        data = json.load(original(req, timeout=timeout))
+        if "servers" in data and not starts:
+            data["servers"][0]["status"] = "off"
+        return BytesIO(json.dumps(data).encode())
+
+    monkeypatch.setattr(request, "urlopen", provider)
+    return starts
+
+
+def test_stopped_server_requires_consent(verified_machine, stopped_server, monkeypatch):
+    from asb import machine_cli
+
+    record, *_ = verified_machine
+    args = ["openclaw", "--project", str(record.root), "install", record.id]
+    redirected = runner.invoke(app, args, input="y\n")
+    assert redirected.exit_code == 1
+    assert f"install {record.id} --start" in redirected.stderr
+    assert "Inspect logs:" not in redirected.stderr
+    assert "Retry:" not in redirected.stderr
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    cancelled = runner.invoke(app, args, input="n\n")
+    assert cancelled.exit_code == 0
+    assert "Cancelled" in cancelled.stdout
+    assert not stopped_server
+
+
+def test_explicit_start_powers_on_once_before_install(
+    verified_machine, stopped_server, simulated_agent
+):
+    record, *_ = verified_machine
+    result = runner.invoke(
+        app,
+        ["openclaw", "--project", str(record.root), "install", record.id, "--start"],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(stopped_server) == 1
+    assert "Completed: Starting sandbox" in result.stderr
+    assert "gateway is ready" in result.stdout
+
+
+def test_retry_repairs_missing_launcher_on_live_gateway(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    assert runner.invoke(app, command).exit_code == 0
+    launcher = simulated_agent / ".local/bin/openclaw"
+    launcher.unlink()
+    started = (simulated_agent / "starts").stat().st_mtime_ns
+    retry = runner.invoke(app, command)
+    assert retry.exit_code == 0, retry.output
+    assert launcher.samefile(simulated_agent / ".openclaw/bin/openclaw")
+    assert (simulated_agent / "starts").stat().st_mtime_ns == started
+
+
+@pytest.mark.parametrize(
+    ("option", "accepted"),
+    [
+        ("--max-old-space-size=2048", True),
+        ("", True),
+        ("--max-old-space-size=2048x", False),
+        ("--require=/tmp/other.js", False),
+    ],
+)
+def test_retry_interrupted_native_install(
+    verified_machine, simulated_agent, option, accepted
+):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    interrupt = simulated_agent / "interrupt"
+    interrupt.touch()
+    assert runner.invoke(app, command).exit_code == 1
+    interrupt.unlink()
+    unit = simulated_agent / ".config/systemd/user/openclaw-gateway.service"
+    unit.write_text(unit.read_text().replace("--max-old-space-size=2048", option))
+    result = runner.invoke(app, command)
+    if accepted:
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code == 1
+        assert "independent" in result.stderr
+        assert not (simulated_agent / "starts").exists()
+
+
+def test_loaded_unit_conflict_prevents_install(verified_machine, simulated_agent):
+    record, _, _ = verified_machine
+    (simulated_agent / "vendor-unit").touch()
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, command)
+    assert result.exit_code == 1
+    assert "independent" in result.stderr
+    assert not (simulated_agent / "linger").exists()
+
+
+@pytest.mark.parametrize("fault", ["inactive", "config", "manual"])
+def test_logs_bypass_untrusted_or_unhealthy_gateway(tmp_path, logs_guest, capfd, fault):
+    logs_guest(".local/bin/openclaw", 'touch "$HOME/executed"; echo history')
+    logs_guest("journalctl", "echo startup-failure")
+    if fault == "inactive":
+        (tmp_path / "starts").unlink(missing_ok=True)
+    elif fault == "config":
+        (tmp_path / ".openclaw/openclaw.json").unlink()
+    else:
+        launcher = tmp_path / ".local/bin/openclaw"
+        launcher.unlink()
+        launcher.write_text('#!/bin/sh\ntouch "$HOME/executed"\n')
+        launcher.chmod(0o755)
+    result = runner.invoke(
+        app, ["openclaw", "--project", str(tmp_path), "logs", "sandbox"]
+    )
+    assert result.exit_code == 1
+    assert "startup-failure" in capfd.readouterr().err
+    assert not (tmp_path / "executed").exists()
+
+
+def test_gateway_timeout_preserves_verified_ssh(verified_machine, monkeypatch):
+    import subprocess
+
+    from asb.hetzner_guest import GuestSSH, GuestSSHError
+
+    record, _, _ = verified_machine
+
+    def guest(ssh, user, command, *, timeout=30):
+        if command.endswith(" status"):
+            raise GuestSSHError("Guest SSH timed out.") from subprocess.TimeoutExpired(
+                "ssh", timeout
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(GuestSSH, "run", guest)
+    result = runner.invoke(
+        app, ["machine", "--project", str(record.root), "doctor", record.id]
+    )
+    assert "PASS  SSH as agent" in result.stdout, result.output
+    assert "FAIL  OpenClaw gateway" in result.stdout
+    assert "timed out" in result.stdout
