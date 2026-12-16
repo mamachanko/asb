@@ -317,8 +317,9 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert "Mirror timed out" in needs_setup.stdout
         assert "Not checked" in needs_setup.stdout
         resume_command = needs_setup.stdout.split("Resume with: ", 1)[1].strip()
-        assert shlex.split(resume_command) == [
-            "asb",
+        resume_args = shlex.split(resume_command)
+        assert resume_args == [
+            executable,
             "machine",
             "--project",
             str(project),
@@ -330,7 +331,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             inspect(container_id, cwd=project, context=context)["State"]["Status"]
             == "exited"
         )
-        resumed = asb("machine", "create", "--resume", machine_id, timeout=300)
+        resumed = run(*resume_args, cwd=fresh, timeout=300)
         assert "Refreshing Ubuntu package lists" in resumed.stderr.splitlines()
         assert "sandbox is ready" in resumed.stdout
         assert json.loads(records[0].read_text())["provider_id"] == container_id
