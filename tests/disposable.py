@@ -6,6 +6,8 @@ import pty
 import shlex
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 from pty_terminal import Terminal
 
@@ -20,6 +22,8 @@ def create_cloud(executable, project, name):
         [
             str(executable),
             "machine",
+            "--project",
+            str(project),
             "create",
             "--backend",
             "hetzner",
@@ -51,6 +55,15 @@ def create_cloud(executable, project, name):
                 process.kill()
 
 
+def cloud_project():
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    directory = root.resolve() / "asb/integration"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    project = Path(tempfile.mkdtemp(dir=directory, prefix="hetzner-"))
+    print(f"Hetzner test project: {project}", file=sys.stderr, flush=True)
+    return project
+
+
 def delete_disposable(executable, project):
     for path in (project / ".asb/machines").glob("*.json"):
         command = [
@@ -62,21 +75,56 @@ def delete_disposable(executable, project):
             path.stem,
             "--yes",
         ]
+        record = json.loads(path.read_text())
+        allocation = record.get("hetzner") or {}
+        delete = shlex.join(["uv", "run", "--locked", "asb", *command[1:]])
+        retry = delete
         try:
-            subprocess.run(command, cwd=project, check=True, timeout=600)
+            if (
+                allocation.get("purchase_state") == "applying"
+                and not allocation.get("deletion")
+                and not record["provider_id"]
+            ):
+                script = (
+                    Path(__file__).with_name("recover_test_allocation.py").resolve()
+                )
+                args = [str(script), str(project), path.stem]
+                recover = shlex.join(["uv", "run", "--locked", "python", *args])
+                retry = f"{recover} && {delete}"
+                subprocess.run(
+                    [str(executable.with_name("python")), *args],
+                    cwd=project,
+                    check=True,
+                    timeout=600,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                retry = delete
+            subprocess.run(
+                command,
+                cwd=project,
+                check=True,
+                timeout=900,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
             assert not path.exists()
-        except BaseException:
-            record = json.loads(path.read_text())
+        except BaseException as error:
+            if path.exists():
+                record = json.loads(path.read_text())
             allocation = record.get("hetzner") or {}
             deletion = allocation.get("deletion") or {}
-            print(
+            message = (
                 f"Possible leak: {record['name']} provider={record['provider_id']} "
                 f"firewall={allocation.get('firewall_id')} "
                 f"primary_ip_ids={allocation.get('primary_ip_ids')} "
                 f"deletion.server_id={deletion.get('server_id')} "
                 f"deletion.firewall_id={deletion.get('firewall_id')} "
                 f"deletion.primary_ips={deletion.get('primary_ips')}. "
-                f"Retry: {shlex.join(command)}",
-                file=sys.stderr,
+                f"Retry: {retry}"
             )
+            if isinstance(error, subprocess.CalledProcessError):
+                message = f"{error.stderr.strip()}\n{message}"
+            error.add_note(message)
+            print(message, file=sys.stderr)
             raise

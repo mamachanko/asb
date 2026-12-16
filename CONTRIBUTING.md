@@ -47,4 +47,6 @@ The workflow uses GitHub's built-in token and opens pull requests as `github-act
 
 The command runs the Docker tests, then creates a Hetzner machine with a temporary inventory and SSH key. It installs OpenClaw, reboots the server, interrupts the gateway, and verifies recovery.
 
-ASB attempts cleanup even if a test fails or you press Ctrl+C. If deletion fails, keep the project directory and run the printed cleanup command with the same token. After a forced exit, check the Hetzner project for remaining servers, firewalls, and primary IPs.
+The test prints its private project directory under `${XDG_STATE_HOME:-$HOME/.local/state}/asb/integration/` before it creates the server. It attempts cleanup even if a test fails or you press Ctrl+C. If OpenTofu loses the creation response, the test verifies the purchase token and resource ownership before recovering the missing state and running `asb machine delete`. Successful cleanup removes the directory and SSH key.
+
+If cleanup fails, the directory survives later pytest runs. Keep it private and run the printed retry command from this checkout with the original token. After a forced exit, check the Hetzner project for the server, firewall and Primary IPs. Remove the saved directory only after confirming the resources are gone.

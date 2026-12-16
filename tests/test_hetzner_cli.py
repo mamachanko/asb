@@ -3292,6 +3292,8 @@ def test_billable_driver_creates_and_deletes_simulated_guest(
     with pytest.raises(subprocess.CalledProcessError):
         delete_disposable(executable, tmp_path)
     error = capsys.readouterr().err
+    assert "OpenTofu deletion plan differs" in error
+    assert "uv run --locked asb machine" in error
     assert "provider=914" in error and "firewall=724" in error
     assert "110" in error and "112" in error
     machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
@@ -3300,3 +3302,36 @@ def test_billable_driver_creates_and_deletes_simulated_guest(
     delete_disposable(executable, tmp_path)
     cloud = json.loads(cloud_file.read_text())
     assert cloud["servers"] == cloud["firewalls"] == []
+
+
+@pytest.mark.parametrize("wrong_token", [False, True])
+def test_billable_driver_recovers_lost_apply_response(
+    tmp_path, subprocess_cloud, monkeypatch, wrong_token
+):
+    from disposable import cloud_project, create_cloud, delete_disposable
+
+    asb, cloud_file = subprocess_cloud
+    for key, value in asb.environment.items():
+        monkeypatch.setenv(key, value)
+    executable = Path(sys.executable).with_name("asb")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    project = cloud_project()
+    assert project.stat().st_mode & 0o077 == 0
+    with pytest.raises(pytest.fail.Exception, match="OpenTofu apply exited"):
+        create_cloud(executable, project, "oc-interrupted")
+    assert len(json.loads(cloud_file.read_text())["servers"]) == 1
+    if wrong_token:
+        monkeypatch.setenv("HCLOUD_TOKEN", "rotated-token")
+        before = cloud_file.read_bytes()
+        with pytest.raises(
+            subprocess.CalledProcessError, match="Restore the HCLOUD_TOKEN"
+        ):
+            delete_disposable(executable, project)
+        assert cloud_file.read_bytes() == before
+        assert list((project / ".asb/machines").glob("*.json"))
+        return
+    delete_disposable(executable, project)
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["applies"] == 1
+    assert cloud["servers"] == cloud["firewalls"] == cloud["primary_ips"] == []
+    assert json.loads((tmp_path / "guest.json").read_text())["commands"] == []
