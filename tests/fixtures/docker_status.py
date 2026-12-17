@@ -29,6 +29,12 @@ else:
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-1].endswith(" install docker 2026.11.12"):
+            for _ in range(100):
+                if not (root / "hold-install").exists():
+                    break
+                time.sleep(0.05)
+            sys.exit(0)
         if "logs" in command:
             program, *args = command[command.index("python3") + 2 :]
             program = program.replace("/home/agent", str(root))
