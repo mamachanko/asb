@@ -3817,7 +3817,15 @@ def test_explicit_docker_install_is_inline_and_exits_after_verification(
     gate = tmp_path / "hold-install"
     gate.touch()
     with docker_install("--version", "2026.11.12", width=80, height=18) as terminal:
-        terminal.wait_for("✓ Checking OpenClaw ownership", "OpenClaw", "0:01")
+        terminal.wait_for(
+            "✓ Checking OpenClaw ownership",
+            "✓ Checking the OpenClaw runtime",
+            "Starting the OpenClaw gateway",
+            "Waiting for gateway health",
+            "0:01",
+        )
+        assert terminal.process.poll() is None
+        assert b"private-credential" not in terminal.output
         gate.unlink()
         terminal.wait_for("✓ Verifying the OpenClaw gateway", "gateway is ready.")
         assert terminal.process.wait(timeout=5) == 0
@@ -3831,7 +3839,12 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
     gate = tmp_path / "hold-install"
     gate.touch()
     with docker_install(width=152, height=44) as terminal:
-        terminal.wait_for("✓  Checking OpenClaw ownership", "Ctrl+C", frame=True)
+        terminal.wait_for(
+            "✓  Checking OpenClaw ownership",
+            "Waiting for gateway health",
+            "Ctrl+C",
+            frame=True,
+        )
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (18, 80))
         terminal.wait_for(
@@ -3839,13 +3852,60 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
         )
         terminal.wait_for("0:01")
         terminal.process.send_signal(signal.SIGINT)
-        terminal.wait_for("Remote work may continue.", "--version 2026.11.12")
+        terminal.wait_for(
+            "Last verified: Checking the OpenClaw runtime",
+            "Remote work may continue.",
+            "--version 2026.11.12",
+        )
+        assert b"private-credential" not in terminal.output
         gate.unlink()
         assert terminal.process.wait(timeout=5) == 130
         assert b"gateway is ready" not in terminal.output
         assert b"\x1b[?25h" in terminal.output
         assert b"\x1b[?1049l" in terminal.output
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+
+
+def test_guided_verbose_install_streams_activity_and_clears_the_feed(
+    ready_hetzner, tmp_path
+):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    shutil.copyfile(simulation, tmp_path / "openclaw.py")
+    runtime = tmp_path / "hold-runtime"
+    service = tmp_path / "hold-start"
+    runtime.touch()
+    service.touch()
+    with asb.dashboard(
+        "install",
+        "--version",
+        "2026.11.12",
+        "--verbose",
+        group="openclaw",
+        width=80,
+        height=18,
+    ) as terminal:
+        terminal.wait_for(
+            "Verified install-cli.sh checksum",
+            "Installing runtime with npm",
+            frame=True,
+        )
+        assert terminal.process.poll() is None
+        runtime.unlink()
+        frame = terminal.wait_for(
+            "✓  Installing the OpenClaw runtime",
+            "Starting the OpenClaw gateway",
+            "Installing the systemd user service",
+            frame=True,
+        )
+        assert "Installing runtime with npm" not in frame
+        service.unlink()
+        terminal.wait_for("✓  Verifying the OpenClaw gateway")
+        assert b"private-credential" not in terminal.output
 
 
 def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(

@@ -21,6 +21,13 @@ def simulate(args, **options):
     if args[-1:] == ["command -v openclaw"]:
         return str(home / ".local/bin/openclaw")
     if args[:1] == ["./install-cli.sh"]:
+        if (home / "hold-runtime").exists():
+            print('{"token":"private-credential"}', flush=True)
+            print("asb:npm private-credential", flush=True)
+            for _ in range(160):
+                if not (home / "hold-runtime").exists():
+                    break
+                time.sleep(0.05)
         assert "--node-version" not in args
         assert args[args.index("--install-method") + 1] == "npm"
         assert "--no-onboard" in args
@@ -38,6 +45,10 @@ def simulate(args, **options):
                 return "OpenClaw " + (home / "version").read_text()
             return "OpenClaw " + Path(command).read_text()
         if args[:2] == ["gateway", "install"]:
+            for _ in range(160):
+                if not (home / "hold-start").exists():
+                    break
+                time.sleep(0.05)
             assert (home / "linger").exists()
             assert (home / ".openclaw/openclaw.json").is_file()
             unit.parent.mkdir(parents=True)

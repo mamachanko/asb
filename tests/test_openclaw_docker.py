@@ -39,7 +39,7 @@ def container(tmp_path, monkeypatch, openclaw_guest):
             },
         }
 
-    def docker(args, **kwargs):
+    def docker(args, output=None, **kwargs):
         if args[1:3] == ["context", "inspect"]:
             out = json.dumps([{"Endpoints": {"docker": {"Host": record.endpoint}}}])
         elif args[3] == "info":
@@ -56,7 +56,7 @@ def container(tmp_path, monkeypatch, openclaw_guest):
             assert info["State"]["Status"] == "running"
             if not gateway:
                 assert args[5] == "agent"
-                return openclaw_guest(args[-1])
+                return openclaw_guest(args[-1], output)
             out = json.dumps({"passed": True, "detail": "Ready."})
             if args[-1].endswith(" preflight docker"):
                 out = json.dumps(
@@ -71,6 +71,7 @@ def container(tmp_path, monkeypatch, openclaw_guest):
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr("asb.docker_guest.stream_command", docker)
     gateway = dict(installed=True, version="2026.11.12", passed=True, detail="Ready.")
     return info, gateway
 
@@ -196,6 +197,28 @@ def test_script_reports_verified_steps_without_confirming_a_failed_gateway(
     assert "Completed: Verifying the OpenClaw gateway" not in result.stderr
     assert "Gateway rejected the connection" in result.stderr
     assert "\x1b" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        '{"gateway":{"auth":{"token":"gateway-private"}}}',
+        'apiKey="provider-private"',
+        "--password account-private",
+    ],
+)
+def test_verbose_gateway_failure_keeps_credentials_out_of_diagnostics(
+    tmp_path, container, detail
+):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(passed=False, detail=detail)
+    result = CliRunner().invoke(
+        app, ["openclaw", "--project", str(tmp_path), "install", "sandbox", "--verbose"]
+    )
+    assert result.exit_code == 1
+    assert "Verifying the OpenClaw gateway" in result.stderr
+    assert "-private" not in result.output
 
 
 def test_independent_gateway_check_must_confirm_the_chosen_runtime(tmp_path, container):

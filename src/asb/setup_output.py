@@ -10,8 +10,8 @@ _APT_PACKAGE = re.compile(
 )
 _SENSITIVE = re.compile(
     r"authorization|bearer|private[ -]key|"
-    r"(?:password|token|secret|credential)\s*[:=]|"
-    r"[-_](?:token|secret|credentials?)\b",
+    r"""(?:password|token|secret|credentials?|api[-_ ]?key)["']?\s*[:=]|"""
+    r"[-_](?:token|secret|credentials?|password|api[-_]?key)\b",
     re.IGNORECASE,
 )
 _OPAQUE_VALUE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}")

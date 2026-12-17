@@ -142,7 +142,7 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     active = False
     installs = 0
 
-    def guest(ssh, user, command, *, timeout=30):
+    def guest(ssh, user, command, *, timeout=30, output=None):
         nonlocal installs, active
         assert ssh.address == "192.0.2.19"
         assert ssh.host_public_key == public_key
@@ -158,6 +158,7 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
             assert "enable-linger" in command
         elif operation == "install":
             installs += 1
+            output("asb:start-service")
             assert user == "agent"
             if fail_activation:
                 return CompletedProcess(
@@ -191,9 +192,9 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     )
     assert failed.exit_code == 1, repr(failed.exception)
     assert "Gateway service failed to start." in failed.stderr
-    assert "Installing and starting OpenClaw…" in failed.stderr
+    assert "Starting the OpenClaw gateway…" in failed.stderr
     assert "Completed: Checking OpenClaw ownership" in failed.stderr
-    assert "Installing and starting OpenClaw: Gateway service failed" in failed.stderr
+    assert "Starting the OpenClaw gateway: Gateway service failed" in failed.stderr
     assert (
         f"openclaw --project {shlex.quote(str(tmp_path))} logs {record.id}"
         in failed.stderr
@@ -225,7 +226,7 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
 
     from asb.hetzner_guest import GuestSSH
 
-    def guest(ssh, user, command, *, timeout):
+    def guest(ssh, user, command, *, timeout, output=None):
         if user == "admin":
             assert command.endswith("loginctl enable-linger agent")
             if (tmp_path / "interrupt-boot").exists():
@@ -235,7 +236,7 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
         assert user == "agent"
         if command == "true":
             return subprocess.CompletedProcess(command, 0, "", "")
-        return openclaw_guest(command)
+        return openclaw_guest(command, output)
 
     monkeypatch.setattr(GuestSSH, "run", guest)
     return tmp_path
@@ -272,6 +273,19 @@ def test_install_checks_native_gateway(verified_machine, simulated_agent):
     assert result.exit_code == 0, result.output
     assert "OpenClaw gateway is ready" in result.stdout
     assert "2026.11.3-beta.1" in result.stdout
+    activity = [
+        "Downloading install-cli.sh",
+        "Installing runtime with npm",
+        "Completed: Installing the OpenClaw runtime",
+        "Starting the OpenClaw gateway",
+        "Waiting for gateway health",
+        "Completed: Starting the OpenClaw gateway",
+        "Verifying the OpenClaw gateway",
+    ]
+    positions = [result.stderr.index(line) for line in activity]
+    assert positions == sorted(positions)
+    assert "Downloading" not in result.stdout
+    assert "Verified install-cli.sh checksum" not in result.stderr
     assert (simulated_agent / ".local/bin/openclaw").is_file()
     assert (simulated_agent / ".config/systemd/user/openclaw-gateway.service").is_file()
     assert (simulated_agent / "health").exists()
@@ -339,9 +353,12 @@ def test_repeat_install_keeps_healthy_version_and_process(
     refused = runner.invoke(app, [*command, "--version", "2026.11.12"])
     assert refused.exit_code == 1
     assert "2026.10.1" in refused.stderr
-    second = runner.invoke(app, command)
+    second = runner.invoke(app, [*command, "--verbose"])
     assert second.exit_code == 0, second.output
     assert "2026.10.1" in second.stdout
+    assert "Checking the running OpenClaw gateway" in second.stderr
+    assert "Checking service ownership of the listener" in second.stderr
+    assert "Starting the OpenClaw gateway" not in second.stderr
     assert config.read_bytes() == original
     assert (simulated_agent / "starts").stat().st_mtime_ns == started
 
@@ -379,6 +396,7 @@ def test_runtime_version_mismatch_is_not_completion(verified_machine, simulated_
     failed = runner.invoke(app, [*command, "--version", "2026.6.1"])
     assert failed.exit_code == 1
     assert "Expected OpenClaw 2026.6.1, got 2026.1.1" in failed.stderr
+    assert "Completed: Installing the OpenClaw runtime" not in failed.stderr
     assert not (simulated_agent / "starts").exists()
     status = runner.invoke(
         app, ["machine", "--project", str(record.root), "status", record.name, "--json"]
@@ -515,8 +533,9 @@ def test_retry_partial_runtime(verified_machine, simulated_agent):
     command = ["openclaw", "--project", str(record.root), "install", record.name]
     failure = simulated_agent / "fail-installer"
     failure.touch()
-    failed = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    failed = runner.invoke(app, [*command, "--version", "2026.11.12", "--verbose"])
     assert failed.exit_code == 1
+    assert "Verified install-cli.sh checksum" in failed.stderr
     assert "installer exited with 8" in failed.stderr
     assert f"install {record.id} --version 2026.11.12" in failed.stderr
     assert "Inspect logs:" not in failed.stderr
