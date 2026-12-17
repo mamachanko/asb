@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import time
 from itertools import count
 from pathlib import Path
 from urllib import request
@@ -32,6 +33,8 @@ def simulate_provider(req, *, timeout):
     resources_path, _, native_id = path.partition("/")
     if resources_path in {"servers", "firewalls", "primary_ips"}:
         data = json.loads((root / "cloud.json").read_text())
+        if delay := data.get("delay"):
+            time.sleep(delay)
         query = parse_qs(url.query)
         resources = (
             []
