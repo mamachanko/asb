@@ -769,48 +769,47 @@ def status_machine(
     return observe_status(inventory.resolve(selector, stable_id_only=stable_id_only))
 
 
-def observe_status(record: MachineRecord) -> MachineStatus:
+def recorded_status(record: MachineRecord) -> MachineStatus:
+    """Read the saved checks without inferring power or contacting the provider."""
     if record.backend == "hetzner":
-        state = observe_machine(record)
-        return MachineStatus(
-            name=record.name,
-            id=record.id,
-            backend=record.backend,
-            context=record.context,
-            provider_id=record.provider_id,
-            state="pending"
-            if state == "missing" and record.step == "intent"
-            else state,
-            setup_step=record.step,
-            setup_detail=record.setup_detail
-            if record.error or not record.setup_complete
-            else None,
-            readiness=record.recorded_readiness,
-            checked_at=record.checked_at,
-        )
-    info = _inspect(record)
-    if info is None:
-        raise MachineError(f"Recorded Docker container for {record.name!r} is missing.")
-    readiness = "unknown"
-    if record.checked_at is not None:
-        readiness = record.readiness
-        if record.checks:
-            readiness = (
-                "ready"
-                if all(check.get("passed") is True for check in record.checks)
-                else "failed"
-            )
+        readiness = record.recorded_readiness
+        incomplete = bool(record.error) or not record.setup_complete
+    else:
+        incomplete = not record.provisioned
+        readiness = "unknown"
+        if record.checked_at is not None:
+            readiness = record.readiness
+            if record.checks:
+                readiness = (
+                    "ready"
+                    if all(check.get("passed") is True for check in record.checks)
+                    else "failed"
+                )
     return MachineStatus(
         name=record.name,
         id=record.id,
         backend=record.backend,
         context=record.context,
-        provider_id=info["Id"],
-        state=info["State"]["Status"],
+        provider_id=record.provider_id,
+        state="unknown",
         setup_step=record.step,
-        setup_detail=None if record.provisioned else record.setup_detail,
+        setup_detail=record.setup_detail if incomplete else None,
         readiness=readiness,
         checked_at=record.checked_at,
+    )
+
+
+def observe_status(record: MachineRecord) -> MachineStatus:
+    if record.backend == "hetzner":
+        state = observe_machine(record)
+        if state == "missing" and record.step == "intent":
+            state = "pending"
+        return replace(recorded_status(record), state=state)
+    info = _inspect(record)
+    if info is None:
+        raise MachineError(f"Recorded Docker container for {record.name!r} is missing.")
+    return replace(
+        recorded_status(record), provider_id=info["Id"], state=info["State"]["Status"]
     )
 
 

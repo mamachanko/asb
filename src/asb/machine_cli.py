@@ -65,7 +65,7 @@ from asb.machine_recovery import (
 from asb.machine_review import machine_location, review_deletion, show_machines
 from asb.openclaw import gateway_status
 from asb.setup_display import setup_display
-from asb.status_report import status_report
+from asb.status_report import show_status
 from asb.terminal_ui import (
     Click,
     clear_screen_input,
@@ -1031,6 +1031,14 @@ def status(
                     record = inventory.resolve(record.id, stable_id_only=True)
         else:
             record = inventory.resolve(selector)
+        if not json_output and (sys.stdout.isatty() or details):
+            show_status(
+                record,
+                details=details,
+                selector=shell_selector(inventory, record),
+                explicit_project=ctx.obj is not None,
+            )
+            return
         result = observe_status(record)
         runtime = gateway_status(record, result.state)
     if json_output:
@@ -1041,20 +1049,6 @@ def status(
             "detail": runtime.detail,
         }
         typer.echo(json.dumps({**asdict(result), "openclaw": gateway}, indent=2))
-        return
-    if sys.stdout.isatty() or details:
-        console = Console()
-        with _report_error():
-            target = shell_selector(inventory, record)
-        for line in status_report(
-            record,
-            result,
-            runtime,
-            details=details,
-            selector=target,
-            explicit_project=ctx.obj is not None,
-        ):
-            console.print(line, soft_wrap=True)
         return
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (

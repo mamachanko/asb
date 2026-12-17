@@ -1,15 +1,22 @@
 """One-shot terminal report for machine status."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from rich.console import Console
+from rich.control import Control
+from rich.segment import ControlType
 from rich.text import Text
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
-from asb.machine import MachineRecord, MachineStatus
+from asb.machine import MachineRecord, MachineStatus, observe_status, recorded_status
 from asb.machine_recovery import asb_command, setup_diagnostic
 from asb.machine_review import machine_location
-from asb.openclaw import OpenClawStatus
+from asb.openclaw import OpenClawStatus, gateway_status
+from asb.terminal_ui import output_size
 from asb.theme import ACCENT, GOOD, INFO, INK, MUTED, WARN, heading
+from asb.waiting import waiting, waiting_console
 
 
 def _when(value: str, details: bool) -> str:
@@ -27,30 +34,78 @@ def _when(value: str, details: bool) -> str:
     return "Just now"
 
 
-def status_report(
+@contextmanager
+def _preview(
+    record: MachineRecord, *, details: bool, ambiguous: bool
+) -> Iterator[None]:
+    """Keep local facts on stderr until the provider confirms the machine."""
+    console = waiting_console()
+    if console is None:
+        yield
+        return
+    console.size = output_size()
+    # Keep rows intact when narrowing to 80 columns. Reserve a line for the wait.
+    width = min(console.width, 80)
+    rows = _machine_lines(record, None, details=details, ambiguous=ambiguous)
+    if len(rows) >= console.height:
+        rows = _machine_lines(record, None, details=False, ambiguous=ambiguous)
+        rows = [line for line in rows if line][: console.height - 1]
+    with console:
+        for line in rows:
+            console.print(line, width=width, no_wrap=True, overflow="ellipsis")
+    try:
+        with waiting("Checking machine power…"):
+            yield
+    finally:
+        with console:
+            for _ in rows:
+                console.control(
+                    Control((ControlType.CURSOR_UP, 1), (ControlType.ERASE_IN_LINE, 2))
+                )
+
+
+def show_status(
     record: MachineRecord,
-    result: MachineStatus,
-    runtime: OpenClawStatus,
     *,
     details: bool,
     selector: str | None,
     explicit_project: bool,
-) -> list[Text]:
-    lines = _machine_lines(
-        record, result, details=details, ambiguous=selector != record.name
-    )
-    lines.extend(_gateway_lines(record, result, runtime))
+) -> None:
+    ambiguous = selector != record.name
+    with _preview(record, details=details, ambiguous=ambiguous):
+        result = observe_status(record)
+
+    console = Console()
+    with console:
+        for line in _machine_lines(
+            record, result, details=details, ambiguous=ambiguous
+        ):
+            console.print(line, soft_wrap=True)
+
+    with waiting("Checking gateway health…"):
+        runtime = gateway_status(record, result.state)
+    lines = _gateway_lines(record, result, runtime)
     project = ("--project", str(record.root)) if explicit_project else ()
     action = _next_step(record, result, runtime, selector, project)
     if action:
         lines.extend([Text(), Text(action, INFO)])
-    return lines
+    for line in lines:
+        console.print(line, soft_wrap=True)
 
 
 def _machine_lines(
-    record: MachineRecord, result: MachineStatus, *, details: bool, ambiguous: bool
+    record: MachineRecord,
+    result: MachineStatus | None,
+    *,
+    details: bool,
+    ambiguous: bool,
 ) -> list[Text]:
-    power = "Stopped" if result.state == "exited" else result.state.capitalize()
+    if result is None:
+        result = recorded_status(record)
+        power, style = "Power pending", MUTED
+    else:
+        power = "Stopped" if result.state == "exited" else result.state.capitalize()
+        style = GOOD if result.state == "running" else WARN
     place = machine_location(record)
     allocation = record.hetzner
     if allocation and allocation.server_type:
@@ -61,7 +116,7 @@ def _machine_lines(
         Text.assemble(
             (record.name, f"bold {INK}"),
             ("  ·  ", MUTED),
-            (power, GOOD if result.state == "running" else WARN),
+            (power, style),
         ),
         Text(f"{record.backend.capitalize()} · {place}", MUTED),
         Text(),
