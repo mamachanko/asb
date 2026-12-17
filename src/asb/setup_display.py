@@ -1,4 +1,4 @@
-"""Terminal feedback for create and resume."""
+"""Terminal feedback for machine setup and OpenClaw installation."""
 
 import os
 import sys
@@ -16,7 +16,7 @@ from rich.live import Live
 from rich.spinner import Spinner
 from rich.text import Text
 
-from asb.machine import ProvisionError, SetupProgress
+from asb.machine import ProvisionError
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import current_screen_fd, draw_frame, output_size
 from asb.theme import GOOD, INFO, INK, MUTED, heading, hints
@@ -231,6 +231,11 @@ class _Display:
         # Inline output already records each operation as it finishes.
         pass
 
+    def complete(self, label: str) -> None:
+        self.finish()
+        if not self.interactive:
+            typer.echo(f"Completed: {label}", err=True)
+
     def finish(self, outcome: _Outcome = "completed") -> None:
         if self.active is None:
             return
@@ -245,7 +250,7 @@ class _Display:
 @contextmanager
 def setup_display(
     verbose: bool, *, screen_title: str = "Setting up Hetzner machine"
-) -> Iterator[SetupProgress]:
+) -> Iterator[_Display | _SetupScreen]:
     if current_screen_fd() is not None:
         with _SetupScreen(Console(), screen_title, verbose) as screen:
             yield screen

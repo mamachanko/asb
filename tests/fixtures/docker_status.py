@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
@@ -27,6 +28,12 @@ else:
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-1].endswith(" install docker 2026.11.12"):
+            for _ in range(100):
+                if not (root / "hold-install").exists():
+                    break
+                time.sleep(0.05)
+            sys.exit(0)
         print(
             json.dumps(
                 {

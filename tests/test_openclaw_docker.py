@@ -165,3 +165,31 @@ def test_runit_retry_after_publication_keeps_manual_native_service_safe(
     refused = runner.invoke(app, [*install, "--version", "2026.11.12"])
     assert refused.exit_code == 1 and "2026.8.2-beta.4" in refused.stderr
     assert (service / "run").stat().st_ino == original
+
+
+def test_script_reports_verified_steps_without_confirming_a_failed_gateway(
+    tmp_path, container
+):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(passed=False, detail="Gateway rejected the connection.")
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+        ],
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "agent access" in result.stderr
+    assert "Completed: Checking OpenClaw ownership" in result.stderr
+    assert "Verifying the OpenClaw gateway" in result.stderr
+    assert "Completed: Verifying the OpenClaw gateway" not in result.stderr
+    assert "Gateway rejected the connection" in result.stderr
+    assert "\x1b" not in result.stderr

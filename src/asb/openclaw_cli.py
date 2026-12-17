@@ -18,6 +18,8 @@ from asb.openclaw import (
     start_for_install,
 )
 from asb.openclaw_logs import read_logs
+from asb.setup_display import setup_display
+from asb.waiting import waiting
 
 openclaw_app = typer.Typer(
     cls=HelpGroup,
@@ -101,7 +103,8 @@ def install(
                 return asb_command("openclaw", *project, "install", *args, *release)
 
             logs = asb_command("openclaw", *project, "logs", *args)
-            state = observe_machine(record)
+            with waiting(f"Checking power for {record.name}…"):
+                state = observe_machine(record)
             if state in ("exited", "off"):
                 if not start and not machine_cli._terminal():
                     raise MachineError(
@@ -113,22 +116,26 @@ def install(
                     typer.echo("Cancelled.")
                     return
                 try:
-                    start_for_install(record)
+                    with setup_display(False) as progress:
+                        stage = f"Starting {record.name}"
+                        progress.step(stage)
+                        start_for_install(record)
+                        progress.complete(stage)
                 except MachineError as error:
                     raise MachineError(
                         f"Starting {record.name}: {error}\nRetry: {retry()} --start"
                     ) from error
-                _completed(f"Starting {record.name}")
             try:
-                session = openclaw_session(record)
-                if session is None:
-                    raise MachineError(
-                        "The recorded guest must be running to install OpenClaw."
-                    )
-                stage = "Checking OpenClaw ownership"
-                typer.echo(f"{stage}…", err=True)
-                installed = inspect_install(session)
-                _completed(stage)
+                with setup_display(False) as progress:
+                    stage = "Checking OpenClaw ownership and agent access"
+                    progress.step(stage)
+                    session = openclaw_session(record)
+                    if session is None:
+                        raise MachineError(
+                            "The recorded guest must be running to install OpenClaw."
+                        )
+                    installed = inspect_install(session)
+                    progress.complete(stage)
                 if installed and version and installed != version:
                     typer.echo(
                         f"OpenClaw {installed} is installed. "
@@ -138,12 +145,13 @@ def install(
                     raise typer.Exit(1)
                 if version is None:
                     version = installed or _manual_release()
-                check = install_openclaw(
-                    session,
-                    version,
-                    _completed,
-                    lambda stage: typer.echo(f"{stage}…", err=True),
-                )
+                with setup_display(False) as progress:
+                    check = install_openclaw(
+                        session,
+                        version,
+                        progress.complete,
+                        lambda stage: progress.step(f"{stage}…"),
+                    )
             except MachineError as error:
                 raise MachineError(
                     f"{error}\nInspect logs: {logs}\nRetry: {retry()}"
@@ -161,10 +169,6 @@ def _manual_release() -> str:
         if exact_release(version):
             return version
         typer.echo("Enter an exact release such as 2026.11.12.", err=True)
-
-
-def _completed(stage: str) -> None:
-    typer.echo(f"Completed: {stage}", err=True)
 
 
 @openclaw_app.command(cls=HelpCommand)

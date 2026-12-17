@@ -297,6 +297,7 @@ def subprocess_cloud(tmp_path, catalog):
     @contextmanager
     def interactive(
         *args,
+        group="machine",
         width=118,
         height=25,
         term="xterm-256color",
@@ -306,7 +307,7 @@ def subprocess_cloud(tmp_path, catalog):
         master, child = pty.openpty()
         fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         with subprocess.Popen(
-            [sys.executable, "-m", "asb", "machine", *args],
+            [sys.executable, "-m", "asb", group, *args],
             cwd=tmp_path,
             env={**env, "TERM": term},
             stdin=child,
@@ -3643,3 +3644,44 @@ def test_slow_list_clears_the_wait_before_a_provider_error(status_inventory):
         before, after = terminal.output.split(b"ownership is ambiguous", 1)
         assert b"\x1b[2K" in before.rsplit(b"Checking machine power", 1)[-1]
         assert b"Checking machine power" in after
+
+
+@pytest.fixture
+def docker_install(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    (docker.root / ".asb" / "inventory.json").write_text(
+        json.dumps({"id": docker.inventory_id})
+    )
+    state = cloud.parent / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    data["State"]["Status"] = "running"
+    state.write_text(json.dumps(data))
+
+    def install(*options, **kwargs):
+        return asb.dashboard(
+            "--project",
+            str(docker.root),
+            "install",
+            docker.name,
+            *options,
+            group="openclaw",
+            **kwargs,
+        )
+
+    return install
+
+
+def test_explicit_docker_install_is_inline_and_exits_after_verification(
+    tmp_path, docker_install
+):
+    gate = tmp_path / "hold-install"
+    gate.touch()
+    with docker_install("--version", "2026.11.12", width=80, height=18) as terminal:
+        terminal.wait_for("✓ Checking OpenClaw ownership", "OpenClaw", "0:01")
+        gate.unlink()
+        terminal.wait_for("✓ Verifying the OpenClaw gateway", "gateway is ready.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b[?1049h" not in terminal.output
+        assert b"\x1b[?25h" in terminal.output
