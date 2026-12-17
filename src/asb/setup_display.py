@@ -168,6 +168,17 @@ class _SetupScreen:
                 self.confirmed.append(result)
                 self.last_size = None
 
+    def complete(self, label: str) -> None:
+        with self.lock:
+            assert self.active is not None
+            elapsed = int(self.console.get_time() - self.active.started)
+            self.confirmed.append(f"{label}  {elapsed // 60}:{elapsed % 60:02}")
+            self.active = None
+
+    def fail(self) -> None:
+        with self.lock:
+            self.active = None
+
     def __enter__(self) -> "_SetupScreen":
         self.thread.start()
         return self
@@ -235,6 +246,9 @@ class _Display:
         self.finish()
         if not self.interactive:
             typer.echo(f"Completed: {label}", err=True)
+
+    def fail(self) -> None:
+        self.finish("failed")
 
     def finish(self, outcome: _Outcome = "completed") -> None:
         if self.active is None:

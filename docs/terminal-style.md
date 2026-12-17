@@ -34,6 +34,30 @@ Use the same unboxed layout in root help and public subcommand help. Accent `Usa
 - Keep ordinary flows quick. A charge requires a fresh confirmation after the entire review appears. Discard carried input. Explain the brief guard in place. If the quote changes, return to review.
 - Deletion starts on Cancel. Tab to Delete and press Enter, or click Delete to focus it and click again to confirm. D opens details. Reset destructive focus on resize. Keep erased and retained items visible together.
 
+## Waiting for a result
+
+Give slow operations a name. If a terminal command is still waiting after about 250 ms, show a transient cyan spinner with a specific label such as “Checking gateway health…” or “Fetching gateway logs…”. Include elapsed time on longer waits. A fast command should leave no trace of the indicator. Use the same convention for provider lookups, diagnostics, release discovery and connection setup.
+
+Clear the indicator before a prompt, an error, the first log output or a handoff to a shell. A quiet log stream is still connected. Stop animating once the stream takes over, including when following logs. Keep JSON, redirected output and CI free of animation. Restore the cursor and input mode on success, failure and interruption.
+
+## Reports that update in place
+
+Keep machine status in scrollback and return to the prompt without a keypress. Show the machine name and location or Docker context first. Add the Hetzner server type when available. Put provider power beside the name. Show recorded setup and readiness while checks run. Fill in the live provider result, then update the OpenClaw section as the gateway check completes. Keep pending output transient until the provider check succeeds so a fatal error can leave stdout empty.
+
+Use relative times in the terminal. Show the last successful check separately when it adds information. Put full identifiers and local timestamps with a time zone in the details view. Make exceptions for identifiers needed to distinguish machines. Keep the existing plain report for redirected output.
+
+Show the installed release once. Label an unverified installation target as requested. Use a neutral marker for an optional component that is absent or a check skipped on a stopped machine. Give the reason for an unknown result. A running server can have unreachable SSH, and a stopped container can have a passed last readiness check. Keep each result visible.
+
+Give one useful next step when needed. Resolve machine access and setup problems before suggesting work on the gateway. Use a copyable command with the current launcher, project and an unambiguous selector. A healthy report can end without a suggestion.
+
+## Guided and explicit installation
+
+When an operator leaves the machine or release choice open in a terminal, keep selection, installation and the result in one guided flow. Skip choices that are already settled. When both are supplied, show progress inline and leave a brief result in scrollback. Keep required start authorisation separate from release selection.
+
+Follow the creation progress style. Keep verified steps above the active operation and its elapsed time. Indent a short feed of actual activity below it and clear that feed on a step change. Filter credentials and sensitive output in every mode, including verbose output. When an operation is quiet, let the timer show that ASB is waiting.
+
+The guided result names what was verified. For a ready gateway, offer **Open agent shell**, **View logs** and **Finish**. Restore the terminal before starting a shell or printing recent logs. Return to the calling shell when the selected action ends. After interruption, say what was verified, what could still be running remotely and how to retry the same release.
+
 ## Two visits
 
 Compact offer excerpt, with illustrative monthly estimates including public IPs, from the offline fixture in [test_hetzner_picker.py](../tests/test_hetzner_picker.py).

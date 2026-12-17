@@ -3685,3 +3685,26 @@ def test_explicit_docker_install_is_inline_and_exits_after_verification(
         assert terminal.process.wait(timeout=5) == 0
         assert b"\x1b[?1049h" not in terminal.output
         assert b"\x1b[?25h" in terminal.output
+
+
+def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
+    tmp_path, docker_install
+):
+    gate = tmp_path / "hold-install"
+    gate.touch()
+    with docker_install(width=152, height=44) as terminal:
+        terminal.wait_for("✓  Checking OpenClaw ownership", "Ctrl+C", frame=True)
+        position = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for(
+            "✓  Checking OpenClaw ownership", "Ctrl+C", from_byte=position, frame=True
+        )
+        terminal.wait_for("0:01")
+        terminal.process.send_signal(signal.SIGINT)
+        terminal.wait_for("Remote work may continue.", "--version 2026.11.12")
+        gate.unlink()
+        assert terminal.process.wait(timeout=5) == 130
+        assert b"gateway is ready" not in terminal.output
+        assert b"\x1b[?25h" in terminal.output
+        assert b"\x1b[?1049l" in terminal.output
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO

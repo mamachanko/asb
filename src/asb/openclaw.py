@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from typing import Literal
 
-from asb._guest_openclaw import exact_release
+from asb._guest_openclaw import InstallState, exact_release
 from asb.docker_guest import DockerGuest, check_guest
 from asb.hetzner import cloud_token, get_owned_server, power_on_server
 from asb.hetzner_guest import (
@@ -97,16 +97,20 @@ def _run_stage(
     return result.stdout
 
 
-def inspect_install(session: GuestSSH | DockerGuest) -> str | None:
+def inspect_install(session: GuestSSH | DockerGuest) -> InstallState:
     command = _guest_command("preflight", docker=isinstance(session, DockerGuest))
     raw = _run_stage(session, "agent", command, 60, "Checking OpenClaw ownership")
     try:
-        version = json.loads(raw)["version"]
-        if version is not None and (
-            not isinstance(version, str) or not exact_release(version)
-        ):
+        data = json.loads(raw)
+        state = InstallState(data["version"], data.get("requested"))
+        if state.version and state.requested:
             raise ValueError
-        return version
+        for release in state:
+            if release is not None and (
+                not isinstance(release, str) or not exact_release(release)
+            ):
+                raise ValueError
+        return state
     except (ValueError, KeyError, TypeError) as error:
         raise MachineError(
             "Could not verify the OpenClaw installation state."
@@ -115,11 +119,20 @@ def inspect_install(session: GuestSSH | DockerGuest) -> str | None:
 
 def install_openclaw(
     session: GuestSSH | DockerGuest,
+    state: InstallState,
     version: str,
     completed: Callable[[str], None],
     starting: Callable[[str], None],
 ) -> ReadinessCheck:
     docker = isinstance(session, DockerGuest)
+    if not state.version and state.requested != version:
+        stage = f"Recording the requested OpenClaw release {version}"
+        starting(stage)
+        command = _guest_command(
+            "prepare", version, state.requested or "", docker=docker
+        )
+        _run_stage(session, "agent", command, 60, stage)
+        completed(stage)
     if not docker:
         stage = "Enabling the agent user manager at boot"
         starting(stage)

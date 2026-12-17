@@ -65,7 +65,9 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Choose an exact npm release, including a prerelease if desired. ASB passes the release to the checksum-verified installer on the machine and checks the executable’s reported version. Your workstation does not need to reach npm. In a terminal, omit the version to enter it interactively.
 
-If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. Once the runtime is installed, you can recover with `asb openclaw install sandbox` even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
+If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If you interrupt installation, remote work may continue. Wait for it to finish, then run `asb openclaw install sandbox` to retry the saved exact release. To correct a failed initial release choice, pass a different `--version` before the runtime is verified. Older incomplete installs without a saved choice also need a version in scripts.
+
+Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 from urllib import request
 
 _INSTALLER_REVISION = "d8f98b6c6bcc6296fef81a2347bf6121138738d6"
@@ -38,6 +39,11 @@ def exact_release(version: str) -> bool:
     part = rf"(?:{number}|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
     pattern = rf"{number}\.{number}\.{number}(?:-{part}(?:\.{part})*)?"
     return len(version) <= 256 and re.fullmatch(pattern, version) is not None
+
+
+class InstallState(NamedTuple):
+    version: str | None = None
+    requested: str | None = None
 
 
 class WorkloadError(Exception):
@@ -159,7 +165,14 @@ class Workload:
             if not self._owned_service():
                 conflicts.append(self.unit)
             conflicts.extend(
-                path for path in (self.wrapper, self.config) if path.is_symlink()
+                path
+                for path in (
+                    self.wrapper.parent,
+                    self.wrapper,
+                    self.runtime / "tools",
+                    self.config,
+                )
+                if path.is_symlink()
             )
         for path in conflicts:
             if os.path.lexists(path):
@@ -172,8 +185,8 @@ class Workload:
             raise WorkloadError(f"Found independent OpenClaw launcher at {launcher}.")
 
     def install(
-        self, version: str | None = None, *, check_only: bool = False
-    ) -> str | None:
+        self, action: str, version: str | None = None, previous: str = ""
+    ) -> InstallState:
         import fcntl
 
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -182,21 +195,31 @@ class Workload:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise WorkloadError(
-                    "An OpenClaw installation is still running. Retry after it exits."
+                    "An OpenClaw installation is still running. Wait for it to exit."
                 ) from error
             self.preflight()
             listening = _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}")
             if listening and not self.unit.exists():
                 raise WorkloadError(f"An independent service is using port {_PORT}.")
-            installed = self.completed_version()
-            if check_only:
-                return installed
+            state = self.install_state()
+            if action == "preflight":
+                return state
+            installed = state.version
             if version is None or not exact_release(version):
                 raise WorkloadError("Provide --version for a fresh installation.")
             if installed and installed != version:
                 raise WorkloadError(
                     f"OpenClaw {installed} is installed. Cannot change to {version}."
                 )
+            if action == "prepare":
+                if installed:
+                    return state
+                if state.requested != (previous or None):
+                    raise WorkloadError("The requested release changed. Retry.")
+                self._record_install(f"requested {version}")
+                return InstallState(requested=version)
+            if not installed and state.requested != version:
+                raise WorkloadError("The requested release changed. Retry.")
             if self.pending.exists() and self.unit.is_file():
                 self._record_service(self.unit)
                 self.pending.unlink()
@@ -206,10 +229,7 @@ class Workload:
                     self._verify_listener(group)
                     self._link_launcher()
                 self.verify_gateway(group)
-                return installed
-            if not self.runtime.exists():
-                self.runtime.mkdir(mode=0o700)
-                self.marker.touch()
+                return state
             if installed is None:
                 self._install_runtime(lock.fileno(), version)
             self._link_launcher()
@@ -217,22 +237,52 @@ class Workload:
             if reported != version:
                 raise WorkloadError(f"Expected OpenClaw {version}, got {reported}.")
             if installed is None:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", dir=self.runtime, delete=False
-                ) as marker:
-                    marker.write(f"installed {reported}")
-                os.replace(marker.name, self.marker)
+                self._record_install(f"installed {reported}")
             self._configure()
             self.activate()
-            return reported
+            return InstallState(version=reported)
 
-    def completed_version(self) -> str | None:
+    def _record_install(self, value: str) -> None:
+        if not self.runtime.exists():
+            # Publish the directory and its ownership marker together.
+            with tempfile.TemporaryDirectory(dir=self.runtime.parent) as temp:
+                staging = Path(temp)
+                self._write_marker(staging, value)
+                staging.rename(self.runtime)
+            self._sync_directory(self.runtime.parent)
+        else:
+            self._write_marker(self.runtime, value)
+
+    def _write_marker(self, directory: Path, value: str) -> None:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=directory, delete=False
+        ) as marker:
+            marker.write(value)
+            marker.flush()
+            os.fsync(marker.fileno())
+        os.replace(marker.name, directory / self.marker.name)
+        self._sync_directory(directory)
+
+    @staticmethod
+    def _sync_directory(path: Path) -> None:
+        fd = os.open(path, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def install_state(self) -> InstallState:
         marker = self.marker.read_text() if self.marker.exists() else ""
         service = self.unit.exists() or self.receipt.exists() or self.pending.exists()
-        if not marker:
+        if not marker or marker.startswith("requested "):
             if service or self.config.exists():
                 raise WorkloadError("Cannot verify OpenClaw installation state.")
-            return None
+            if not marker:
+                return InstallState()
+            requested = marker.removeprefix("requested ")
+            if not exact_release(requested):
+                raise WorkloadError("Cannot verify the requested OpenClaw version.")
+            return InstallState(requested=requested)
         if not self.wrapper.is_file():
             raise WorkloadError("Cannot verify the installed OpenClaw executable.")
         if service and not self.config.is_file():
@@ -245,7 +295,7 @@ class Workload:
         # Legacy ASB recorded completion without recording the release.
         if marker not in ("installed", f"installed {version}"):
             raise WorkloadError("Cannot verify the installed OpenClaw version.")
-        return version
+        return InstallState(version=version)
 
     def _link_launcher(self) -> None:
         self.launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -400,7 +450,7 @@ class Workload:
             }
         version = None
         try:
-            version = self.completed_version()
+            version = self.install_state().version
             if version is None:
                 return {
                     "installed": None,
@@ -648,10 +698,11 @@ def main(action: str) -> int:
                 return 130
         if action == "status":
             print(json.dumps(workload.status()))
-        elif action == "install":
-            workload.install(sys.argv[-1])
-        elif action == "preflight":
-            print(json.dumps({"version": workload.install(check_only=True)}))
+        elif action in ("preflight", "prepare", "install"):
+            args = sys.argv[3:] if isinstance(workload, RunitWorkload) else sys.argv[2:]
+            state = workload.install(action, *args)
+            if action == "preflight":
+                print(json.dumps(state._asdict()))
         else:
             raise WorkloadError("Unknown workload action.")
     except (OSError, subprocess.TimeoutExpired, WorkloadError) as error:

@@ -27,6 +27,10 @@ def simulate(args, **options):
         runtime = Path(args[args.index("--prefix") + 1])
         (runtime / "bin").mkdir(parents=True, exist_ok=True)
         (runtime / "bin/openclaw").write_text(args[args.index("--version") + 1])
+        if (home / "interrupt-runtime").exists():
+            import os
+
+            os._exit(9)
         return ""
     if Path(command).name == "openclaw":
         if args == ["--version"]:
@@ -96,7 +100,7 @@ def simulate(args, **options):
 def run(args, **options):
     if args[1] == "./install-cli.sh" and (home / "fail-installer").exists():
         partial = home / ".openclaw/bin/openclaw"
-        partial.parent.mkdir()
+        partial.parent.mkdir(exist_ok=True)
         partial.touch()
         return subprocess.CompletedProcess(args, 8, "", "")
     if args[1:] == ("gateway", "start") and (home / "timeout-start").exists():
@@ -130,6 +134,7 @@ if (home / "interrupt-runit").exists():
 
     def interrupt_after_publication(path, target):
         rename(path, target)
-        os._exit(9)
+        if target == home / "services/openclaw":
+            os._exit(9)
 
     Path.rename = interrupt_after_publication

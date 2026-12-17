@@ -151,6 +151,8 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
             assert user == "agent"
             response = {"version": "2026.11.12" if installs else None}
             return CompletedProcess(command, 0, json.dumps(response), "")
+        elif operation == "prepare":
+            assert user == "agent"
         elif operation == "agent":
             assert user == "admin"
             assert "enable-linger" in command
@@ -226,6 +228,8 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
     def guest(ssh, user, command, *, timeout):
         if user == "admin":
             assert command.endswith("loginctl enable-linger agent")
+            if (tmp_path / "interrupt-boot").exists():
+                raise KeyboardInterrupt
             (tmp_path / "linger").touch()
             return subprocess.CompletedProcess(command, 0, "", "")
         assert user == "agent"
@@ -414,6 +418,98 @@ def test_unverifiable_runtime_blocks_recovery(
     assert config.exists() == (damage != "config")
 
 
+def test_interrupted_boot_setup_keeps_release_and_start_authorization(
+    verified_machine, stopped_server, simulated_agent
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    interrupt = simulated_agent / "interrupt-boot"
+    interrupt.touch()
+    failed = runner.invoke(app, [*command, "--start", "--version", "2026.11.3-beta.1"])
+    assert failed.exit_code == 130, failed.output
+    assert "Last verified" in failed.stderr
+    assert "may continue" in failed.stderr
+    assert (
+        f"openclaw --project {shlex.quote(str(record.root))} install {record.id}"
+        " --version 2026.11.3-beta.1 --start" in failed.stderr
+    )
+    interrupt.unlink()
+    retried = runner.invoke(app, command)
+    assert retried.exit_code == 0, retried.output
+    assert "2026.11.3-beta.1" in retried.stdout
+
+
+def test_guided_retry_can_correct_an_incomplete_release(
+    verified_machine, simulated_agent, monkeypatch
+):
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    failure = simulated_agent / "fail-installer"
+    failure.touch()
+    failed = runner.invoke(app, command, input="2026.99.99\n3\n")
+    assert failed.exit_code == 1, failed.output
+    assert "Retry 2026.99.99" in failed.output
+    assert "Choose another release" in failed.output
+    assert "Finish" in failed.output
+    failure.unlink()
+    corrected = runner.invoke(app, command, input="2\n2026.11.3-beta.1\n")
+    assert corrected.exit_code == 0, corrected.output
+    assert "2026.11.3-beta.1" in corrected.stdout
+    assert "2026.99.99" in corrected.output
+    again = runner.invoke(app, command)
+    assert again.exit_code == 0, again.output
+    assert "Choose another release" not in again.output
+
+
+def test_legacy_partial_requires_a_choice_and_refuses_external_runtime(
+    verified_machine, simulated_agent
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    runtime = simulated_agent / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").touch()
+    missing = runner.invoke(app, command)
+    assert missing.exit_code == 2, missing.output
+    assert "--version" in missing.stderr
+
+    external = simulated_agent / "manual"
+    external.mkdir()
+    (external / "openclaw").write_text("independent")
+    (runtime / "bin").symlink_to(external)
+    chosen = [*command, "--version", "2026.11.3-beta.1"]
+    refused = runner.invoke(app, chosen)
+    assert refused.exit_code == 1, refused.output
+    assert "independent" in refused.stderr
+    assert (external / "openclaw").read_text() == "independent"
+
+    (runtime / "bin").unlink()
+    installed = runner.invoke(app, chosen)
+    assert installed.exit_code == 0, installed.output
+    assert "2026.11.3-beta.1" in installed.stdout
+
+
+def test_interrupted_correction_supersedes_the_initial_request(
+    verified_machine, simulated_agent
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    interrupt = simulated_agent / "interrupt-runtime"
+    interrupt.touch()
+    for version in ("2026.99.99", "2026.11.3-beta.1"):
+        failed = runner.invoke(app, [*command, "--version", version])
+        assert failed.exit_code == 1, failed.output
+        assert f"install {record.id} --version {version}" in failed.stderr
+        assert not (simulated_agent / "starts").exists()
+    interrupt.unlink()
+    retried = runner.invoke(app, command)
+    assert retried.exit_code == 0, retried.output
+    assert "2026.11.3-beta.1" in retried.stdout
+
+
 def test_retry_partial_runtime(verified_machine, simulated_agent):
     record, _, _ = verified_machine
     command = ["openclaw", "--project", str(record.root), "install", record.name]
@@ -422,9 +518,13 @@ def test_retry_partial_runtime(verified_machine, simulated_agent):
     failed = runner.invoke(app, [*command, "--version", "2026.11.12"])
     assert failed.exit_code == 1
     assert "installer exited with 8" in failed.stderr
+    assert f"install {record.id} --version 2026.11.12" in failed.stderr
+    assert "Inspect logs:" not in failed.stderr
     failure.unlink()
-    recovered = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    recovered = runner.invoke(app, command)
     assert recovered.exit_code == 0, recovered.output
+    assert "2026.11.12" in recovered.stdout
+    assert (simulated_agent / ".local/bin/openclaw").read_text() == "2026.11.12"
 
 
 def test_retry_refuses_replaced_service(verified_machine, simulated_agent):
