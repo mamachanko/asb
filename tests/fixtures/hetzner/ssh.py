@@ -202,7 +202,8 @@ else:
                     "version": "2026.11.12" if passed is not None else None,
                     "passed": passed,
                     "detail": {
-                        True: "Gateway passed",
+                        True: "OpenClaw 2026.11.12 · agent · loopback port 18789"
+                        " · enabled at boot",
                         False: "Gateway failed",
                         None: "OpenClaw has not been installed.",
                     }[passed],

@@ -15,6 +15,7 @@ import sys
 import termios
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 from urllib import request
@@ -397,6 +398,8 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
     args = ("--project", str(docker.root), "status")
     if json_output:
         args += ("--json",)
+    else:
+        args += ("--details",)
     provider_requests = tmp_path / "provider-requests"
     with asb.dashboard(*args, capture_stdout=json_output) as terminal:
         terminal.wait_for(
@@ -431,7 +434,7 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
             assert "docker " not in provider_requests.read_text()
         else:
             terminal.send(b"\x1b[B\r")
-            terminal.wait_for("Stopped", docker.provider_id)
+            terminal.wait_for("Stopped", docker.id, docker.provider_id, docker.endpoint)
             assert (
                 f"docker --context recorded container inspect {docker.provider_id}"
                 in (provider_requests.read_text())
@@ -467,7 +470,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     asb, _, docker, hetzner = status_inventory
     if backend == "docker":
         hetzner.path.unlink()
-        expected = ("Stopped", docker.id)
+        expected = ("Stopped", "Docker", "recorded")
     else:
         docker.path.unlink()
         expected = ("Incomplete (intent)", "Review and confirm a current offer")
@@ -476,6 +479,178 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
         assert terminal.process.wait(timeout=5) == 0
     assert "Inspect a machine" not in transcript
     assert "Machine:" not in transcript
+
+
+@pytest.mark.parametrize(("width", "height"), [(80, 18), (152, 44)])
+def test_terminal_status_shows_verified_gateway_once(ready_hetzner, width, height):
+    asb, _, _, machine_id = ready_hetzner
+    asb.environment["COLUMNS"] = str(width)
+    if width > 80:
+        asb.environment.pop("NO_COLOR")
+    with asb.dashboard("status", "sandbox", width=width, height=height) as terminal:
+        assert terminal.process.wait(timeout=5) == 0
+        report = terminal.wait_for(
+            "Running", "Gateway healthy", "enabled at boot", timeout=1
+        )
+    assert "agent" in report and "loopback" in report and "18789" in report
+    assert report.count("2026.11.12") == 1
+    assert "Last successful check" not in report
+    assert machine_id not in report
+    assert "Next" not in report
+
+
+@pytest.mark.parametrize(
+    ("gateway", "message", "action"),
+    [
+        ("absent", "Not installed", "install"),
+        ("failed", "Gateway unhealthy", "logs"),
+        ("inaccessible", "Gateway unknown", None),
+    ],
+)
+def test_terminal_status_guides_gateway_work(ready_hetzner, gateway, message, action):
+    asb, cloud, guest, machine_id = ready_hetzner
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "gateway": gateway}))
+    code, report, _ = asb(
+        "--project", str(cloud.parent), "status", machine_id, answers=""
+    )
+    assert code == 0, report
+    assert message in report
+    if action:
+        line = next(line for line in report.splitlines() if " -m asb " in line)
+        assert shlex.split(line)[-7:] == [
+            "-m",
+            "asb",
+            "openclaw",
+            "--project",
+            str(cloud.parent),
+            action,
+            "sandbox",
+        ]
+    else:
+        assert "Could not run the gateway check" in report
+        assert "openclaw install" not in report and "openclaw logs" not in report
+    if gateway == "absent":
+        assert "!" not in report and "unhealthy" not in report
+    if gateway == "failed":
+        assert "Gateway failed" in report
+
+
+@pytest.mark.parametrize(
+    ("guest_state", "message", "action"),
+    [
+        ({}, "Gateway healthy", "create --resume sandbox"),
+        ({"gateway": "failed"}, "Gateway unhealthy", "create --resume sandbox"),
+        ({"mode": "timeout"}, "SSH unreachable", "doctor sandbox"),
+        ({"host_key": "changed"}, "SSH identity", "Check the selected SSH login key"),
+    ],
+)
+def test_terminal_status_prioritizes_machine_recovery(
+    ready_hetzner, guest_state, message, action
+):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    saved = json.loads(path.read_text())
+    saved.update(step="baseline", readiness="unknown", checked_at=None)
+    path.write_text(json.dumps(saved))
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), **guest_state}))
+    code, report, _ = asb("status", "sandbox", answers="")
+    assert code == 0, report
+    assert "Running" in report and "Incomplete" in report
+    assert message in report and action in report
+    assert report.count(" -m asb ") <= 1
+    assert "openclaw logs" not in report and "openclaw install" not in report
+    assert json.loads(path.read_text()) == saved
+
+
+def test_terminal_status_rechecks_pending_reboot_by_safe_id(
+    ready_hetzner, status_inventory
+):
+    asb, cloud, _, machine_id = ready_hetzner
+    _, _, docker, _ = status_inventory
+    path, _ = _deletion_paths(cloud, machine_id)
+    record = json.loads(path.read_text())
+    record["hetzner"]["reboot_pending"] = True
+    provider = json.loads(cloud.read_text())
+    provider["servers"][0]["name"] = record["name"] = docker.id
+    cloud.write_text(json.dumps(provider))
+    path.write_text(json.dumps(record))
+    shutil.copy(docker.path, path.parent)
+    code, report, _ = asb(
+        "--project", str(cloud.parent), "status", machine_id, answers=""
+    )
+    assert code == 0, report
+    assert "Awaiting reboot verification" in report and "Skipped" in report
+    assert "Machine ID" in report and machine_id in report
+    assert f"doctor {machine_id}" in report
+    assert "openclaw" not in report.lower().split("skipped")[-1]
+
+
+def test_terminal_status_off_hetzner_has_no_docker_start_hint(ready_hetzner):
+    asb, cloud, guest, _ = ready_hetzner
+    provider = json.loads(cloud.read_text())
+    provider["servers"][0]["status"] = "off"
+    cloud.write_text(json.dumps(provider))
+    before = guest.read_bytes()
+    code, report, _ = asb("status", "sandbox", answers="")
+    assert code == 0, report
+    assert "Off" in report and "Skipped" in report and "Passed" in report
+    assert "Hetzner Console" in report and "--start" not in report
+    assert guest.read_bytes() == before
+
+
+def test_terminal_status_details_show_local_check_and_recorded_infrastructure(
+    ready_hetzner,
+):
+    asb, cloud, _, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    record = json.loads(path.read_text())
+    record["checked_at"] = "2025-01-02T03:04:05+00:00"
+    for field in ("host_verified_at", "agent_verified_at", "last_visit_success_at"):
+        record["hetzner"][field] = record["checked_at"]
+    path.write_text(json.dumps(record))
+    code, report, _ = asb("status", "sandbox", "--details", answers="")
+    assert code == 0, report
+    assert "Falkenstein" in report and "cx33" in report
+    assert machine_id in report and record["provider_id"] in report
+    assert record["hetzner"]["address"] in report
+    local = datetime.fromisoformat(record["checked_at"]).astimezone()
+    assert local.strftime("%Y-%m-%d %H:%M:%S %Z") in report
+    assert "Last successful check" not in report
+    record.update(readiness="failed", checked_at="2025-02-02T00:00:00+00:00")
+    path.write_text(json.dumps(record))
+    code, report, _ = asb("status", "sandbox", answers="")
+    assert code == 0, report
+    assert "Failed" in report and "Last successful check" in report
+    assert report.count("ago") == 2
+    assert "doctor sandbox" in report
+    assert machine_id not in report
+
+
+def test_terminal_status_separates_stopped_power_from_saved_success(status_inventory):
+    asb, cloud, docker, hetzner = status_inventory
+    hetzner.path.unlink()
+    record = json.loads(docker.path.read_text())
+    record.update(readiness="ready", checked_at="2025-01-02T03:04:05+00:00")
+    docker.path.write_text(json.dumps(record))
+    args = ("--project", str(docker.root), "status", docker.name)
+    code, report, _ = asb(*args, answers="")
+    assert code == 0, report
+    assert "Machine status" in report
+    assert "stopped" in report and "Stopped" in report
+    assert "Docker" in report and "recorded" in report
+    assert "Last readiness" in report and "Passed" in report and "ago" in report
+    assert "Skipped" in report and "not running" in report
+    assert docker.id not in report and docker.provider_id not in report
+    assert "shell stopped --start" in report
+    assert "2025-01-02" not in report
+    trace = (cloud.parent / "provider-requests").read_text()
+    assert trace.count("container inspect") == 1
+    assert " exec " not in trace and " start " not in trace
+    code, plain, stderr = asb(*args)
+    assert code == 0 and not stderr
+    assert docker.id in plain and docker.provider_id in plain
+    assert record["checked_at"] in plain
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -2106,7 +2281,7 @@ def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(
             "Verified agent at /home/agent on sandbox",
             "Updates verified",
             "Verified in a fresh agent login.",
-            "Gateway passed",
+            "OpenClaw 2026.11.12",
             "Open agent shell",
             from_byte=start,
             frame=True,
