@@ -63,9 +63,11 @@ asb openclaw logs sandbox --follow
 
 Look for a healthy gateway in the status report. Press Ctrl+C to stop following the logs. Omit `--follow` to read recent entries or diagnose a startup failure.
 
-For a fresh scripted install, supply both the machine and `--version`. Choose an exact npm release, including a prerelease if desired. ASB passes the release to the checksum-verified installer on the machine and checks the executable’s reported version. Your workstation does not need to reach npm. In a terminal, omit the version to enter it interactively.
+For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation. In a terminal, omit the version to enter it interactively.
 
-If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If you interrupt installation, remote work may continue. Wait for it to finish, then run `asb openclaw install sandbox` to retry the saved exact release. To correct a failed initial release choice, pass a different `--version` before the runtime is verified. Older incomplete installs without a saved choice also need a version in scripts.
+If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. ASB inspects the guest before looking up a tag. It saves the exact release, runs the checksum-verified installer on the machine and checks the executable’s reported version.
+
+If you interrupt installation, remote work may continue. Wait for it to finish, then run `asb openclaw install sandbox` to retry the saved release. Passing a tag during an incomplete install also resumes the saved release, even if the tag has moved. To correct a failed initial choice, pass a different exact `--version` before the runtime is verified. Older incomplete installs without a saved choice also need a version in scripts.
 
 Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
 

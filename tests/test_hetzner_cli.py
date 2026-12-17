@@ -482,6 +482,105 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     assert "Machine:" not in transcript
 
 
+def test_status_erases_saved_facts_on_fatal_provider_error(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    container = json.loads(state.read_text())
+    container["Config"]["Labels"] = {}
+    state.write_text(json.dumps({**container, "delay": 0.5}))
+    args = ("--project", str(docker.root), "status", docker.name)
+    with asb.dashboard(*args, width=80, height=18) as terminal:
+        terminal.wait_for("Docker", "recorded", "Saved setup", "Checking machine power")
+        terminal.wait_for("Error: Container ownership")
+        assert terminal.process.wait(timeout=5) == 1
+        before, error = terminal.output.split(b"Error:", 1)
+        cleanup = before.rsplit(b"Checking machine power", 1)[-1]
+        assert b"\x1b[?25h" in cleanup
+        assert b"\x1b[1A" in cleanup and b"\x1b[2K" in cleanup
+        assert b"Machine status" not in error
+    code, stdout, stderr = asb(*args)
+    assert code == 1 and not stdout
+    assert "Error: Container ownership" in stderr
+    assert "Saved setup" not in stderr and "\x1b" not in stderr
+
+
+def test_interrupted_status_removes_the_pending_report(status_inventory):
+    asb, cloud, _, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    cloud.write_text(json.dumps({"delay": 10}))
+    args = ("--project", str(hetzner.root), "status", hetzner.id)
+    with asb.dashboard(*args) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("Incomplete", "Checking machine power", timeout=3)
+        terminal.process.send_signal(signal.SIGINT)
+        assert terminal.process.wait(timeout=3) == 130
+        while select.select([terminal.master], [], [], 0)[0]:
+            terminal.output.extend(os.read(terminal.master, 65536))
+        tail = terminal.output.rsplit(b"Checking machine power", 1)[-1]
+        assert b"\x1b[?25h" in tail and b"\x1b[1A" in tail and b"\x1b[2K" in tail
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+@pytest.mark.parametrize("mode", ["ci", "json", "redirected"])
+def test_slow_status_without_animation(status_inventory, mode):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    if mode == "ci":
+        asb.environment["CI"] = "true"
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "delay": 0.4}))
+    args = ("--project", str(docker.root), "status", docker.name)
+    if mode == "json":
+        args += ("--json",)
+    with asb.dashboard(*args, capture_stdout=mode == "redirected") as terminal:
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 0
+        while select.select([terminal.master], [], [], 0)[0]:
+            terminal.output.extend(os.read(terminal.master, 65536))
+        assert b"\x1b" not in re.sub(rb"\x1b\[[0-9;]*m", b"", terminal.output)
+        if mode == "json":
+            assert json.loads(terminal.output)["state"] == "exited"
+        elif mode == "redirected":
+            assert docker.id.encode() in stdout and not terminal.output
+        else:
+            assert terminal.output.count(b"Machine status") == 1
+            assert b"Stopped" in terminal.output and b"Checking" not in terminal.output
+
+
+def test_status_shows_saved_then_live_facts_through_an_ssh_timeout(ready_hetzner):
+    asb, cloud, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    cloud.write_text(json.dumps({**json.loads(cloud.read_text()), "delay": 0.6}))
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), "mode": "timeout"}))
+    with asb.dashboard("status", "sandbox", width=152, height=44) as terminal:
+        pending = terminal.wait_for(
+            "sandbox",
+            "Hetzner",
+            "Falkenstein",
+            "cx33",
+            "Saved setup",
+            "Passed",
+            "Checking machine power",
+            timeout=3,
+        )
+        assert "Running" not in pending
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        start = len(terminal.output)
+        checking = terminal.wait_for(
+            "Running", "Checking gateway health", from_byte=start
+        )
+        assert "SSH unreachable" not in checking
+        assert terminal.process.poll() is None
+        report = terminal.wait_for("SSH unreachable", "doctor sandbox", from_byte=start)
+        assert terminal.process.wait(timeout=5) == 0
+        assert report.count("Running") == 1
+        power, gateway = terminal.output[start:].split(b"Running", 1)
+        assert b"\x1b[2K" in power
+        assert b"\x1b[2K" in gateway.rsplit(b"Checking gateway health", 1)[-1]
+        assert b"\x1b[?25h" in gateway
+
+
 @pytest.mark.parametrize(("width", "height"), [(80, 18), (152, 44)])
 def test_terminal_status_shows_verified_gateway_once(ready_hetzner, width, height):
     asb, _, _, machine_id = ready_hetzner

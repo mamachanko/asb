@@ -2,6 +2,7 @@ import json
 import shlex
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -492,7 +493,7 @@ def test_legacy_partial_requires_a_choice_and_refuses_external_runtime(
     (runtime / ".asb-managed").touch()
     missing = runner.invoke(app, command)
     assert missing.exit_code == 2, missing.output
-    assert "--version" in missing.stderr
+    assert "--version" in Text.from_ansi(missing.stderr).plain
 
     external = simulated_agent / "manual"
     external.mkdir()
@@ -838,7 +839,7 @@ def test_fresh_script_requires_release(verified_machine, simulated_agent):
     args = ["openclaw", "--project", str(record.root), "install", record.name]
     result = runner.invoke(app, args, input="2026.11.12\n")
     assert result.exit_code == 2, result.output
-    assert "--version" in result.stderr
+    assert "--version" in Text.from_ansi(result.stderr).plain
     assert result.stdout == ""
     assert not (simulated_agent / ".openclaw").exists()
     assert not (simulated_agent / "linger").exists()
@@ -914,7 +915,7 @@ def test_invalid_release_rejected_before_start(
     ]
     result = runner.invoke(app, args)
     assert result.exit_code == 2, result.output
-    assert "--version" in result.stderr
+    assert "--version" in Text.from_ansi(result.stderr).plain
     assert "exact" in result.stderr
     assert not stopped_server
 
@@ -1111,3 +1112,134 @@ def test_native_start_timeout_checks_service(
         assert "oom-kill" in result.stderr
         assert "NRestarts=3" in result.stderr
         assert "gateway is ready" not in result.stdout
+
+
+@pytest.fixture
+def npm(verified_machine, monkeypatch):
+    from io import BytesIO
+    from urllib import request
+
+    original = request.urlopen
+    catalogue = {
+        "dist-tags": {"latest": "2026.11.12", "beta": "2026.12.1-beta.2"},
+        "versions": {"2026.11.12": {}, "2026.12.1-beta.2": {}},
+    }
+
+    def registry(req, *, timeout):
+        if req.full_url != "https://registry.npmjs.org/openclaw":
+            return original(req, timeout=timeout)
+        assert not req.has_header("Authorization")
+        return BytesIO(json.dumps(catalogue).encode())
+
+    monkeypatch.setattr(request, "urlopen", registry)
+    return catalogue
+
+
+@pytest.mark.parametrize(
+    ("tag", "release"), [("latest", "2026.11.12"), ("beta", "2026.12.1-beta.2")]
+)
+def test_install_resolves_tag_before_installing(
+    verified_machine, simulated_agent, npm, tag, release
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, [*command, "--version", tag])
+    assert result.exit_code == 0, result.output
+    assert result.stderr.index(f"{tag} resolved to {release}") < result.stderr.index(
+        "Recording the requested OpenClaw release"
+    )
+    assert release in result.stdout
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        None,
+        {"latest": "2026.11.12"},
+        {"beta": 42},
+        {"beta": "file:local"},
+        {"beta": "2026.9.9-beta.1"},
+    ],
+)
+def test_unavailable_beta_never_falls_back_to_latest(
+    verified_machine, simulated_agent, npm, tags
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    npm["dist-tags"] = tags
+    result = runner.invoke(app, [*command, "--version", "beta"])
+    assert result.exit_code == 1, result.output
+    assert result.stdout == ""
+    assert "npm" in result.stderr and "beta" in result.stderr
+    assert "exact" in result.stderr and "--version" in result.stderr
+    assert not (simulated_agent / ".openclaw").exists()
+    assert not (simulated_agent / "linger").exists()
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_registry_failure_keeps_start_guidance_and_exact_install_works(
+    verified_machine, stopped_server, simulated_agent, monkeypatch, offline
+):
+    from io import BytesIO
+    from urllib import request
+
+    original = request.urlopen
+
+    def registry(req, *, timeout):
+        if req.full_url != "https://registry.npmjs.org/openclaw":
+            return original(req, timeout=timeout)
+        if offline:
+            raise TimeoutError("secret proxy details")
+        return BytesIO(b"<html>secret proxy details</html>")
+
+    monkeypatch.setattr(request, "urlopen", registry)
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, [*command, "--version", "latest", "--start"])
+    assert result.exit_code == 1, result.output
+    assert "npm" in result.stderr and "exact" in result.stderr
+    assert f"install {record.id} --version latest --start" in result.stderr
+    assert "secret" not in result.output
+    assert not (simulated_agent / ".openclaw").exists()
+    exact = runner.invoke(app, [*command, "--version", "2026.1.1"])
+    assert exact.exit_code == 0, exact.output
+    assert "2026.1.1" in exact.stdout
+
+
+@pytest.mark.parametrize("repeat_tag", [True, False])
+def test_interrupted_install_keeps_original_release_after_tag_moves(
+    verified_machine, stopped_server, simulated_agent, npm, repeat_tag
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    tagged = [*command, "--version", "latest", "--start"]
+    interrupt = simulated_agent / "interrupt-boot"
+    interrupt.touch()
+    failed = runner.invoke(app, tagged)
+    assert failed.exit_code == 130, failed.output
+    assert f"install {record.id} --version 2026.11.12 --start" in failed.stderr
+
+    interrupt.unlink()
+    npm["dist-tags"]["latest"] = "2026.12.1"
+    npm["versions"]["2026.12.1"] = {}
+    recovered = runner.invoke(app, tagged if repeat_tag else command)
+    assert recovered.exit_code == 0, recovered.output
+    assert "2026.11.12" in recovered.stdout
+    assert "2026.12.1" not in recovered.output
+
+    refused = runner.invoke(app, tagged)
+    assert refused.exit_code == 1, refused.output
+    assert "2026.11.12 is installed" in refused.stderr
+    assert "Cannot change to 2026.12.1" in refused.stderr
+
+
+def test_latest_cannot_silently_install_a_prerelease(
+    verified_machine, simulated_agent, npm
+):
+    record, *_ = verified_machine
+    npm["dist-tags"]["latest"] = "2026.12.1-beta.2"
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, [*command, "--version", "latest"])
+    assert result.exit_code == 1, result.output
+    assert "latest" in result.stderr and "prerelease" in result.stderr
+    assert not (simulated_agent / ".openclaw").exists()

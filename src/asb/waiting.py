@@ -19,9 +19,7 @@ from asb.theme import INFO, MUTED
 _CLEAR = Control(ControlType.CARRIAGE_RETURN, (ControlType.ERASE_IN_LINE, 2))
 
 
-@contextmanager
-def waiting(label: str) -> Iterator[Callable[[], None] | None]:
-    """Yield a stop function for early handoffs, or None without a display."""
+def waiting_console() -> Console | None:
     console = Console(stderr=True)
     if (
         not supports_interactive_screen()
@@ -29,6 +27,15 @@ def waiting(label: str) -> Iterator[Callable[[], None] | None]:
         or not console.is_interactive
         or os.getenv("CI")
     ):
+        return None
+    return console
+
+
+@contextmanager
+def waiting(label: str) -> Iterator[Callable[[], None] | None]:
+    """Yield a stop function for early handoffs, or None without a display."""
+    console = waiting_console()
+    if console is None:
         yield None
         return
 
