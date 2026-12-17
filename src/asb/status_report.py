@@ -1,0 +1,172 @@
+"""One-shot terminal report for machine status."""
+
+from datetime import UTC, datetime
+
+from rich.text import Text
+
+from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
+from asb.machine import MachineRecord, MachineStatus
+from asb.machine_recovery import asb_command, setup_diagnostic
+from asb.machine_review import machine_location
+from asb.openclaw import OpenClawStatus
+from asb.theme import ACCENT, GOOD, INFO, INK, MUTED, WARN, heading
+
+
+def _when(value: str, details: bool) -> str:
+    try:
+        checked = datetime.fromisoformat(value).astimezone()
+    except (ValueError, TypeError):
+        return "Time unknown"
+    if details:
+        return checked.strftime("%Y-%m-%d %H:%M:%S %Z")
+    age = (datetime.now(UTC) - checked).total_seconds()
+    for seconds, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if age >= seconds:
+            count = int(age // seconds)
+            return f"{count} {unit}{'s' if count > 1 else ''} ago"
+    return "Just now"
+
+
+def status_report(
+    record: MachineRecord,
+    result: MachineStatus,
+    runtime: OpenClawStatus,
+    *,
+    details: bool,
+    selector: str | None,
+    explicit_project: bool,
+) -> list[Text]:
+    lines = _machine_lines(
+        record, result, details=details, ambiguous=selector != record.name
+    )
+    lines.extend(_gateway_lines(record, result, runtime))
+    project = ("--project", str(record.root)) if explicit_project else ()
+    action = _next_step(record, result, runtime, selector, project)
+    if action:
+        lines.extend([Text(), Text(action, INFO)])
+    return lines
+
+
+def _machine_lines(
+    record: MachineRecord, result: MachineStatus, *, details: bool, ambiguous: bool
+) -> list[Text]:
+    power = "Stopped" if result.state == "exited" else result.state.capitalize()
+    place = machine_location(record)
+    allocation = record.hetzner
+    if allocation and allocation.server_type:
+        place += f" · {allocation.server_type}"
+    lines = [
+        heading("Machine status"),
+        Text(),
+        Text.assemble(
+            (record.name, f"bold {INK}"),
+            ("  ·  ", MUTED),
+            (power, GOOD if result.state == "running" else WARN),
+        ),
+        Text(f"{record.backend.capitalize()} · {place}", MUTED),
+        Text(),
+    ]
+    if ambiguous and not details:
+        lines.append(Text(f"   Machine ID      {result.id}", MUTED))
+    if details:
+        fields = [
+            ("Machine ID", result.id),
+            ("Provider ID", result.provider_id or "Pending"),
+        ]
+        if allocation:
+            fields.extend(
+                [
+                    ("Location", allocation.location),
+                    ("Architecture", allocation.architecture),
+                    ("Address", allocation.address),
+                    ("Firewall ID", allocation.firewall_id),
+                ]
+            )
+        else:
+            fields.extend([("Endpoint", record.endpoint), ("Engine", record.daemon_id)])
+        lines.extend(
+            Text(f"   {label:<16}{value}", MUTED) for label, value in fields if value
+        )
+        lines.append(Text())
+    if record.reboot_pending:
+        lines.append(Text("!  Awaiting reboot verification", WARN))
+        if record.error and result.setup_detail:
+            lines.append(Text(f"   {result.setup_detail}", MUTED))
+    elif result.setup_detail is None:
+        lines.append(Text("✓  Saved setup   Complete", GOOD))
+    else:
+        lines.append(Text(f"!  Saved setup   Incomplete ({result.setup_step})", WARN))
+        lines.append(Text(f"   {result.setup_detail}", MUTED))
+    readiness = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
+    check = "Not checked"
+    if result.checked_at:
+        check = f"{readiness[result.readiness]} · {_when(result.checked_at, details)}"
+    lines.append(Text(f"   Last readiness check   {check}"))
+    if allocation:
+        success = record.last_hetzner_success_at
+        if success and success != result.checked_at:
+            lines.append(
+                Text(f"   Last successful check  {_when(success, details)}", MUTED)
+            )
+    return lines
+
+
+def _gateway_lines(
+    record: MachineRecord, result: MachineStatus, runtime: OpenClawStatus
+) -> list[Text]:
+    title = Text("OpenClaw", f"bold {ACCENT}")
+    if runtime.version:
+        title.append(f"  {runtime.version}", INK)
+    lines = [Text(), title]
+    if result.state != "running" or not record.shell_allowed:
+        lines.append(Text(f"·  Skipped · {runtime.detail}", MUTED))
+    elif runtime.gateway == "healthy":
+        lines.append(Text("✓  Gateway healthy", GOOD))
+        service = runtime.detail.removeprefix(f"OpenClaw {runtime.version} · ")
+        lines.append(Text(f"   {service}", MUTED))
+    elif runtime.installed is False:
+        lines.append(Text("·  Not installed", MUTED))
+    else:
+        label = {
+            "identity": "SSH identity check failed",
+            "ssh": "SSH unreachable",
+            "access": "Guest unreachable",
+        }.get(runtime.access_issue, f"Gateway {runtime.gateway}")
+        lines.append(Text(f"!  {label}", WARN))
+        lines.append(Text(f"   {runtime.detail}", MUTED))
+    return lines
+
+
+def _next_step(
+    record: MachineRecord,
+    result: MachineStatus,
+    runtime: OpenClawStatus,
+    selector: str | None,
+    project: tuple[str, ...],
+) -> str | None:
+    args = (selector,) if selector else ()
+    if runtime.access_issue == "identity" or (
+        record.hetzner and record.hetzner_setup_issue == "identity"
+    ):
+        return SSH_IDENTITY_RECOVERY
+    doctor = asb_command("machine", *project, "doctor", *args)
+    if runtime.access_issue:
+        return doctor
+    if record.hetzner:
+        diagnostic = setup_diagnostic(record, result.state, doctor_command=doctor)
+        if diagnostic:
+            return diagnostic
+    if result.setup_detail is not None:
+        option = "--resume" if selector else "--resume-id"
+        return asb_command("machine", *project, "create", option, selector or record.id)
+    if result.state == "off":
+        return "Start the server in Hetzner Console when needed."
+    if result.state == "exited":
+        return asb_command("machine", *project, "shell", *args, "--start")
+    if result.readiness == "failed":
+        return doctor
+    if runtime.installed is False:
+        return asb_command("openclaw", *project, "install", *args)
+    if runtime.gateway == "unhealthy":
+        return asb_command("openclaw", *project, "logs", *args)
+    return None

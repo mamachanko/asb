@@ -65,6 +65,7 @@ from asb.machine_recovery import (
 from asb.machine_review import machine_location, review_deletion, show_machines
 from asb.openclaw import gateway_status
 from asb.setup_display import setup_display
+from asb.status_report import status_report
 from asb.terminal_ui import (
     Click,
     clear_screen_input,
@@ -990,6 +991,10 @@ def status(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine status as JSON.")
     ] = False,
+    details: Annotated[
+        bool,
+        typer.Option("--details", help="Include IDs, local times and infrastructure."),
+    ] = False,
 ) -> None:
     """Show provider state, setup progress, last readiness and live OpenClaw health.
 
@@ -1022,9 +1027,27 @@ def status(
         result = observe_status(record)
         runtime = gateway_status(record, result.state)
     if json_output:
-        typer.echo(
-            json.dumps({**asdict(result), "openclaw": asdict(runtime)}, indent=2)
-        )
+        gateway = {
+            "installed": runtime.installed,
+            "version": runtime.version,
+            "gateway": runtime.gateway,
+            "detail": runtime.detail,
+        }
+        typer.echo(json.dumps({**asdict(result), "openclaw": gateway}, indent=2))
+        return
+    if sys.stdout.isatty() or details:
+        console = Console()
+        with _report_error():
+            target = shell_selector(inventory, record)
+        for line in status_report(
+            record,
+            result,
+            runtime,
+            details=details,
+            selector=target,
+            explicit_project=ctx.obj is not None,
+        ):
+            console.print(line, soft_wrap=True)
         return
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (

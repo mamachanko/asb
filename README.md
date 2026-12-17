@@ -97,11 +97,13 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal. When using `--json` without a selector in a terminal, the picker for multiple machines requires stderr to be attached to a terminal. The result is written to stdout.
 
+The terminal report shows relative check times. Use `asb machine status sandbox --details` for the full machine and provider IDs, recorded infrastructure and local timestamps with a time zone. Redirecting the default report keeps the full IDs and original timestamps.
+
 Use `asb machine ls --ids` for names and stable IDs without contacting either provider.
 
 `asb machine ls` shows saved Hetzner setup progress without opening an SSH connection. On a running machine, `asb machine status` checks the gateway over verified SSH or Docker exec. Gateway health is independent of machine readiness. If the machine is stopped or unreachable, status reports unknown gateway health and explains why. Status never starts a machine.
 
-A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
+A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 

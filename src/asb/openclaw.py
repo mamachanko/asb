@@ -7,10 +7,16 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
+from typing import Literal
 
 from asb.docker_guest import DockerGuest, check_guest
 from asb.hetzner import cloud_token, get_owned_server, power_on_server
-from asb.hetzner_guest import GuestSSH, GuestSSHError, GuestSSHTransientConnectError
+from asb.hetzner_guest import (
+    GuestSSH,
+    GuestSSHError,
+    GuestSSHIdentityError,
+    GuestSSHTransientConnectError,
+)
 from asb.hetzner_provision import (
     GuestAccessUnavailable,
     owned_guest_session,
@@ -119,6 +125,7 @@ class OpenClawStatus:
     version: str | None
     gateway: str
     detail: str
+    access_issue: Literal["identity", "ssh", "access"] | None = None
 
     def check(self) -> ReadinessCheck:
         if self.installed is False:
@@ -137,7 +144,7 @@ def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
     except GuestSSHError as error:
         if not isinstance(error.__cause__, subprocess.TimeoutExpired):
             raise
-        return _unknown(str(error))
+        return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     if result.returncode:
         return _unknown("Could not run the gateway check as agent.")
     try:
@@ -170,7 +177,13 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
             return _unknown("Guest access is not verified.")
         session = openclaw_session(record)
         if session is None:
-            return _unknown("Guest access is unavailable.")
+            return OpenClawStatus(
+                None, None, "unknown", "Guest access is unavailable.", "access"
+            )
         return probe_gateway(session)
+    except GuestSSHIdentityError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "identity")
+    except GuestSSHError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     except MachineError as error:
-        return _unknown(str(error))
+        return OpenClawStatus(None, None, "unknown", str(error), "access")
