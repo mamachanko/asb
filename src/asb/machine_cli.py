@@ -76,6 +76,7 @@ from asb.terminal_ui import (
     supports_interactive_screen,
 )
 from asb.theme import GOOD, button, heading
+from asb.waiting import waiting
 
 machine_app = typer.Typer(
     cls=HelpGroup,
@@ -613,19 +614,24 @@ def list_machines(
         return
     visual = supports_interactive_screen()
     rows = []
-    for record in records:
-        try:
-            observed = observe_machine(record)
-        except MachineError as error:
-            observed = "unavailable"
-            typer.echo(f"{record.name}: {error}", err=True)
-        if observed == "missing" and record.step == "intent":
-            observed = "pending"
-        state = _DOCKER_STATES.get(observed, observed.capitalize())
-        checked = _READINESS[record.recorded_readiness]
-        if record.backend == "hetzner" and not record.checked_at:
-            checked = "Not checked"
-        rows.append((record, state, checked))
+    label = "Checking machine power states…"
+    with ExitStack() as waits:
+        waits.enter_context(waiting(label))
+        for record in records:
+            try:
+                observed = observe_machine(record)
+            except MachineError as error:
+                observed = "unavailable"
+                waits.close()
+                typer.echo(f"{record.name}: {error}", err=True)
+                waits.enter_context(waiting(label))
+            if observed == "missing" and record.step == "intent":
+                observed = "pending"
+            state = _DOCKER_STATES.get(observed, observed.capitalize())
+            checked = _READINESS[record.recorded_readiness]
+            if record.backend == "hetzner" and not record.checked_at:
+                checked = "Not checked"
+            rows.append((record, state, checked))
     if visual:
         show_machines(rows, _command(ctx, "ls", "--ids"))
         return
@@ -1206,7 +1212,8 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             record = _choose_machine(ctx, "doctor", records)
         else:
             record = inventory.resolve(selector)
-        diagnosis = doctor_machine(inventory, record.id)
+        with waiting(f"Checking readiness for {record.name}…"):
+            diagnosis = doctor_machine(inventory, record.id)
         if record.backend == "hetzner" and "setup" in diagnosis.recovery:
             record = inventory.resolve(record.id, stable_id_only=True)
     typer.echo(f"Readiness checks for {record.name}")

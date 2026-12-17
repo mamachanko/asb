@@ -3386,3 +3386,85 @@ def test_tofu_diagnostic_survives_in_status_without_secrets(
     for secret in ("fixture-token", "private-value", "ignore-me", "secret.example"):
         assert secret not in transcript + stdout + stderr + record.read_text()
     assert len(json.loads(record.read_text())["error"]) < 600
+
+
+def test_slow_list_clears_the_wait_before_showing_results(status_inventory):
+    asb, cloud_file, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(json.dumps({"delay": 0.9}))
+    args = ("--project", str(docker.root), "ls")
+    with asb.dashboard(*args, width=80, height=18) as terminal:
+        terminal.wait_for("Checking machine power", "0:01")
+        assert terminal.process.poll() is None
+        terminal.wait_for("Machines", "Stopped", "Pending")
+        assert terminal.process.wait(timeout=5) == 0
+        before, results = terminal.output.split(b"Machines", 1)
+        assert b"\x1b[2K" in before.rsplit(b"Checking machine power", 1)[-1]
+        assert b"Checking machine power" not in results
+
+
+def test_slow_doctor_clears_the_wait_before_a_failed_check(status_inventory):
+    asb, cloud_file, _, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(json.dumps({"delay": 0.3}))
+    args = ("--project", str(hetzner.root), "doctor", hetzner.id)
+    with asb.dashboard(*args, width=152, height=44) as terminal:
+        transcript = terminal.wait_for("FAIL", "Pending allocation", "needs setup")
+        assert terminal.process.wait(timeout=5) == 1
+        assert f"Checking readiness for {hetzner.name}" in transcript
+        before, results = terminal.output.split(b"Readiness checks for", 1)
+        assert b"\x1b[2K" in before.rsplit(b"Checking readiness", 1)[-1]
+        assert b"Checking readiness" not in results
+
+
+def test_interrupt_during_listing_restores_the_terminal(status_inventory):
+    asb, cloud_file, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(json.dumps({"delay": 10}))
+    with asb.dashboard("--project", str(docker.root), "ls") as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("Checking machine power", timeout=3)
+        terminal.process.send_signal(signal.SIGINT)
+        code = terminal.process.wait(timeout=3)
+        while select.select([terminal.master], [], [], 0)[0]:
+            terminal.output.extend(os.read(terminal.master, 65536))
+        assert code == 130
+        tail = terminal.output.rsplit(b"Checking machine power", 1)[-1]
+        assert b"\x1b[2K" in tail and b"\x1b[?25h" in tail
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+@pytest.mark.parametrize("mode", ["fast", "ci", "redirected"])
+def test_doctor_skips_animation_when_unneeded(status_inventory, mode):
+    asb, cloud_file, _, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    if mode == "ci":
+        asb.environment["CI"] = "true"
+    if mode != "fast":
+        cloud_file.write_text(json.dumps({"delay": 0.2}))
+    args = ("--project", str(hetzner.root), "doctor", hetzner.id)
+    with asb.dashboard(*args, capture_stdout=mode == "redirected") as terminal:
+        terminal.wait_for("needs setup")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 1
+        transcript = terminal.output + (stdout or b"")
+        assert b"Readiness checks for" in transcript
+        assert b"Checking readiness" not in transcript
+        assert b"\x1b" not in transcript
+
+
+def test_slow_list_clears_the_wait_before_a_provider_error(status_inventory):
+    asb, cloud_file, docker, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(
+        json.dumps({"delay": 0.3, "servers": [{"name": hetzner.name, "labels": {}}]})
+    )
+    later = json.loads(hetzner.path.read_text())
+    later.update(name="zulu", id="e" * 32)
+    hetzner.path.with_name(later["id"] + ".json").write_text(json.dumps(later))
+    with asb.dashboard("--project", str(docker.root), "ls") as terminal:
+        terminal.wait_for("Checking machine power", "ownership is ambiguous", "Stopped")
+        assert terminal.process.wait(timeout=5) == 0
+        before, after = terminal.output.split(b"ownership is ambiguous", 1)
+        assert b"\x1b[2K" in before.rsplit(b"Checking machine power", 1)[-1]
+        assert b"Checking machine power" in after
