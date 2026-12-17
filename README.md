@@ -56,14 +56,16 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
 ```sh
-asb openclaw install sandbox
+asb openclaw install sandbox --version 2026.11.12
 asb machine status sandbox
 asb openclaw logs sandbox --follow
 ```
 
 Look for a healthy gateway in the status report. Press Ctrl+C to stop following the logs. Omit `--follow` to read recent entries or diagnose a startup failure.
 
-If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. ASB preserves the configuration and leaves a healthy gateway running.
+For a fresh scripted install, supply both the machine and `--version`. Choose an exact npm release, including a prerelease if desired. ASB passes the release to the checksum-verified installer on the machine and checks the executable’s reported version. Your workstation does not need to reach npm. In a terminal, omit the version to enter it interactively.
+
+If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. Once the runtime is installed, you can recover with `asb openclaw install sandbox` even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 

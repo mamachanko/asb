@@ -35,7 +35,8 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^src\\/asb\\/(?:_guest_openclaw|hetzner_furnishing|hetzner_provision)\\.py$/"
+        "/^src\\/asb\\/(?:hetzner_furnishing|hetzner_provision)\\.py$/",
+        "/^tests\\/test_machine_docker\\.py$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\r?\\n[ \\t]*(?:[A-Z_]+ = )?\"(?<currentValue>[^\"\\r\\n]+)\""

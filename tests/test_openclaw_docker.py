@@ -9,7 +9,7 @@ from asb.machine import Inventory, MachineRecord
 
 
 @pytest.fixture
-def container(tmp_path, monkeypatch):
+def container(tmp_path, monkeypatch, openclaw_guest):
     def make_record(machine_id, inventory_id):
         return MachineRecord(
             id=machine_id,
@@ -53,7 +53,12 @@ def container(tmp_path, monkeypatch):
             out = record.provider_id
         elif args[3] == "exec":
             assert info["State"]["Status"] == "running"
+            if not gateway:
+                assert args[5] == "agent"
+                return openclaw_guest(args[-1])
             out = json.dumps({"passed": True, "detail": "Ready."})
+            if args[-1].endswith(" preflight docker"):
+                out = json.dumps({"version": gateway["version"]})
             if args[-1].endswith(" status docker"):
                 assert args[5] == "agent"
                 out = json.dumps(gateway)
@@ -125,38 +130,27 @@ def test_doctor_does_not_prescribe_install_for_unverified_access(tmp_path, conta
     assert "Recover OpenClaw" not in result.stderr
 
 
-def test_runit_retry_after_publication_keeps_manual_native_service_safe(tmp_path):
-    import os
-    import sys
-    from pathlib import Path
-
-    root = Path(__file__).parent
-    fixture = (root / "fixtures/hetzner/openclaw.py").read_text()
-    program = (root.parent / "src/asb/_guest_openclaw.py").read_text()
-    program = program.replace("/home/agent", str(tmp_path)).replace(
-        "/proc", str(tmp_path / "proc")
-    )
+def test_runit_retry_after_publication_keeps_manual_native_service_safe(
+    tmp_path, container
+):
+    info, gateway = container
+    gateway.clear()  # Run guest commands instead of returning a canned gateway report.
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
     (tmp_path / "services").mkdir()
     unit = tmp_path / ".config/systemd/user/openclaw-gateway.service"
     unit.parent.mkdir(parents=True)
     unit.touch()
 
-    def install():
-        return subprocess.run(
-            [sys.executable, "-c", fixture + "\n" + program, "install", "docker"],
-            env={**os.environ, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
-
-    conflict = install()
-    assert conflict.returncode == 1 and "independent" in conflict.stderr
+    install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
+    requested = [*install, "--version", "2026.8.2-beta.4"]
+    runner = CliRunner()
+    conflict = runner.invoke(app, requested)
+    assert conflict.exit_code == 1 and "independent" in conflict.stderr
     assert not (tmp_path / ".openclaw").exists()
     unit.unlink()
     interrupt = tmp_path / "interrupt-runit"
     interrupt.touch()
-    assert install().returncode == 9
+    assert runner.invoke(app, requested).exit_code == 1
     service = tmp_path / "services/openclaw"
     original = (service / "run").stat().st_ino
     interrupt.unlink()
@@ -164,6 +158,10 @@ def test_runit_retry_after_publication_keeps_manual_native_service_safe(tmp_path
     (service / "supervise/ok").touch()
     (tmp_path / "proc/123").mkdir(parents=True)
     (tmp_path / "starts").touch()
-    retry = install()
-    assert retry.returncode == 0, retry.stderr
+    retry = runner.invoke(app, install)
+    assert retry.exit_code == 0, retry.output
+    assert "2026.8.2-beta.4" in retry.stdout
+    assert runner.invoke(app, requested).exit_code == 0
+    refused = runner.invoke(app, [*install, "--version", "2026.11.12"])
+    assert refused.exit_code == 1 and "2026.8.2-beta.4" in refused.stderr
     assert (service / "run").stat().st_ino == original

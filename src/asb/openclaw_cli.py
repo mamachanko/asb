@@ -6,11 +6,13 @@ from typing import Annotated
 import typer
 
 from asb import machine_cli
+from asb._guest_openclaw import exact_release
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
 from asb.machine_cli import _report_error, require_command
 from asb.machine_recovery import asb_command, shell_selector
 from asb.openclaw import (
+    inspect_install,
     install_openclaw,
     openclaw_session,
     start_for_install,
@@ -61,11 +63,21 @@ def select_machine(ctx: typer.Context, selector: str | None) -> MachineRecord | 
 def install(
     ctx: typer.Context,
     selector: Selector = None,
+    version: Annotated[
+        str | None,
+        typer.Option(
+            "--version", help="Exact release. Required for a fresh scripted install."
+        ),
+    ] = None,
     start: Annotated[
         bool, typer.Option("--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
-    """Install or recover the pinned OpenClaw gateway as agent."""
+    """Install or recover the OpenClaw gateway as agent."""
+    if version is not None and not exact_release(version):
+        raise typer.BadParameter(
+            "Choose an exact release such as 2026.11.12.", param_hint="--version"
+        )
     with _report_error():
         selected = select_machine(ctx, selector)
         if selected is None:
@@ -83,13 +95,17 @@ def install(
             ) or shell_selector(inventory, record)
             project = ("--project", str(record.root)) if ctx.obj is not None else ()
             args = (target,) if target else ()
-            retry = asb_command("openclaw", *project, "install", *args)
+
+            def retry() -> str:
+                release = ("--version", version) if version else ()
+                return asb_command("openclaw", *project, "install", *args, *release)
+
             logs = asb_command("openclaw", *project, "logs", *args)
             state = observe_machine(record)
             if state in ("exited", "off"):
                 if not start and not machine_cli._terminal():
                     raise MachineError(
-                        f"{record.name} is stopped. To start it, run: {retry} --start"
+                        f"{record.name} is stopped. To start it, run: {retry()} --start"
                     )
                 if not start and not typer.confirm(
                     f"Start {record.name} and install OpenClaw?", default=False
@@ -100,7 +116,7 @@ def install(
                     start_for_install(record)
                 except MachineError as error:
                     raise MachineError(
-                        f"Starting {record.name}: {error}\nRetry: {retry} --start"
+                        f"Starting {record.name}: {error}\nRetry: {retry()} --start"
                     ) from error
                 _completed(f"Starting {record.name}")
             try:
@@ -109,14 +125,42 @@ def install(
                     raise MachineError(
                         "The recorded guest must be running to install OpenClaw."
                     )
+                stage = "Checking OpenClaw ownership"
+                typer.echo(f"{stage}…", err=True)
+                installed = inspect_install(session)
+                _completed(stage)
+                if installed and version and installed != version:
+                    typer.echo(
+                        f"OpenClaw {installed} is installed. "
+                        f"Cannot change to {version}.",
+                        err=True,
+                    )
+                    raise typer.Exit(1)
+                if version is None:
+                    version = installed or _manual_release()
                 check = install_openclaw(
-                    session, _completed, lambda stage: typer.echo(f"{stage}…", err=True)
+                    session,
+                    version,
+                    _completed,
+                    lambda stage: typer.echo(f"{stage}…", err=True),
                 )
             except MachineError as error:
                 raise MachineError(
-                    f"{error}\nInspect logs: {logs}\nRetry: {retry}"
+                    f"{error}\nInspect logs: {logs}\nRetry: {retry()}"
                 ) from error
     typer.echo(f"{record.name} OpenClaw gateway is ready. {check.detail}")
+
+
+def _manual_release() -> str:
+    if not machine_cli._terminal():
+        raise typer.BadParameter(
+            "For a fresh install, use an exact release such as --version 2026.11.12."
+        )
+    while True:
+        version = typer.prompt("Exact OpenClaw version").strip()
+        if exact_release(version):
+            return version
+        typer.echo("Enter an exact release such as 2026.11.12.", err=True)
 
 
 def _completed(stage: str) -> None:

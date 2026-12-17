@@ -26,14 +26,13 @@ def simulate(args, **options):
         assert "--no-onboard" in args
         runtime = Path(args[args.index("--prefix") + 1])
         (runtime / "bin").mkdir(parents=True, exist_ok=True)
-        (runtime / "bin/openclaw").write_text("installed")
+        (runtime / "bin/openclaw").write_text(args[args.index("--version") + 1])
         return ""
     if Path(command).name == "openclaw":
         if args == ["--version"]:
-            assert Path(command).read_text() == "installed"
             if (home / "version").exists():
                 return "OpenClaw " + (home / "version").read_text()
-            return "OpenClaw " + globals()["OPENCLAW_VERSION"]
+            return "OpenClaw " + Path(command).read_text()
         if args[:2] == ["gateway", "install"]:
             assert (home / "linger").exists()
             assert (home / ".openclaw/openclaw.json").is_file()
