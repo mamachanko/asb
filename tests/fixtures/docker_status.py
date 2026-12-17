@@ -38,6 +38,9 @@ else:
             print(json.dumps({"version": None}))
             sys.exit(0)
         if command[-1].endswith(" install docker 2026.11.12"):
+            print("asb:start-service", flush=True)
+            print('{"token": "private-credential"}', flush=True)
+            print("asb:health", flush=True)
             for _ in range(100):
                 if not (root / "hold-install").exists():
                     break

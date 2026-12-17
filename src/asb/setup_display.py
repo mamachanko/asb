@@ -155,11 +155,13 @@ class _SetupScreen:
             self.active = _Operation(label, self.console.get_time(), polling)
             self._refresh(changed=True)
 
-    def output(self, line: str) -> None:
+    def output(self, line: str, *, immediate: bool = False) -> None:
         with self.lock:
             for detail in scrub_setup_detail(Text.from_ansi(line).plain).splitlines():
                 if detail not in self.pending and detail not in self.activity:
                     self.pending.append(detail)
+            if immediate:
+                self._refresh(changed=True)
 
     def checked(self, result: str) -> None:
         self.output(result)
@@ -227,13 +229,18 @@ class _Display:
         else:
             typer.echo(label, err=True)
 
-    def output(self, line: str) -> None:
+    def output(self, line: str, *, immediate: bool = False) -> None:
         if self.active is None:
             return
         detail = Text.from_ansi(line).plain
         self.active.tail.append(detail)
         self.active.last_output = self.console.get_time()
-        if self.verbose:
+        if immediate:
+            if self.live is not None:
+                self.live.refresh()
+            else:
+                typer.echo("  " + detail, err=True)
+        elif self.verbose:
             if self.interactive:
                 self.console.print(Text(detail), soft_wrap=True)
             else:

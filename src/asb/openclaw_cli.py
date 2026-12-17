@@ -88,6 +88,12 @@ def install(
             help="Exact release, latest or beta. Required for fresh scripted installs.",
         ),
     ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose", help="Show additional installer and service activity."
+        ),
+    ] = False,
     start: Annotated[
         bool, typer.Option("--start", help="Start a stopped machine.")
     ] = False,
@@ -115,7 +121,13 @@ def install(
                 selected.id, "install OpenClaw on", stable_id_only=True
             ) as record:
                 detail = _install_on(
-                    inventory, record, ctx.obj is not None, version, start, guided
+                    inventory,
+                    record,
+                    ctx.obj is not None,
+                    version,
+                    start,
+                    guided,
+                    verbose,
                 )
     except _Interrupted as error:
         typer.echo(str(error), err=True)
@@ -135,6 +147,7 @@ def _install_on(
     version: str | None,
     start: bool,
     guided: bool,
+    verbose: bool,
 ) -> str:
     visual = current_screen_fd() is not None
     typer.echo(
@@ -171,7 +184,7 @@ def _install_on(
                 raise typer.Exit()
             start = True
         with setup_display(
-            False, screen_title=f"Install OpenClaw on {record.name}"
+            verbose, screen_title=f"Install OpenClaw on {record.name}"
         ) as progress:
             if stopped:
                 stage = f"Starting {record.name}"
@@ -241,6 +254,8 @@ def _install_on(
                         version,
                         completed,
                         lambda stage: progress.step(f"{stage}…"),
+                        lambda detail: progress.output(detail, immediate=True),
+                        verbose=verbose,
                     )
                     break
                 except MachineError as error:

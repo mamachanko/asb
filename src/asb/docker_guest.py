@@ -1,8 +1,10 @@
 """Access an existing ASB container without replacing it."""
 
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 
+from asb.command_stream import stream_command
 from asb.machine import (
     MachineError,
     MachineRecord,
@@ -34,7 +36,12 @@ class DockerGuest:
     record: MachineRecord
 
     def run(
-        self, user: str, command: str, *, timeout: int
+        self,
+        user: str,
+        command: str,
+        *,
+        timeout: int,
+        output: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         record = self.record
         check_guest(record)
@@ -42,24 +49,27 @@ class DockerGuest:
             raise MachineError(
                 "Docker workload access requires a provisioned agent account."
             )
+        argv = [
+            "docker",
+            "--context",
+            record.context,
+            "exec",
+            "--user",
+            user,
+            "--env",
+            "HOME=/home/agent",
+            "--workdir",
+            "/home/agent",
+            record.provider_id,
+            "/bin/sh",
+            "-c",
+            command,
+        ]
         try:
+            if output is not None:
+                return stream_command(argv, output, timeout=timeout, env=_docker_env())
             return subprocess.run(
-                [
-                    "docker",
-                    "--context",
-                    record.context,
-                    "exec",
-                    "--user",
-                    user,
-                    "--env",
-                    "HOME=/home/agent",
-                    "--workdir",
-                    "/home/agent",
-                    record.provider_id,
-                    "/bin/sh",
-                    "-c",
-                    command,
-                ],
+                argv,
                 capture_output=True,
                 text=True,
                 timeout=timeout,

@@ -29,19 +29,25 @@ def openclaw_guest(tmp_path):
     from pathlib import Path
     from subprocess import run
 
+    from asb.command_stream import stream_command
+
     simulation = (Path(__file__).parent / "fixtures/hetzner/openclaw.py").read_text()
 
-    def guest(command):
+    def guest(command, output=None):
         _, _, program, *args = shlex.split(command)
         program = program.replace("/home/agent", str(tmp_path)).replace(
             "/proc", str(tmp_path / "proc")
         )
+        argv = [sys.executable, "-c", simulation + "\n" + program, *args]
+        env = {**os.environ, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+        if output:
+            return stream_command(argv, output, timeout=10, env=env)
         return run(
-            [sys.executable, "-c", simulation + "\n" + program, *args],
+            argv,
             text=True,
             capture_output=True,
             timeout=10,
-            env={**os.environ, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+            env=env,
         )
 
     return guest
