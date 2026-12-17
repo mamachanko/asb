@@ -231,11 +231,20 @@ class Workload:
                 print("asb:check-service", flush=True)
                 print("asb:listener", flush=True)
                 group = self.service_group()
-                if not self.launcher.exists():
-                    self._verify_listener(group)
-                    self._link_launcher()
+                self._verify_listener(group)
+                self._link_launcher()
                 print("asb:health", flush=True)
-                self.verify_gateway(group)
+                try:
+                    self._check_health()
+                except (WorkloadError, OSError, subprocess.TimeoutExpired):
+                    # Only restart a service whose listener we still own.
+                    self.preflight()
+                    self._verify_listener(self.service_group())
+                    print("asb:restart", flush=True)
+                    self.restart_service()
+                    self._wait_for_gateway()
+                else:
+                    self._check_logs()
                 return state
             if installed is None:
                 self._install_runtime(lock.fileno(), version)
@@ -428,8 +437,13 @@ class Workload:
             return "OpenClaw gateway start timed out after 90 seconds."
         return None
 
+    def restart_service(self) -> None:
+        _run(*_SYSTEMCTL, "restart", _UNIT, timeout=90)
+
     def activate(self) -> None:
-        start_warning = self.start_service()
+        self._wait_for_gateway(self.start_service())
+
+    def _wait_for_gateway(self, start_warning: str | None = None) -> None:
         print("asb:health", flush=True)
         deadline = time.monotonic() + 90
         while True:
@@ -536,6 +550,10 @@ class Workload:
 
     def verify_gateway(self, cgroup: str) -> None:
         self._verify_listener(cgroup)
+        self._check_health()
+        self._check_logs()
+
+    def _check_health(self) -> None:
         opener = request.build_opener(request.ProxyHandler({}))
         with opener.open(_READY_URL, timeout=3) as response:
             try:
@@ -549,6 +567,8 @@ class Workload:
             ):
                 raise WorkloadError("The OpenClaw readiness endpoint is unhealthy.")
         _run(self.launcher, "gateway", "health", timeout=25)
+
+    def _check_logs(self) -> None:
         if not _run(self.launcher, "logs", "--limit", "1", "--plain", timeout=25):
             raise WorkloadError("No OpenClaw logs returned.")
 
@@ -621,6 +641,9 @@ class RunitWorkload(Workload):
             (staging / "run").chmod(0o700)
             self._record_service(staging / "run")
             staging.rename(service)
+
+    def restart_service(self) -> None:
+        _run("/usr/bin/sv", "restart", self.unit.parent, timeout=90)
 
     def start_service(self) -> None:
         service = self.unit.parent

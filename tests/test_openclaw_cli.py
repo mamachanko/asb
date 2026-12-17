@@ -364,6 +364,37 @@ def test_repeat_install_keeps_healthy_version_and_process(
     assert (simulated_agent / "starts").stat().st_mtime_ns == started
 
 
+def test_retry_recovers_only_a_verified_unhealthy_listener(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    installed = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    assert installed.exit_code == 0, installed.output
+    config = simulated_agent / ".openclaw/openclaw.json"
+    original = config.read_bytes()
+    (simulated_agent / "unhealthy").touch()
+    unrelated = simulated_agent / "shared"
+    unrelated.touch()
+    refused = runner.invoke(app, command)
+    assert refused.exit_code == 1
+    assert "outside the expected service" in refused.stderr
+    unrelated.unlink()
+    status = ["machine", "--project", str(record.root), "status", record.name, "--json"]
+    assert (
+        json.loads(runner.invoke(app, status).stdout)["openclaw"]["gateway"]
+        == "unhealthy"
+    )
+    recovered = runner.invoke(app, command)
+    assert recovered.exit_code == 0, recovered.output
+    assert "2026.11.12" in recovered.stdout
+    assert (
+        json.loads(runner.invoke(app, status).stdout)["openclaw"]["gateway"]
+        == "healthy"
+    )
+    assert config.read_bytes() == original
+
+
 def test_retry_failed_and_stopped_gateway_preserves_credentials(
     verified_machine, simulated_agent
 ):

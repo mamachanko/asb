@@ -309,7 +309,11 @@ def test_runit_retry_after_publication_keeps_manual_native_service_safe(
     retry = runner.invoke(app, install)
     assert retry.exit_code == 0, retry.output
     assert "2026.8.2-beta.4" in retry.stdout
+    config = tmp_path / ".openclaw/openclaw.json"
+    original_config = config.read_bytes()
+    (tmp_path / "unhealthy").touch()
     assert runner.invoke(app, requested).exit_code == 0
+    assert config.read_bytes() == original_config
     refused = runner.invoke(app, [*install, "--version", "2026.11.12"])
     assert refused.exit_code == 1 and "2026.8.2-beta.4" in refused.stderr
     assert (service / "run").stat().st_ino == original

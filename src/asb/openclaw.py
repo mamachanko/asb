@@ -127,6 +127,7 @@ _ACTIVITY = {
     "asb:download:install-cli.sh": "Downloading install-cli.sh",
     "asb:download:install-policy.sh": "Downloading install-policy.sh",
     "asb:npm": "Installing runtime with npm",
+    "asb:restart": "Restarting the unhealthy gateway service",
     "asb:health": "Waiting for gateway health",
     "asb:systemd-start": "Starting the systemd user service",
     "asb:runit-start": "Starting the runit service",

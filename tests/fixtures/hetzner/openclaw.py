@@ -76,6 +76,15 @@ def simulate(args, **options):
         if args[:2] == ["gateway", "health"] or args[0] == "logs":
             (home / args[-1 if args[0] == "gateway" else 0]).touch()
             return "guest-local-secret"
+    if (
+        command == "/usr/bin/systemctl" and args == ["--user", "restart", unit.name]
+    ) or (
+        command == "/usr/bin/sv"
+        and args == ["restart", str(home / "services/openclaw")]
+    ):
+        (home / "unhealthy").unlink()
+        (home / "starts").touch()
+        return ""
     if command == "/usr/bin/loginctl":
         return "yes"
     if command == "/usr/bin/systemctl" and "show" in args:
@@ -129,6 +138,8 @@ class Ready(BytesIO):
     status = 200
 
     def open(self, url, timeout):
+        if (home / "unhealthy").exists():
+            return Ready(b'{"ready":false}')
         return Ready(b'{"ready":true}')
 
 
