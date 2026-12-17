@@ -11,7 +11,7 @@ from rich.text import Text
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
 from asb.machine import MachineRecord, MachineStatus, observe_status, recorded_status
-from asb.machine_recovery import asb_command, recovery_command, setup_diagnostic
+from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
 from asb.machine_review import machine_location
 from asb.openclaw import OpenClawStatus, gateway_status
 from asb.terminal_ui import output_size
@@ -68,10 +68,8 @@ def show_status(
     record: MachineRecord,
     *,
     details: bool,
-    selector: str | None,
-    explicit_project: bool,
+    ambiguous: bool,
 ) -> None:
-    ambiguous = selector != record.name
     with _preview(record, details=details, ambiguous=ambiguous):
         result = observe_status(record)
 
@@ -85,8 +83,7 @@ def show_status(
     with waiting("Checking gateway health…"):
         runtime = gateway_status(record, result.state)
     lines = _gateway_lines(record, result, runtime)
-    project = ("--project", str(record.root)) if explicit_project else ()
-    action = _next_step(record, result, runtime, selector, project)
+    action = _next_step(record, result, runtime)
     if action:
         lines.extend([Text(), Text(action, INFO)])
     for line in lines:
@@ -196,45 +193,37 @@ def _next_step(
     record: MachineRecord,
     result: MachineStatus,
     runtime: OpenClawStatus,
-    selector: str | None,
-    project: tuple[str, ...],
 ) -> str | None:
     if runtime.access_issue == "identity" or (
         record.hetzner and record.hetzner_setup_issue == "identity"
     ):
         return SSH_IDENTITY_RECOVERY
-    doctor = recovery_command(record, selector, "machine", project, "doctor")
+    doctor = recovery_command(record, "doctor")
     if runtime.access_issue:
         return doctor
     if record.hetzner:
-        diagnostic = setup_diagnostic(record, result.state, doctor_command=doctor)
+        diagnostic = setup_diagnostic(record, result.state)
         if diagnostic:
             return diagnostic
     if not record.setup_complete or result.setup_detail is not None:
-        option = "--resume" if selector else "--resume-id"
-        return asb_command("machine", *project, "create", option, selector or record.id)
+        return resume_command(record)
     if result.state == "off":
         return "Start the server in Hetzner Console when needed."
     if result.state == "exited":
-        return recovery_command(
-            record, selector, "machine", project, "shell", start=True
-        )
+        return recovery_command(record, "shell", "--start")
     if result.readiness == "failed":
         return doctor
-    return gateway_command(record, runtime, selector, project)
+    return gateway_command(record, runtime)
 
 
 def gateway_command(
     record: MachineRecord,
     runtime: OpenClawStatus,
-    selector: str | None,
-    project: tuple[str, ...],
 ) -> str | None:
     if runtime.interrupted or runtime.installed is False:
         requested = runtime.interrupted.requested if runtime.interrupted else None
-        return recovery_command(
-            record, selector, "openclaw", project, "install", version=requested
-        )
+        release = ("--version", requested) if requested else ()
+        return recovery_command(record, "install", *release)
     if runtime.gateway == "unhealthy":
-        return recovery_command(record, selector, "openclaw", project, "logs")
+        return recovery_command(record, "logs")
     return None

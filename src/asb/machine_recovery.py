@@ -5,9 +5,13 @@ import shlex
 import shutil
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
-from asb.machine import Inventory, MachineRecord
+from asb.machine import DeletionPlan, MachineRecord
+
+if TYPE_CHECKING:
+    from asb.hetzner_delete import HetznerDeletionPlan
 
 
 def asb_command(*args: str) -> str:
@@ -29,98 +33,44 @@ def asb_command(*args: str) -> str:
 
 
 def recovery_command(
-    record: MachineRecord,
-    selector: str | None,
-    group: str,
-    project: tuple[str, ...],
+    record: "MachineRecord | DeletionPlan | HetznerDeletionPlan",
     action: str,
-    *,
-    version: str | None = None,
-    start: bool = False,
+    *options: str,
 ) -> str:
-    if selector is None:
-        # Never carry a release choice or startup consent into another selection.
-        command = asb_command(group, *project, action)
-        guidance = (
-            f"Run {command} in a terminal and select {record.name} "
-            f"(machine ID {record.id})."
-        )
-        if version:
-            guidance += f" Retry release {version}."
-        return guidance
-    release = ("--version", version) if version else ()
-    power = ("--start",) if start else ()
-    return asb_command(group, *project, action, selector, *release, *power)
+    """Keep the original inventory and machine even when names are reused."""
+    target = (
+        f"{record.inventory_id}:{record.machine_id}"
+        if not isinstance(record, MachineRecord)
+        else record.qualified_id
+    )
+    group = "openclaw" if action in ("install", "logs") else "machine"
+    command = ("create", "--resume") if action == "resume" else (action,)
+    return asb_command(group, "--project", str(record.root), *command, target, *options)
 
 
-def _available_selectors(
-    inventory: Inventory, record: MachineRecord
-) -> tuple[str | None, str | None]:
-    others = [other for other in inventory.records() if other.id != record.id]
-    name = None if any(other.id == record.name for other in others) else record.name
-    machine_id = None if any(other.name == record.id for other in others) else record.id
-    return name, machine_id
-
-
-def shell_selector(
-    inventory: Inventory, record: MachineRecord, *, stable_id_only: bool = False
-) -> str | None:
-    name, machine_id = _available_selectors(inventory, record)
-    return machine_id if stable_id_only else name or machine_id
-
-
-def shell_command(
-    inventory: Inventory, record: MachineRecord, *, explicit_project: bool
-) -> str:
-    selector = shell_selector(inventory, record)
-    project = ("--project", str(inventory.root)) if explicit_project else ()
-    target = (selector,) if selector is not None else ()
-    return asb_command("machine", *project, "shell", *target)
-
-
-def resume_command(
-    inventory: Inventory,
-    record: MachineRecord,
-    *,
-    explicit_project: bool,
-    host_key_console: Path | None = None,
-) -> str:
-    name, machine_id = _available_selectors(inventory, record)
-    selector = machine_id if record.backend == "docker" else name or machine_id
-    option = "--resume" if selector is not None else "--resume-id"
-    project = ("--project", str(inventory.root)) if explicit_project else ()
+def resume_command(record: MachineRecord, host_key_console: Path | None = None) -> str:
     evidence = (
-        ("--host-key-console", str(host_key_console))
+        ("--host-key-console", str(host_key_console.absolute()))
         if host_key_console is not None
         else ()
     )
-    return asb_command(
-        "machine", *project, "create", option, selector or record.id, *evidence
-    )
+    return recovery_command(record, "resume", *evidence)
 
 
-def setup_diagnostic(
-    record: MachineRecord,
-    state: str | None = None,
-    *,
-    explicit_project: bool = False,
-    doctor_command: str | None = None,
-) -> str | None:
+def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
     if record.hetzner_setup_issue == "identity":
         return SSH_IDENTITY_RECOVERY
     if allocation.deletion is not None:
-        return "Review the recorded deletion with machine delete --plan."
+        command = recovery_command(record, "delete", "--plan")
+        return f"Review the recorded deletion with: {command}"
     if state == "missing":
         return (
             "Check the original Hetzner project and recorded server in Hetzner Console."
         )
     if record.step == "ready" and record.reboot_pending:
-        project = ("--project", str(record.root)) if explicit_project else ()
-        command = doctor_command or asb_command(
-            "machine", *project, "doctor", record.name
-        )
+        command = recovery_command(record, "doctor")
         return (
             "If still required, restart in Hetzner Console when safe. "
             f"Recheck with: {command}"

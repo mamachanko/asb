@@ -1,6 +1,6 @@
 # ASB in Terminal
 
-Start with the decision someone can make now. In a picker, show what is selected and what Enter will do. In setup, show what has finished and what is happening. In recovery, give one usable next step. Use machine names in the usual path. Reserve stable identifiers and inventory paths for details, scripts and ambiguous names.
+Start with the decision someone can make now. In a picker, show what is selected and what Enter will do. In setup, show what has finished and what is happening. In recovery, give one usable next step. Use machine names in the usual path. Reserve stable identifiers and inventory paths for recovery commands, details, scripts and ambiguous names.
 
 ## The frame
 
@@ -48,7 +48,7 @@ Use relative times in the terminal. Show the last successful check separately wh
 
 Show the installed release once. Label an unverified installation target as requested. Use a neutral marker for an optional component that is absent or a check skipped on a stopped machine. Give the reason for an unknown result. A running server can have unreachable SSH, and a stopped container can have a passed last readiness check. Keep each result visible.
 
-Give one useful next step when needed. Resolve machine access and setup problems before suggesting work on the gateway. Use a copyable command with the current launcher, project and an unambiguous selector. A healthy report can end without a suggestion.
+Give one useful next step when needed. Resolve machine access and setup problems before suggesting work on the gateway. Keep the current launcher and print the full recovery command on one copyable line. Include the absolute local inventory directory with `--project` and identify the selected machine by `INVENTORY_ID:MACHINE_ID`. A healthy report can end without a suggestion.
 
 ## Guided and explicit installation
 

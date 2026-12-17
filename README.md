@@ -115,7 +115,7 @@ A running server can still be waiting for its first SSH connection. After setup 
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 
-Use the command shown by status to resume an incomplete machine. ASB uses the name when it uniquely identifies the machine, falls back to the stable ID, and adds `--resume-id` when only an exact ID match can resolve it. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original project or key.
+Use the command shown by status to resume an incomplete machine. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original Hetzner project or key.
 
 For Docker, `baseline` means setup completed and readiness verification can be retried. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
 
@@ -141,6 +141,18 @@ asb machine --project /path/to/project status sandbox --json
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
 
 Status exits with `0` on success, including stopped containers, incomplete setup, and failed last checks. Unknown or unmanaged selectors, missing containers, ownership mismatches, and other machine errors exit with `1`. Errors go to stderr and leave stdout empty, including with `--json`. Command usage errors exit with `2`.
+
+### Running a recovery command
+
+When ASB suggests a command for a selected machine, it includes the absolute directory containing `.asb` and the exact target `INVENTORY_ID:MACHINE_ID`. Copy the whole command, including both IDs. For example, a reboot check can look like this.
+
+```sh
+asb machine --project '/work/my demo' doctor 7cf93d2fa06e4cabb78fd7285c926184:df499f16a62f441b926badf06112f896
+```
+
+`--project` locates the local inventory even if you change directories. The Hetzner project still comes from `HCLOUD_TOKEN`. ASB checks both IDs before contacting the provider. If you replace the inventory or reuse the machine name, the old command cannot act on the replacement. Repeating deletion succeeds when the original inventory still exists and the machine is already absent.
+
+You can still type a name or ID yourself. For setup, `machine create --resume-id ID` matches only a machine ID, even when another machine has that ID as its name.
 
 ## Create from a script
 

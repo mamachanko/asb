@@ -1,4 +1,5 @@
 import json
+import shlex
 import subprocess
 
 import pytest
@@ -141,7 +142,12 @@ def colliding_machine(tmp_path, container):
     return record
 
 
-def test_ambiguous_retry_requires_fresh_selection_and_start_consent(
+def recovery_id(root):
+    [record] = Inventory(root).records()
+    return f"{record.inventory_id}:{record.id}"
+
+
+def test_colliding_name_and_id_retries_preserve_selection_and_start_consent(
     tmp_path, container, colliding_machine, monkeypatch
 ):
     monkeypatch.setattr("asb.machine_cli._terminal", lambda: True)
@@ -158,29 +164,37 @@ def test_ambiguous_retry_requires_fresh_selection_and_start_consent(
         app, ["machine", *project, "status", "--details"], input="1\n"
     )
     assert report.exit_code == 0, report.output
-    assert f"select {state['name']}" in report.stdout
-    assert "--start" not in report.stdout
+    target = f"{record.inventory_id}:{record.id}"
+    assert f"shell {target} --start" in report.stdout
     retry = CliRunner().invoke(
         app,
         ["openclaw", *project, "install", "--start", "--version", "2026.11.12"],
         input="1\n",
     )
     assert retry.exit_code == 1, retry.output
-    assert f"select {state['name']}" in retry.stderr
-    assert record.id in retry.stderr
-    assert "install --version" not in retry.stderr
-    assert "--start" not in retry.stderr
+    assert f"install {target} --version 2026.11.12 --start" in retry.stderr
+    command = shlex.split(retry.stderr.split("Retry: ")[-1])
+    record.path.unlink()
+    info["State"]["Status"] = "exited"
+    missing = CliRunner().invoke(app, command[command.index("openclaw") :])
+    assert missing.exit_code == 1
+    assert "No unique recorded machine" in missing.stderr
+    assert info["State"]["Status"] == "exited"
 
 
-def test_suggested_doctor_resolves_a_name_when_id_is_ambiguous(
+def test_suggested_doctor_reaches_the_machine_when_id_is_ambiguous(
     guest_commands, colliding_machine
 ):
     state = json.loads(colliding_machine.path.read_text())
     state.update(readiness="failed", checked_at="2025-01-02T03:04:05+00:00")
     colliding_machine.path.write_text(json.dumps(state))
     report = guest_commands("status", "--details")
-    assert "doctor sandbox" in report.stdout
-    doctor = guest_commands("doctor")
+    command = shlex.split(report.stdout.strip().splitlines()[-1])
+    assert command[-2:] == [
+        "doctor",
+        f"{colliding_machine.inventory_id}:{colliding_machine.id}",
+    ]
+    doctor = CliRunner().invoke(app, command[command.index("machine") :])
     assert doctor.exit_code == 0, doctor.output
     assert "sandbox is ready" in doctor.stdout
 
@@ -195,8 +209,8 @@ def test_docker_baseline_needs_final_readiness_before_optional_install(
     report = guest_commands("status", "--details")
     assert report.exit_code == 0
     assert "Incomplete (baseline)" in report.stdout
-    assert "create --resume sandbox" in report.stdout
-    assert "install sandbox" not in report.stdout
+    assert f"create --resume {record.inventory_id}:{record.id}" in report.stdout
+    assert "openclaw --project" not in report.stdout
     assert json.loads(guest_commands("status", "--json").stdout)["setup_detail"] is None
 
 
@@ -237,7 +251,10 @@ def test_interrupted_download_offers_exact_retry(tmp_path, guest_commands):
     assert gateway["gateway"] == "unknown"
     assert "interrupted" in gateway["detail"]
     assert f"requested {version}" in gateway["detail"]
-    retry = f"openclaw --project {tmp_path} install sandbox --version {version}"
+    retry = (
+        f"openclaw --project {tmp_path}"
+        f" install {recovery_id(tmp_path)} --version {version}"
+    )
     assert retry in guest_commands("status", "--details").stdout
     assert f"--version {version}" in guest_commands("status").stdout
     doctor = guest_commands("doctor")
@@ -255,7 +272,10 @@ def test_legacy_partial_offers_release_selection(tmp_path, guest_commands):
     report = guest_commands("status", "--details")
     assert report.exit_code == 0
     assert "Choose a release" in report.stdout
-    assert f"openclaw --project {tmp_path} install sandbox" in report.stdout
+    assert (
+        f"openclaw --project {tmp_path} install {recovery_id(tmp_path)}"
+        in report.stdout
+    )
     assert "--version None" not in report.stdout
     assert not (tmp_path / ".local").exists()
 
@@ -326,7 +346,7 @@ def test_failed_start_and_missing_launcher_keep_installed_release(
     doctor = guest_commands("doctor")
     assert doctor.exit_code == 1
     assert "2026.8.2" in doctor.stdout and "interrupted" not in doctor.stdout
-    assert "logs sandbox" in doctor.stderr
+    assert f"logs {recovery_id(tmp_path)}" in doctor.stderr
     assert launcher.exists() == (issue != "launcher is missing")
 
 
@@ -339,8 +359,14 @@ def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, contain
     assert result.exit_code == 1, result.stdout
     assert "PASS  Operator shell" in result.stdout
     assert "FAIL  OpenClaw gateway · Stopped" in result.stdout
-    assert f"asb openclaw --project {tmp_path} install sandbox" in result.stderr
-    assert f"asb openclaw --project {tmp_path} logs sandbox" in result.stderr
+    assert (
+        f"asb openclaw --project {tmp_path} install {recovery_id(tmp_path)}"
+        in result.stderr
+    )
+    assert (
+        f"asb openclaw --project {tmp_path} logs {recovery_id(tmp_path)}"
+        in result.stderr
+    )
     status = CliRunner().invoke(app, [*machine, "status", "sandbox", "--json"])
     report = json.loads(status.stdout)
     assert report["readiness"] == "ready"

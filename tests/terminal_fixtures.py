@@ -257,6 +257,9 @@ def status_inventory(tmp_path, subprocess_cloud):
         ),
     )
     docker.path.parent.mkdir(parents=True)
+    (project / ".asb/inventory.json").write_text(
+        json.dumps({"id": docker.inventory_id, "version": 1})
+    )
     for record in (docker, hetzner):
         persisted = asdict(record)
         del persisted["root"]

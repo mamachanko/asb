@@ -24,6 +24,7 @@ from asb.machine import (
     SetupProgress,
     _save,
 )
+from asb.machine_recovery import resume_command
 from asb.ssh_identity import AgentIdentity, load_operator_key, saved_agent_identity
 
 
@@ -68,9 +69,7 @@ def guest_session(record: MachineRecord) -> GuestSSH:
     """Construct the pinned session for a machine with verified provider identity."""
     allocation, address = _guest_endpoint(record)
     if allocation.host_public_key is None:
-        raise MachineError(
-            f"Run asb machine create --resume {record.id} to verify access."
-        )
+        raise MachineError(f"To verify access, run: {resume_command(record)}")
     identity = _login_identity(record, allocation)
     return GuestSSH(record.id, address, identity, allocation.host_public_key)
 

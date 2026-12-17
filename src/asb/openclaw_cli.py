@@ -13,7 +13,7 @@ from asb._guest_openclaw import exact_release
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
 from asb.machine_cli import _report_error, require_command
-from asb.machine_recovery import asb_command, recovery_command, shell_selector
+from asb.machine_recovery import asb_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
     inspect_install,
@@ -49,7 +49,9 @@ def openclaw(
     ctx: typer.Context,
     project: Annotated[
         Path | None,
-        typer.Option("--project", help="Use the inventory at this project."),
+        typer.Option(
+            "--project", help="Use the local ASB inventory in this directory."
+        ),
     ] = None,
 ) -> None:
     if ctx.invoked_subcommand is None:
@@ -124,12 +126,11 @@ def install(
                 return
             inventory = Inventory(selected.root)
             with inventory.locked_record(
-                selected.id, INSTALL_OPERATION, stable_id_only=True
+                selected.qualified_id, INSTALL_OPERATION
             ) as record:
                 detail = _install_on(
                     inventory,
                     record,
-                    ctx.obj is not None,
                     version,
                     start,
                     guided,
@@ -161,7 +162,6 @@ def install(
 def _install_on(
     inventory: Inventory,
     record: MachineRecord,
-    explicit_project: bool,
     version: str | None,
     start: bool,
     guided: bool,
@@ -169,23 +169,21 @@ def _install_on(
 ) -> str:
     visual = current_screen_fd() is not None
     if machine_cli._terminal():
-        target = shell_selector(inventory, record)
         label = machine_cli._machine_choice_label(record)
-        if target != record.name:
+        if any(
+            other.id == record.name and other.id != record.id
+            for other in inventory.records()
+        ):
             label += f" · {record.id}"
     else:
-        target = shell_selector(
-            inventory, record, stable_id_only=True
-        ) or shell_selector(inventory, record)
         label = f"{record.name} ({record.backend.capitalize()}, {record.id})"
     typer.echo(f"Target: {label}", err=True)
-    project = ("--project", str(record.root)) if explicit_project else ()
     progress = None
 
     def retry() -> str:
-        return recovery_command(
-            record, target, "openclaw", project, "install", version=version, start=start
-        )
+        release = ("--version", version) if version else ()
+        power = ("--start",) if start else ()
+        return recovery_command(record, "install", *release, *power)
 
     try:
         with waiting(f"Checking power for {record.name}…"):
@@ -276,9 +274,7 @@ def _install_on(
                             f"{error}\n{inspection}\nRetry: {retry()}"
                         ) from error
                     if installation.version:
-                        logs = recovery_command(
-                            record, target, "openclaw", project, "logs"
-                        )
+                        logs = recovery_command(record, "logs")
                         raise MachineError(
                             f"{error}\nInspect logs: {logs}\nRetry: {retry()}"
                         ) from error
