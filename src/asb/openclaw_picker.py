@@ -85,6 +85,9 @@ def retry_release(machine: str, version: str, *, failure: str = "") -> str:
         cancel="Finish",
     )
     if action in (None, 2):
+        if failure and current_screen_fd() is not None:
+            # The outer CLI reports this after restoring the calling terminal.
+            raise MachineError(failure)
         raise typer.Exit(1 if failure else 0)
     return version if action == 0 else choose_release(machine)
 

@@ -300,7 +300,7 @@ def _install_on(
                     version = retry_release(
                         record.name,
                         version,
-                        failure=f"Error: {error}\nRetry: {retry()}",
+                        failure=f"{error}\nRetry: {retry()}",
                     )
     except (KeyboardInterrupt, typer.Abort) as error:
         raise _Interrupted(

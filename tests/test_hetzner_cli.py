@@ -4055,6 +4055,30 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
     assert asb("shell", "sandbox", input="exit\n")[0] == 0
 
 
+def test_finish_after_initial_install_failure_leaves_exact_retry_in_scrollback(
+    ready_hetzner, tmp_path
+):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    state = json.loads(guest.read_text())
+    state.update(fresh_openclaw=True)
+    guest.write_text(json.dumps(state))
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    shutil.copyfile(simulation, tmp_path / "openclaw.py")
+    (tmp_path / "fail-installer").touch()
+    with asb.dashboard(
+        "install", "--version", "2026.11.12", group="openclaw"
+    ) as terminal:
+        terminal.wait_for("installer exited with 8", "[Esc] Finish", frame=True)
+        position = len(terminal.output)
+        terminal.click("[Esc] Finish")
+        terminal.wait_for("Retry:", from_byte=position)
+        assert terminal.process.wait(timeout=5) == 1
+        scrollback = terminal.output.rsplit(b"\x1b[?1049l", 1)[-1]
+        assert b"installer exited with 8" in scrollback
+        assert scrollback.count(b"install sandbox --version 2026.11.12") == 1
+
+
 def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(
     ready_hetzner, tmp_path
 ):
