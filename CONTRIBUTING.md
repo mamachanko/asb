@@ -47,6 +47,14 @@ The workflow uses GitHub's built-in token and opens pull requests as `github-act
 
 The command runs the Docker tests, then creates a Hetzner machine with a temporary inventory and SSH key. It installs OpenClaw, reboots the server, interrupts the gateway, and verifies recovery.
 
+For the 1 GB CPX02 memory test, run the following command instead. It stops before purchase if the recommended offer is a different server type or capacity.
+
+```sh
+ASB_TEST_CPX02_SWAP=1 ./scripts/verify integration --hetzner
+```
+
+The test adds 2 GiB of swap to the disposable VM and sets `vm.swappiness=10` across reboots. It prints memory and swap usage, pressure, OOM counts and listener cgroups at teardown. The sampler runs every five seconds. Normal machine creation and the default integration run leave swap unchanged.
+
 The test prints its private project directory under `${XDG_STATE_HOME:-$HOME/.local/state}/asb/integration/` before it creates the server. It attempts cleanup even if a test fails or you press Ctrl+C. If OpenTofu loses the creation response, the test verifies the purchase token and resource ownership before recovering the missing state and running `asb machine delete`. Successful cleanup removes the directory and SSH key.
 
 If cleanup fails, the directory survives later pytest runs. Keep it private and run the printed retry command from this checkout with the original token. After a forced exit, check the Hetzner project for the server, firewall and Primary IPs. Remove the saved directory only after confirming the resources are gone.

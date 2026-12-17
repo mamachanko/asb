@@ -275,6 +275,29 @@ def test_install_checks_native_gateway(verified_machine, simulated_agent):
     assert "guest-local-secret" not in result.output
 
 
+@pytest.mark.parametrize(
+    ("group", "accepted"),
+    [
+        ("/gateway/gateway", True),
+        ("/gateway-other/gateway", False),
+        ("/gateway/worker", False),
+        ("/gateway/gateway/worker", False),
+    ],
+)
+def test_delegated_gateway_listener(verified_machine, simulated_agent, group, accepted):
+    record, _, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    installed = runner.invoke(app, command)
+    assert installed.exit_code == 0, installed.output
+    (simulated_agent / "proc/123/cgroup").write_text(f"0::{group}\n")
+    result = runner.invoke(app, command)
+    if accepted:
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code == 1
+        assert "outside the expected service" in result.stderr
+
+
 def test_install_rejects_listener_shared_with_unrelated_process(
     verified_machine, simulated_agent
 ):

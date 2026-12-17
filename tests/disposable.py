@@ -3,6 +3,7 @@
 import json
 import os
 import pty
+import re
 import shlex
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 from pty_terminal import Terminal
 
 
-def create_cloud(executable, project, name):
+def create_cloud(executable, project, name, *, cpx02=False):
     key = project / "operator"
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True
@@ -43,7 +44,13 @@ def create_cloud(executable, project, name):
         try:
             terminal.wait_for("Review this offer?", timeout=90)
             terminal.send(b"y\n")
-            terminal.wait_for("Create machine?", timeout=90)
+            review = terminal.wait_for("Create machine?", timeout=90)
+            if cpx02:
+                if not re.search(
+                    r"Available offer[^\n]*· cpx02\s", review
+                ) or not re.search(r"Capacity[^\n]*· 1 vCPU · 1 GB RAM", review):
+                    raise RuntimeError("Expected 1 GB CPX02 before purchase: " + review)
+                print("Confirmed 1 GB CPX02", flush=True)
             terminal.send(b"y\n")
             terminal.wait_for(
                 f"{name} · Host ready · Agent environment ready", timeout=2400
