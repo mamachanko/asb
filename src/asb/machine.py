@@ -1338,14 +1338,31 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
         )
 
 
+type CommandRunner = Callable[[list[str], dict[str, str] | None], int]
+
+
+def _inherit_terminal(args: list[str], env: dict[str, str] | None) -> int:
+    return subprocess.call(args, env=env)
+
+
 def machine_shell(
-    record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
+    record: MachineRecord,
+    *,
+    start: bool,
+    terminal: bool,
+    admin: bool = False,
+    handoff: Callable[[], None] | None = None,
 ) -> int:
+    def open_shell(args: list[str], env: dict[str, str] | None) -> int:
+        if handoff:
+            handoff()
+        return _inherit_terminal(args, env)
+
     login = terminal or (admin and record.backend == "hetzner")
     argv = ("/bin/bash", "-l") if login else ("/bin/bash",)
     try:
         return run_machine_command(
-            record, argv, start=start, terminal=terminal, admin=admin
+            record, argv, start=start, terminal=terminal, admin=admin, run=open_shell
         )
     except ContainerStopped as error:
         raise MachineError(f"{error} Add --start to the same shell command.") from error
@@ -1358,14 +1375,14 @@ def run_machine_command(
     start: bool,
     terminal: bool,
     admin: bool = False,
-    stdin: int | None = None,
+    run: CommandRunner = _inherit_terminal,
 ) -> int:
     if record.backend == "hetzner":
         from asb.hetzner_visit import run_hetzner_command
 
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
         return run_hetzner_command(
-            record, argv, terminal=terminal, admin=admin, stdin=stdin
+            record, argv, terminal=terminal, admin=admin, run=run
         )
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
@@ -1408,8 +1425,6 @@ def run_machine_command(
     )
     env = _docker_env()
     try:
-        if stdin is not None:
-            return subprocess.call(args, env=env, stdin=stdin)
-        return subprocess.call(args, env=env)
+        return run(args, env)
     except OSError as exc:
         raise MachineError(f"Could not open Docker shell as {user}: {exc}") from exc

@@ -281,4 +281,9 @@ def logs(
         record = select_machine(ctx, selector)
         if record is None:
             return
-        raise typer.Exit(read_logs(record, follow=follow))
+        raise typer.Exit(show_logs(record, follow=follow))
+
+
+def show_logs(record: MachineRecord, *, follow: bool = False) -> int:
+    with waiting(f"Fetching gateway logs from {record.name}…") as stop:
+        return read_logs(record, follow=follow, connected=stop)

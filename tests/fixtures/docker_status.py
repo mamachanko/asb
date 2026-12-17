@@ -23,6 +23,7 @@ else:
     elif command == ["container", "ls", "--all", "--no-trunc", "--quiet"]:
         print(container["Id"])
     elif command == ["container", "inspect", container["Id"]]:
+        time.sleep(container.get("delay", 0))
         print(json.dumps([container]))
     elif command[0] == "exec":
         assert command[command.index("--user") + 1] == "agent"
@@ -34,6 +35,15 @@ else:
                     break
                 time.sleep(0.05)
             sys.exit(0)
+        if "logs" in command:
+            program, *args = command[command.index("python3") + 2 :]
+            program = program.replace("/home/agent", str(root))
+            simulation = (root / "openclaw.py").read_text()
+            os.environ["HOME"] = str(root)
+            os.execv(
+                sys.executable,
+                [sys.executable, "-c", simulation + "\n" + program, *args],
+            )
         print(
             json.dumps(
                 {

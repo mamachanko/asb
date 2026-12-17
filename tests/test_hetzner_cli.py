@@ -3646,6 +3646,144 @@ def test_slow_list_clears_the_wait_before_a_provider_error(status_inventory):
         assert b"Checking machine power" in after
 
 
+def test_slow_shell_connection_hands_input_and_exit_status_to_shell(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    asb.environment.pop("CI", None)
+    cloud.write_text(json.dumps({**json.loads(cloud.read_text()), "delay": 0.4}))
+    with asb.dashboard("shell", machine_id, width=80, height=18) as terminal:
+        terminal.wait_for("agent /home/agent sandbox")
+        before, _ = terminal.output.split(b"agent /home/agent sandbox")
+        assert b"Connecting to sandbox" in before
+        tail = before.rsplit(b"Connecting to sandbox", 1)[-1]
+        assert b"\x1b[2K" in tail and b"\x1b[?25h" in tail
+        assert not select.select([terminal.master], [], [], 0.35)[0]
+        terminal.send(b"exit 7\n")
+        assert terminal.process.wait(timeout=5) == 7
+
+
+def test_slow_docker_shell_clears_the_wait_before_start_confirmation(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "delay": 0.4}))
+    with asb.dashboard("--project", str(docker.root), "shell", docker.name) as terminal:
+        terminal.wait_for("Start stopped and open a shell?", "▸ Cancel", frame=True)
+        before, prompt = terminal.output.split(b"Start stopped and open a shell?", 1)
+        assert b"Checking power for stopped" in before
+        assert b"\x1b[2K" in before.rsplit(b"Checking power for stopped", 1)[-1]
+        assert b"Checking power" not in prompt
+        terminal.send(b"\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+@pytest.fixture
+def terminal_logs(status_inventory, docker_log_launcher):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    root = cloud.parent
+    state = root / "docker-status.json"
+    data = json.loads(state.read_text())
+    data.update(State={"Status": "running"}, delay=0.4)
+    state.write_text(json.dumps(data))
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    shutil.copyfile(simulation, root / "openclaw.py")
+
+    def logs(*options, ci=False, **kwargs):
+        if ci:
+            asb.environment["CI"] = "true"
+        return asb.dashboard(
+            "--project",
+            str(docker.root),
+            "logs",
+            docker.name,
+            *options,
+            group="openclaw",
+            **kwargs,
+        )
+
+    return logs, docker_log_launcher
+
+
+def test_slow_log_snapshot_clears_the_wait_before_the_first_line(terminal_logs):
+    logs, launcher = terminal_logs
+    launcher.write_text("#!/bin/sh\necho 'first guest-only-secret'\n")
+    with logs(width=80, height=18) as terminal:
+        terminal.wait_for("first [redacted]")
+        assert terminal.process.wait(timeout=5) == 0
+        before, _ = terminal.output.split(b"first [redacted]")
+        assert b"Fetching gateway logs" in before
+        assert b"\x1b[2K" in before.rsplit(b"Fetching gateway logs", 1)[-1]
+        assert b"guest-only-secret" not in terminal.output
+
+
+def test_quiet_follow_clears_the_wait_and_streams_until_interrupt(
+    terminal_logs, tmp_path
+):
+    logs, launcher = terminal_logs
+    launcher.write_text(
+        """#!/bin/sh
+test "$*" = "logs --plain --follow" || exit 1
+for i in $(seq 100); do
+    if test -f "$HOME/continue"; then
+        echo 'first guest-only-secret'
+        exec sleep 5
+    fi
+    sleep 0.05
+done
+"""
+    )
+    with logs("--follow", width=152, height=44) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("Fetching gateway logs")
+        deadline = monotonic() + 2
+        while b"\x1b[?25h" not in terminal.output and monotonic() < deadline:
+            if select.select([terminal.master], [], [], 0.2)[0]:
+                terminal.output.extend(os.read(terminal.master, 65536))
+        assert b"\x1b[?25h" in terminal.output
+        assert not select.select([terminal.master], [], [], 0.35)[0]
+        (tmp_path / "continue").touch()
+        terminal.wait_for("first [redacted]", timeout=2)
+        assert terminal.process.poll() is None
+        assert b"\0" not in terminal.output
+        assert not select.select([terminal.master], [], [], 0.35)[0]
+        terminal.process.send_signal(signal.SIGINT)
+        assert terminal.process.wait(timeout=3) == 130
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+def test_slow_log_failure_clears_the_wait_before_fallback(terminal_logs, tmp_path):
+    logs, launcher = terminal_logs
+    launcher.write_text("#!/bin/sh\nexit 1\n")
+    startup = tmp_path / "services/openclaw/log/main/current"
+    startup.parent.mkdir(parents=True)
+    startup.write_text("bind failed guest-only-secret\n")
+    with logs() as terminal:
+        terminal.wait_for("bind failed [redacted]")
+        assert terminal.process.wait(timeout=5) == 1
+        before, fallback = terminal.output.split(b"Gateway logs unavailable.", 1)
+        assert b"Fetching gateway logs" in before
+        assert b"\x1b[2K" in before.rsplit(b"Fetching gateway logs", 1)[-1]
+        assert b"\x1b" not in fallback
+        assert b"guest-only-secret" not in terminal.output
+
+
+@pytest.mark.parametrize("redirect", [True, False])
+def test_slow_follow_skips_animation_in_pipes_and_ci(terminal_logs, redirect):
+    logs, launcher = terminal_logs
+    launcher.write_text("#!/bin/sh\necho 'first guest-only-secret'\n")
+    with logs("--follow", capture_stdout=redirect, ci=not redirect) as terminal:
+        if redirect:
+            stdout, _ = terminal.process.communicate(timeout=5)
+            assert stdout == b"first [redacted]\n"
+            assert not select.select([terminal.master], [], [], 0)[0]
+        else:
+            terminal.wait_for("first [redacted]")
+            assert terminal.process.wait(timeout=5) == 0
+            assert terminal.output == b"first [redacted]\r\n"
+        assert terminal.process.returncode == 0
+
+
 @pytest.fixture
 def docker_install(status_inventory):
     asb, cloud, docker, _ = status_inventory
