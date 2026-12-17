@@ -84,6 +84,18 @@ def test_legacy_container_needs_runit_before_install(tmp_path, container):
     assert "runit" in result.stderr
 
 
+def test_status_explains_legacy_container_without_suggesting_doctor(
+    tmp_path, container
+):
+    result = CliRunner().invoke(
+        app, ["machine", "--project", str(tmp_path), "status", "sandbox", "--details"]
+    )
+    assert result.exit_code == 0
+    assert "runit" in result.stdout and "Create a new machine" in result.stdout
+    assert "Guest unreachable" not in result.stdout
+    assert "doctor" not in result.stdout
+
+
 def test_terminal_start_of_stopped_docker_machine(tmp_path, container, monkeypatch):
     from asb import machine_cli
 

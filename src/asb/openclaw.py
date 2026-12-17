@@ -10,7 +10,7 @@ from importlib.resources import files
 from typing import Literal
 
 from asb._guest_openclaw import InstallState, exact_release
-from asb.docker_guest import DockerGuest, check_guest
+from asb.docker_guest import DockerGuest, UnsupportedContainer, check_guest
 from asb.hetzner import cloud_token, get_owned_server, power_on_server
 from asb.hetzner_guest import (
     GuestSSH,
@@ -299,6 +299,8 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
                 None, None, "unknown", "Guest access is unavailable.", "access"
             )
         return probe_gateway(session, record)
+    except UnsupportedContainer as error:
+        return _unknown(str(error))
     except GuestSSHIdentityError as error:
         return OpenClawStatus(None, None, "unknown", str(error), "identity")
     except GuestSSHError as error:

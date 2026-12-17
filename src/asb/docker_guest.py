@@ -15,12 +15,16 @@ from asb.machine import (
 )
 
 
+class UnsupportedContainer(MachineError):
+    """This machine predates persistent services."""
+
+
 def check_guest(record: MachineRecord, *, start: bool = False) -> None:
     info = _inspect(record)
     if not record.provider_id or info is None:
         raise MachineError("Recorded container is missing.")
     if "runsvdir" not in " ".join(info["Config"].get("Cmd") or []):
-        raise MachineError(
+        raise UnsupportedContainer(
             "Persistent services require a newer Docker machine with runit. "
             "Create a new machine to install OpenClaw. This container is unchanged."
         )
