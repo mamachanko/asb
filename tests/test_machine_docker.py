@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pytest
 
+# renovate: datasource=npm depName=openclaw
+OPENCLAW_TEST_VERSION = "2026.11.12"
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("ASB_TEST_DOCKER") != "1",
     reason="set ASB_TEST_DOCKER=1 to exercise a real Docker daemon",
@@ -247,7 +250,14 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             machine_id,
             input='ln -s "$HOME/independent" services/openclaw\n',
         )
-        refused = asb("openclaw", "install", machine_id, expected=1)
+        refused = asb(
+            "openclaw",
+            "install",
+            machine_id,
+            "--version",
+            OPENCLAW_TEST_VERSION,
+            expected=1,
+        )
         assert "independent runit service" in refused.stderr
         asb(
             "machine",
@@ -255,9 +265,18 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             machine_id,
             input="set -eu\ntest ! -e .openclaw\nunlink services/openclaw\n",
         )
-        installed = asb("openclaw", "install", machine_id, timeout=1500)
+        installed = asb(
+            "openclaw",
+            "install",
+            machine_id,
+            "--version",
+            OPENCLAW_TEST_VERSION,
+            timeout=1500,
+        )
         assert "OpenClaw gateway is ready" in installed.stdout
-        assert status(machine_id)["openclaw"]["gateway"] == "healthy"
+        gateway = status(machine_id)["openclaw"]
+        assert gateway["version"] == OPENCLAW_TEST_VERSION
+        assert gateway["gateway"] == "healthy"
         assert (
             inspect(container_id, cwd=project, context=context)["HostConfig"]
             == before["HostConfig"]
@@ -731,8 +750,13 @@ def test_installed_openclaw(disposable_machine):
 
     assert status()["installed"] is False
     assert "SKIP  OpenClaw gateway" in cli("machine", "doctor", name).stdout
-    assert "gateway is ready" in cli("openclaw", "install", name, timeout=1500).stdout
-    assert status()["gateway"] == "healthy"
+    installed = cli(
+        "openclaw", "install", name, "--version", OPENCLAW_TEST_VERSION, timeout=1500
+    )
+    assert "gateway is ready" in installed.stdout
+    gateway = status()
+    assert gateway["version"] == OPENCLAW_TEST_VERSION
+    assert gateway["gateway"] == "healthy"
     assert "Healthy" in cli("machine", "status", name).stdout
     assert "PASS  OpenClaw gateway" in cli("machine", "doctor", name).stdout
     assert cli("openclaw", "logs", name).stdout.strip()

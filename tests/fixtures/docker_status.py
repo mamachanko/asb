@@ -3,7 +3,10 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
+
+from simulated_guest import exec_guest
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 container = json.loads((root / "docker-status.json").read_text())
@@ -22,18 +25,45 @@ else:
     elif command == ["container", "ls", "--all", "--no-trunc", "--quiet"]:
         print(container["Id"])
     elif command == ["container", "inspect", container["Id"]]:
+        time.sleep(container.get("delay", 0))
         print(json.dumps([container]))
+    elif command == ["container", "start", container["Id"]]:
+        assert container["State"]["Status"] == "exited"
+        container["State"]["Status"] = "running"
+        (root / "docker-status.json").write_text(json.dumps(container))
+        print(container["Id"])
     elif command[0] == "exec":
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-1].endswith(" preflight docker") and container.get("fresh"):
+            print(json.dumps({"version": None}))
+            sys.exit(0)
+        if command[-1].endswith(" install docker 2026.11.12"):
+            print("asb:start-service", flush=True)
+            print('{"token": "private-credential"}', flush=True)
+            print("asb:health", flush=True)
+            for _ in range(100):
+                if not (root / "hold-install").exists():
+                    break
+                time.sleep(0.05)
+            sys.exit(0)
+        if "logs" in command:
+            program, *args = command[command.index("python3") + 2 :]
+            exec_guest(root, program, *args)
+        failed = container.get("failed_gateway") and command[-1].endswith(
+            " status docker"
+        )
         print(
             json.dumps(
                 {
                     "installed": True,
                     "version": "2026.11.12",
-                    "passed": True,
-                    "detail": "Gateway is ready.",
+                    "passed": not failed,
+                    "detail": "Gateway health check failed"
+                    if failed
+                    else "OpenClaw 2026.11.12 · agent · loopback port 18789"
+                    " · enabled at boot",
                 }
             )
         )

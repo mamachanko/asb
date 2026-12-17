@@ -1,4 +1,4 @@
-"""Terminal feedback for create and resume."""
+"""Terminal feedback for machine setup and OpenClaw installation."""
 
 import os
 import sys
@@ -16,7 +16,7 @@ from rich.live import Live
 from rich.spinner import Spinner
 from rich.text import Text
 
-from asb.machine import ProvisionError, SetupProgress
+from asb.machine import ProvisionError
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import current_screen_fd, draw_frame, output_size
 from asb.theme import GOOD, INFO, INK, MUTED, heading, hints
@@ -78,6 +78,7 @@ class _SetupScreen:
         self.spinner = Spinner("dots", style=INFO)
         self.active: _Operation | None = None
         self.confirmed: list[str] = []
+        self.last_completed: str | None = None
         self.active_row = 0
         self.last_size: os.terminal_size | None = None
         self.pending: deque[str] = deque(maxlen=32)
@@ -126,10 +127,12 @@ class _SetupScreen:
         space = max(1, height - 1)
         if space >= 4:
             rows.extend([heading(self.title), Text()])
-        footer = [hints(("Ctrl+C", "Pause setup"))] if space >= 8 else []
+        footer = [hints(("Ctrl+C", "Interrupt"))] if space >= 8 else []
         available = space - len(rows) - len(footer) - 1
         for label in self.confirmed[max(0, len(self.confirmed) - available) :]:
             rows.append(Text.assemble(("  ✓  ", GOOD), (label, INK)))
+        if self.active is None:
+            return rows
         self.active_row = len(rows)
         rows.append(self._active_line())
         room = space - len(rows) - len(footer)
@@ -153,11 +156,13 @@ class _SetupScreen:
             self.active = _Operation(label, self.console.get_time(), polling)
             self._refresh(changed=True)
 
-    def output(self, line: str) -> None:
+    def output(self, line: str, *, immediate: bool = False) -> None:
         with self.lock:
             for detail in scrub_setup_detail(Text.from_ansi(line).plain).splitlines():
                 if detail not in self.pending and detail not in self.activity:
                     self.pending.append(detail)
+            if immediate:
+                self._refresh(changed=True)
 
     def checked(self, result: str) -> None:
         self.output(result)
@@ -167,6 +172,25 @@ class _SetupScreen:
             if result not in self.confirmed:
                 self.confirmed.append(result)
                 self.last_size = None
+
+    def complete(self, label: str) -> None:
+        with self.lock:
+            assert self.active is not None
+            elapsed = int(self.console.get_time() - self.active.started)
+            self.last_completed = label
+            self.confirmed.append(f"{label}  {elapsed // 60}:{elapsed % 60:02}")
+            self._clear_operation()
+
+    def fail(self) -> None:
+        with self.lock:
+            self._clear_operation()
+
+    def _clear_operation(self) -> None:
+        self.active = None
+        self.pending.clear()
+        self.activity.clear()
+        size = output_size()
+        draw_frame(self.console, self._rows(size.lines), size)
 
     def __enter__(self) -> "_SetupScreen":
         self.thread.start()
@@ -186,6 +210,7 @@ class _Display:
         )
         self.active: _Operation | None = None
         self.live: Live | None = None
+        self.last_completed: str | None = None
         self.spinner = Spinner("dots", style="cyan")
 
     def render(self) -> Group:
@@ -207,13 +232,18 @@ class _Display:
         else:
             typer.echo(label, err=True)
 
-    def output(self, line: str) -> None:
+    def output(self, line: str, *, immediate: bool = False) -> None:
         if self.active is None:
             return
         detail = Text.from_ansi(line).plain
         self.active.tail.append(detail)
         self.active.last_output = self.console.get_time()
-        if self.verbose:
+        if immediate:
+            if self.live is not None:
+                self.live.refresh()
+            else:
+                typer.echo("  " + detail, err=True)
+        elif self.verbose:
             if self.interactive:
                 self.console.print(Text(detail), soft_wrap=True)
             else:
@@ -231,6 +261,17 @@ class _Display:
         # Inline output already records each operation as it finishes.
         pass
 
+    def complete(self, label: str) -> None:
+        assert self.active is not None
+        self.last_completed = label
+        self.active.label = label
+        self.finish()
+        if not self.interactive:
+            typer.echo(f"Completed: {label}", err=True)
+
+    def fail(self) -> None:
+        self.finish("failed")
+
     def finish(self, outcome: _Outcome = "completed") -> None:
         if self.active is None:
             return
@@ -245,7 +286,7 @@ class _Display:
 @contextmanager
 def setup_display(
     verbose: bool, *, screen_title: str = "Setting up Hetzner machine"
-) -> Iterator[SetupProgress]:
+) -> Iterator[_Display | _SetupScreen]:
     if current_screen_fd() is not None:
         with _SetupScreen(Console(), screen_title, verbose) as screen:
             yield screen

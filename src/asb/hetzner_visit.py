@@ -14,6 +14,7 @@ from asb.hetzner_guest import (
 from asb.hetzner_provision import owned_guest_session, running_guest_session
 from asb.hetzner_setup import observe_host
 from asb.machine import (
+    CommandRunner,
     Inventory,
     MachineDiagnosis,
     MachineError,
@@ -22,7 +23,7 @@ from asb.machine import (
     RecoveryAction,
     _save,
 )
-from asb.openclaw import GATEWAY, probe_gateway
+from asb.openclaw import GATEWAY, OpenClawStatus, probe_gateway
 
 _SSH = "SSH as agent"
 _HOST = "Host"
@@ -42,8 +43,11 @@ class HetznerVisit:
     ssh_unreachable: bool = False
     ssh_identity_conflict: bool = False
     save_error: str | None = None
-    gateway_absent: bool = False
-    gateway_unhealthy: bool = False
+    openclaw: OpenClawStatus | None = None
+
+    @property
+    def gateway_absent(self) -> bool:
+        return self.openclaw is not None and self.openclaw.installed is False
 
     @property
     def checks(self) -> tuple[ReadinessCheck, ...]:
@@ -169,7 +173,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
                 allocation.reboot_pending = True
                 visit = replace(visit, save_error=str(error))
         visit = replace(visit, agent=observe_agent(ssh.run, baseline=record.baseline))
-        runtime = probe_gateway(ssh)
+        runtime = probe_gateway(ssh, record)
     except GuestSSHError as error:
         identity_conflict = isinstance(error, GuestSSHIdentityError)
         detail = str(error) if identity_conflict else f"Unreachable · {error}"
@@ -187,8 +191,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     visit = replace(
         visit,
         gateway=runtime.check(),
-        gateway_absent=runtime.installed is False,
-        gateway_unhealthy=runtime.gateway == "unhealthy",
+        openclaw=runtime,
         checked_at=checked_at,
     )
     if visit.host.passed and (not record.reboot_pending or visit.agent.passed):
@@ -214,9 +217,12 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
         recovery.append("ssh")
     elif not record.setup_complete:
         recovery.append("setup")
-    if visit.gateway_unhealthy:
-        recovery.append("openclaw")
-    return MachineDiagnosis(checks, passed, tuple(recovery))
+    runtime = (
+        visit.openclaw
+        if not recovery and visit.host.passed and visit.agent.passed
+        else None
+    )
+    return MachineDiagnosis(checks, passed, tuple(recovery), runtime)
 
 
 def run_hetzner_command(
@@ -225,7 +231,7 @@ def run_hetzner_command(
     *,
     terminal: bool,
     admin: bool = False,
-    stdin: int | None = None,
+    run: CommandRunner,
 ) -> int:
     if record.reboot_pending:
         raise MachineError("Reboot pending. Check machine status before connecting.")
@@ -234,4 +240,4 @@ def run_hetzner_command(
         ("admin", verify_admin_login) if admin else ("agent", verify_agent_login)
     )
     verify_login(ssh, record.name)
-    return ssh.stream_command(user, argv, terminal=terminal, stdin=stdin)
+    return ssh.stream_command(user, argv, terminal=terminal, run=run)

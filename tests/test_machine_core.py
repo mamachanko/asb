@@ -1171,36 +1171,16 @@ def test_interrupted_docker_setup_resumes_same_container(
 
 
 def simulated_log_command(args, home):
-    import sys
+    from simulated_guest import guest_command
 
-    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
-    program, *options = args[args.index("python3") + 2 :]
-    program = program.replace("/home/agent", str(home))
-    return [sys.executable, "-c", simulation.read_text() + "\n" + program, *options]
+    return guest_command(home, *args[args.index("python3") + 2 :])
 
 
 @pytest.fixture
-def docker_logs(inventory, docker, monkeypatch):
+def docker_logs(inventory, docker, monkeypatch, docker_log_launcher):
     record = machine.create_machine(inventory, "sandbox", TARGET)
     home = inventory.root
-    config = home / ".openclaw/openclaw.json"
-    config.parent.mkdir()
-    config.write_text('{"gateway":{"auth":{"token":"guest-only-secret"}}}')
-    launcher = home / ".local/bin/openclaw"
-    launcher.parent.mkdir(parents=True)
-    import hashlib
-
-    wrapper = home / ".openclaw/bin/openclaw"
-    wrapper.parent.mkdir()
-    wrapper.touch(mode=0o755)
-    launcher.symlink_to(wrapper)
-    (config.parent / ".asb-managed").touch()
-    unit = home / "services/openclaw/run"
-    unit.parent.mkdir(parents=True)
-    unit.touch()
-    receipt = home / ".local/share/asb/openclaw/service.sha256"
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text(hashlib.sha256(b"").hexdigest())
+    launcher = docker_log_launcher
     original_call = subprocess.call
 
     def execute(args, *, env, stdin):

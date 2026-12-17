@@ -1,9 +1,7 @@
-import errno
 import fcntl
 import io
 import json
 import os
-import pty
 import re
 import select
 import shlex
@@ -13,91 +11,19 @@ import struct
 import subprocess
 import sys
 import termios
-from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 from urllib import request
 
 import pytest
-from pty_terminal import Terminal
 from typer.testing import CliRunner
 
-from asb import machine, machine_cli
+from asb import machine
 from asb.cli import app
 
 runner = CliRunner()
-
-
-@pytest.fixture
-def catalog(monkeypatch, tmp_path):
-    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
-    monkeypatch.setattr("asb.hetzner_cli.configured_agent", lambda _: None)
-    monkeypatch.setenv("HCLOUD_TOKEN", "simulated-token")
-    monkeypatch.delenv("HCLOUD_PROJECT", raising=False)
-    (tmp_path / "tofu").touch(mode=0o700)
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
-    monkeypatch.setenv("DOCKER_HOST", "unix:///unreachable-docker.sock")
-    public_key = tmp_path / "id_ed25519.pub"
-    public_key.write_text(
-        "ssh-ed25519 "
-        "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f "
-        "test@example\n"
-    )
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".ssh").mkdir()
-    public_key.rename(tmp_path / ".ssh" / public_key.name)
-    return {
-        "/pricing": {
-            "pricing": {
-                "currency": "USD",
-                "primary_ips": [
-                    {
-                        "type": "ipv4",
-                        "prices": [
-                            {
-                                "location": "fsn1",
-                                "price_monthly": {"net": "0.50", "gross": "0.60"},
-                            }
-                        ],
-                    }
-                ],
-            }
-        },
-        "/server_types?per_page=50&page=1": {
-            "server_types": [
-                {
-                    "name": "cx23",
-                    "architecture": "x86",
-                    "cores": 2,
-                    "memory": 4,
-                    "disk": 40,
-                    "locations": [{"name": "fsn1", "available": False}],
-                    "prices": [
-                        {"location": "fsn1", "price_monthly": {"gross": "5.20"}}
-                    ],
-                }
-            ],
-            "meta": {"pagination": {"next_page": 2}},
-        },
-        "/server_types?per_page=50&page=2": {
-            "server_types": [
-                {
-                    "name": "cx33",
-                    "architecture": "x86",
-                    "cores": 4,
-                    "memory": 8,
-                    "disk": 80,
-                    "locations": [{"name": "fsn1", "available": True}],
-                    "prices": [
-                        {"location": "fsn1", "price_monthly": {"gross": "11.20"}}
-                    ],
-                }
-            ],
-            "meta": {"pagination": {"next_page": None}},
-        },
-    }
 
 
 def simulate_catalog(
@@ -201,193 +127,6 @@ def test_changed_price_reopens_offer_selection_and_requires_new_confirmation(
     assert not (tmp_path / ".asb").exists()
 
 
-@pytest.fixture
-def subprocess_cloud(tmp_path, catalog):
-    fixture_files = Path(__file__).parent / "fixtures" / "hetzner"
-    ssh = shutil.which("ssh")
-    assert ssh is not None
-    binaries = (
-        ("tofu", "tofu"),
-        ("ssh", "ssh"),
-        ("ssh-keyscan", "ssh"),
-        ("ssh-add", "ssh"),
-    )
-    for binary, fixture in binaries:
-        executable = tmp_path / binary
-        executable.write_text(
-            f"#!{sys.executable}\n" + (fixture_files / f"{fixture}.py").read_text()
-        )
-        executable.chmod(0o700)
-    cloud_file = tmp_path / "cloud.json"
-    cloud_file.write_text(
-        json.dumps(
-            {"servers": [], "firewalls": [], "applies": 0, "mode": "lose-response"}
-        )
-    )
-    (tmp_path / "guest.json").write_text(
-        json.dumps({"mode": "completed", "commands": []})
-    )
-    (tmp_path / "catalog.json").write_text(json.dumps(catalog))
-    env = {
-        **os.environ,
-        "ASB_HETZNER_FIXTURE": str(tmp_path),
-        "ASB_REAL_SSH": ssh,
-        "PYTHONPATH": str(fixture_files),
-        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-        "HCLOUD_TOKEN": "fixture-token",
-        "COLUMNS": "120",
-        "NO_COLOR": "1",
-        "TERM": "dumb",
-        "SSH_AUTH_SOCK": str(tmp_path / "ambient agent.sock"),
-    }
-
-    def asb(*args, answers=None, input=None, token=None, project_label=None, path=None):
-        command_env = env.copy()
-        if path is not None:
-            command_env["PATH"] = str(path)
-        if project_label is not None:
-            command_env["HCLOUD_PROJECT"] = project_label
-        if token is not None:
-            command_env["HCLOUD_TOKEN"] = token
-        command = [sys.executable, "-m", "asb", "machine", *args]
-        if answers is None:
-            result = subprocess.run(
-                command,
-                cwd=tmp_path,
-                env=command_env,
-                text=True,
-                input=input,
-                capture_output=True,
-                timeout=15,
-            )
-            return result.returncode, result.stdout, result.stderr
-
-        terminal, child = pty.openpty()
-        transcript = b""
-        with subprocess.Popen(
-            command,
-            cwd=tmp_path,
-            env=command_env,
-            stdin=child,
-            stdout=child,
-            stderr=child,
-        ) as process:
-            os.close(child)
-            try:
-                os.write(terminal, answers.encode())
-                while select.select([terminal], [], [], 5)[0]:
-                    try:
-                        chunk = os.read(terminal, 65536)
-                    except OSError as error:
-                        if error.errno != errno.EIO:
-                            raise
-                        break
-                    if not chunk:
-                        break
-                    transcript += chunk
-                if process.poll() is None:
-                    process.wait(timeout=2)
-                return process.returncode, transcript.decode(), ""
-            finally:
-                os.close(terminal)
-                if process.poll() is None:
-                    process.kill()
-
-    @contextmanager
-    def interactive(
-        *args,
-        width=118,
-        height=25,
-        term="xterm-256color",
-        capture_stdout=False,
-        capture_stderr=False,
-    ):
-        master, child = pty.openpty()
-        fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
-        with subprocess.Popen(
-            [sys.executable, "-m", "asb", "machine", *args],
-            cwd=tmp_path,
-            env={**env, "TERM": term},
-            stdin=child,
-            stdout=subprocess.PIPE if capture_stdout else child,
-            stderr=subprocess.PIPE if capture_stderr else child,
-        ) as process:
-            try:
-                yield Terminal(process, master)
-            finally:
-                os.close(child)
-                os.close(master)
-                if process.poll() is None:
-                    process.kill()
-
-    asb.dashboard = interactive
-    asb.environment = env
-    return asb, cloud_file
-
-
-@pytest.fixture
-def status_inventory(tmp_path, subprocess_cloud):
-    asb, cloud_file = subprocess_cloud
-    project = tmp_path / "chosen inventory"
-    docker = machine.MachineRecord(
-        id="b" * 32,
-        name="stopped",
-        context="recorded",
-        daemon_id="fixture-engine",
-        endpoint="unix:///fixture.sock",
-        inventory_id="c" * 32,
-        root=project,
-        provider_id="d" * 64,
-        step="ready",
-    )
-    hetzner = machine.MachineRecord(
-        id="a" * 32,
-        name=docker.id,
-        context="hetzner",
-        daemon_id=None,
-        endpoint=None,
-        inventory_id=docker.inventory_id,
-        root=project,
-        backend="hetzner",
-        image=machine.HETZNER_IMAGE,
-        hetzner=machine.HetznerAllocation(
-            location="fsn1",
-            server_type="cx33",
-            architecture="x86",
-            currency="USD",
-            server_monthly="11.20",
-            ipv4_monthly="0.60",
-            ipv6_monthly="0",
-            ipv4_enabled=True,
-            ipv6_enabled=True,
-            ssh_public_key_path="/fixture/id_ed25519.pub",
-            ssh_key_fingerprint="fixture",
-        ),
-    )
-    docker.path.parent.mkdir(parents=True)
-    for record in (docker, hetzner):
-        persisted = asdict(record)
-        del persisted["root"]
-        record.path.write_text(json.dumps(persisted))
-    docker_bin = tmp_path / "docker"
-    fixture = Path(__file__).parent / "fixtures" / "docker_status.py"
-    docker_bin.write_text(f"#!{sys.executable}\n" + fixture.read_text())
-    docker_bin.chmod(0o700)
-    docker_state = {
-        "Id": docker.provider_id,
-        "Config": {
-            "Labels": {
-                "dev.asb.inventory": docker.inventory_id,
-                "dev.asb.machine": docker.id,
-            }
-        },
-        "State": {"Status": "exited"},
-    }
-    (tmp_path / "docker-status.json").write_text(json.dumps(docker_state))
-    (tmp_path / "provider-requests").touch()
-    return asb, cloud_file, docker, hetzner
-
-
 @pytest.mark.parametrize("json_output", [False, True])
 def test_terminal_status_picks_exact_record_in_explicit_project(
     tmp_path, status_inventory, json_output
@@ -397,6 +136,8 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
     args = ("--project", str(docker.root), "status")
     if json_output:
         args += ("--json",)
+    else:
+        args += ("--details",)
     provider_requests = tmp_path / "provider-requests"
     with asb.dashboard(*args, capture_stdout=json_output) as terminal:
         terminal.wait_for(
@@ -431,7 +172,7 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
             assert "docker " not in provider_requests.read_text()
         else:
             terminal.send(b"\x1b[B\r")
-            terminal.wait_for("Stopped", docker.provider_id)
+            terminal.wait_for("Stopped", docker.id, docker.provider_id, docker.endpoint)
             assert (
                 f"docker --context recorded container inspect {docker.provider_id}"
                 in (provider_requests.read_text())
@@ -467,7 +208,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     asb, _, docker, hetzner = status_inventory
     if backend == "docker":
         hetzner.path.unlink()
-        expected = ("Stopped", docker.id)
+        expected = ("Stopped", "Docker", "recorded")
     else:
         docker.path.unlink()
         expected = ("Incomplete (intent)", "Review and confirm a current offer")
@@ -476,6 +217,277 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
         assert terminal.process.wait(timeout=5) == 0
     assert "Inspect a machine" not in transcript
     assert "Machine:" not in transcript
+
+
+def test_status_erases_saved_facts_on_fatal_provider_error(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    container = json.loads(state.read_text())
+    container["Config"]["Labels"] = {}
+    state.write_text(json.dumps({**container, "delay": 0.5}))
+    args = ("--project", str(docker.root), "status", docker.name)
+    with asb.dashboard(*args, width=80, height=18) as terminal:
+        terminal.wait_for("Docker", "recorded", "Saved setup", "Checking machine power")
+        terminal.wait_for("Error: Container ownership")
+        assert terminal.process.wait(timeout=5) == 1
+        before, error = terminal.output.split(b"Error:", 1)
+        cleanup = before.rsplit(b"Checking machine power", 1)[-1]
+        assert b"\x1b[?25h" in cleanup
+        assert b"\x1b[1A" in cleanup and b"\x1b[2K" in cleanup
+        assert b"Machine status" not in error
+    code, stdout, stderr = asb(*args)
+    assert code == 1 and not stdout
+    assert "Error: Container ownership" in stderr
+    assert "Saved setup" not in stderr and "\x1b" not in stderr
+
+
+def test_interrupted_status_removes_the_pending_report(status_inventory):
+    asb, cloud, _, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    cloud.write_text(json.dumps({"delay": 10}))
+    args = ("--project", str(hetzner.root), "status", hetzner.id)
+    with asb.dashboard(*args) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("Incomplete", "Checking machine power", timeout=3)
+        terminal.process.send_signal(signal.SIGINT)
+        assert terminal.process.wait(timeout=3) == 130
+        while select.select([terminal.master], [], [], 0)[0]:
+            terminal.output.extend(os.read(terminal.master, 65536))
+        tail = terminal.output.rsplit(b"Checking machine power", 1)[-1]
+        assert b"\x1b[?25h" in tail and b"\x1b[1A" in tail and b"\x1b[2K" in tail
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+@pytest.mark.parametrize("mode", ["ci", "json", "redirected"])
+def test_slow_status_without_animation(status_inventory, mode):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    if mode == "ci":
+        asb.environment["CI"] = "true"
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "delay": 0.4}))
+    args = ("--project", str(docker.root), "status", docker.name)
+    if mode == "json":
+        args += ("--json",)
+    with asb.dashboard(*args, capture_stdout=mode == "redirected") as terminal:
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 0
+        while select.select([terminal.master], [], [], 0)[0]:
+            terminal.output.extend(os.read(terminal.master, 65536))
+        assert b"\x1b" not in re.sub(rb"\x1b\[[0-9;]*m", b"", terminal.output)
+        if mode == "json":
+            assert json.loads(terminal.output)["state"] == "exited"
+        elif mode == "redirected":
+            assert docker.id.encode() in stdout and not terminal.output
+        else:
+            assert terminal.output.count(b"Machine status") == 1
+            assert b"Stopped" in terminal.output and b"Checking" not in terminal.output
+
+
+def test_status_shows_saved_then_live_facts_through_an_ssh_timeout(ready_hetzner):
+    asb, cloud, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    cloud.write_text(json.dumps({**json.loads(cloud.read_text()), "delay": 0.6}))
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), "mode": "timeout"}))
+    with asb.dashboard("status", "sandbox", width=152, height=44) as terminal:
+        pending = terminal.wait_for(
+            "sandbox",
+            "Hetzner",
+            "Falkenstein",
+            "cx33",
+            "Saved setup",
+            "Passed",
+            "Checking machine power",
+            timeout=3,
+        )
+        assert "Running" not in pending
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        start = len(terminal.output)
+        checking = terminal.wait_for(
+            "Running", "Checking gateway health", from_byte=start
+        )
+        assert "SSH unreachable" not in checking
+        assert terminal.process.poll() is None
+        report = terminal.wait_for("SSH unreachable", "doctor sandbox", from_byte=start)
+        assert terminal.process.wait(timeout=5) == 0
+        assert report.count("Running") == 1
+        power, gateway = terminal.output[start:].split(b"Running", 1)
+        assert b"\x1b[2K" in power
+        assert b"\x1b[2K" in gateway.rsplit(b"Checking gateway health", 1)[-1]
+        assert b"\x1b[?25h" in gateway
+
+
+@pytest.mark.parametrize(("width", "height"), [(80, 18), (152, 44)])
+def test_terminal_status_shows_verified_gateway_once(ready_hetzner, width, height):
+    asb, _, _, machine_id = ready_hetzner
+    asb.environment["COLUMNS"] = str(width)
+    if width > 80:
+        asb.environment.pop("NO_COLOR")
+    with asb.dashboard("status", "sandbox", width=width, height=height) as terminal:
+        assert terminal.process.wait(timeout=5) == 0
+        report = terminal.wait_for(
+            "Running", "Gateway healthy", "enabled at boot", timeout=1
+        )
+    assert "agent" in report and "loopback" in report and "18789" in report
+    assert report.count("2026.11.12") == 1
+    assert "Last successful check" not in report
+    assert machine_id not in report
+    assert "Next" not in report
+
+
+@pytest.mark.parametrize(
+    ("gateway", "message", "action"),
+    [
+        ("absent", "Not installed", "install"),
+        ("failed", "Gateway unhealthy", "logs"),
+        ("inaccessible", "Gateway unknown", None),
+    ],
+)
+def test_terminal_status_guides_gateway_work(ready_hetzner, gateway, message, action):
+    asb, cloud, guest, machine_id = ready_hetzner
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "gateway": gateway}))
+    code, report, _ = asb(
+        "--project", str(cloud.parent), "status", machine_id, answers=""
+    )
+    assert code == 0, report
+    assert message in report
+    if action:
+        line = next(line for line in report.splitlines() if " -m asb " in line)
+        assert shlex.split(line)[-7:] == [
+            "-m",
+            "asb",
+            "openclaw",
+            "--project",
+            str(cloud.parent),
+            action,
+            "sandbox",
+        ]
+    else:
+        assert "Could not run the gateway check" in report
+        assert "openclaw install" not in report and "openclaw logs" not in report
+    if gateway == "absent":
+        assert "!" not in report and "unhealthy" not in report
+    if gateway == "failed":
+        assert "Gateway failed" in report
+
+
+@pytest.mark.parametrize(
+    ("guest_state", "message", "action"),
+    [
+        ({}, "Gateway healthy", "create --resume sandbox"),
+        ({"gateway": "failed"}, "Gateway unhealthy", "create --resume sandbox"),
+        ({"mode": "timeout"}, "SSH unreachable", "doctor sandbox"),
+        ({"host_key": "changed"}, "SSH identity", "Check the selected SSH login key"),
+    ],
+)
+def test_terminal_status_prioritizes_machine_recovery(
+    ready_hetzner, guest_state, message, action
+):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    saved = json.loads(path.read_text())
+    saved.update(step="baseline", readiness="unknown", checked_at=None)
+    path.write_text(json.dumps(saved))
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), **guest_state}))
+    code, report, _ = asb("status", "sandbox", answers="")
+    assert code == 0, report
+    assert "Running" in report and "Incomplete" in report
+    assert message in report and action in report
+    assert report.count(" -m asb ") <= 1
+    assert "openclaw logs" not in report and "openclaw install" not in report
+    assert json.loads(path.read_text()) == saved
+
+
+def test_terminal_status_rechecks_pending_reboot_by_safe_id(
+    ready_hetzner, status_inventory
+):
+    asb, cloud, _, machine_id = ready_hetzner
+    _, _, docker, _ = status_inventory
+    path, _ = _deletion_paths(cloud, machine_id)
+    record = json.loads(path.read_text())
+    record["hetzner"]["reboot_pending"] = True
+    provider = json.loads(cloud.read_text())
+    provider["servers"][0]["name"] = record["name"] = docker.id
+    cloud.write_text(json.dumps(provider))
+    path.write_text(json.dumps(record))
+    shutil.copy(docker.path, path.parent)
+    code, report, _ = asb(
+        "--project", str(cloud.parent), "status", machine_id, answers=""
+    )
+    assert code == 0, report
+    assert "Awaiting reboot verification" in report and "Skipped" in report
+    assert "Machine ID" in report and machine_id in report
+    assert f"doctor {machine_id}" in report
+    assert "openclaw" not in report.lower().split("skipped")[-1]
+
+
+def test_terminal_status_off_hetzner_has_no_docker_start_hint(ready_hetzner):
+    asb, cloud, guest, _ = ready_hetzner
+    provider = json.loads(cloud.read_text())
+    provider["servers"][0]["status"] = "off"
+    cloud.write_text(json.dumps(provider))
+    before = guest.read_bytes()
+    code, report, _ = asb("status", "sandbox", answers="")
+    assert code == 0, report
+    assert "Off" in report and "Skipped" in report and "Passed" in report
+    assert "Hetzner Console" in report and "--start" not in report
+    assert guest.read_bytes() == before
+
+
+def test_terminal_status_details_show_local_check_and_recorded_infrastructure(
+    ready_hetzner,
+):
+    asb, cloud, _, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    record = json.loads(path.read_text())
+    record["checked_at"] = "2025-01-02T03:04:05+00:00"
+    for field in ("host_verified_at", "agent_verified_at", "last_visit_success_at"):
+        record["hetzner"][field] = record["checked_at"]
+    path.write_text(json.dumps(record))
+    code, report, _ = asb("status", "sandbox", "--details", answers="")
+    assert code == 0, report
+    assert "Falkenstein" in report and "cx33" in report
+    assert machine_id in report and record["provider_id"] in report
+    assert record["hetzner"]["address"] in report
+    local = datetime.fromisoformat(record["checked_at"]).astimezone()
+    assert local.strftime("%Y-%m-%d %H:%M:%S %Z") in report
+    assert "Last successful check" not in report
+    record.update(readiness="failed", checked_at="2025-02-02T00:00:00+00:00")
+    path.write_text(json.dumps(record))
+    code, report, _ = asb("status", "sandbox", answers="")
+    assert code == 0, report
+    assert "Failed" in report and "Last successful check" in report
+    assert report.count("ago") == 2
+    assert "doctor sandbox" in report
+    assert machine_id not in report
+
+
+def test_terminal_status_separates_stopped_power_from_saved_success(status_inventory):
+    asb, cloud, docker, hetzner = status_inventory
+    hetzner.path.unlink()
+    record = json.loads(docker.path.read_text())
+    record.update(readiness="ready", checked_at="2025-01-02T03:04:05+00:00")
+    docker.path.write_text(json.dumps(record))
+    args = ("--project", str(docker.root), "status", docker.name)
+    code, report, _ = asb(*args, answers="")
+    assert code == 0, report
+    assert "Machine status" in report
+    assert "stopped" in report and "Stopped" in report
+    assert "Docker" in report and "recorded" in report
+    assert "Last readiness" in report and "Passed" in report and "ago" in report
+    assert "Skipped" in report and "not running" in report
+    assert docker.id not in report and docker.provider_id not in report
+    assert "shell stopped --start" in report
+    assert "2025-01-02" not in report
+    trace = (cloud.parent / "provider-requests").read_text()
+    assert trace.count("container inspect") == 1
+    assert " exec " not in trace and " start " not in trace
+    code, plain, stderr = asb(*args)
+    assert code == 0 and not stderr
+    assert docker.id in plain and docker.provider_id in plain
+    assert record["checked_at"] in plain
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -1469,21 +1481,6 @@ def test_hetzner_agent_defaults_and_explicit_key_precedence(
         assert queries.read_text().splitlines() == [str(ambient)]
 
 
-@pytest.fixture
-def ready_hetzner(tmp_path, subprocess_cloud):
-    asb, cloud_file = subprocess_cloud
-    cloud = json.loads(cloud_file.read_text())
-    cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
-    code, transcript, _ = asb(
-        "create", "--backend", "hetzner", "--name", "sandbox", answers="\ny\n"
-    )
-    assert code == 0, transcript
-    cloud = json.loads(cloud_file.read_text())
-    machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
-    assert "Agent environment ready" in transcript
-    return asb, cloud_file, tmp_path / "guest.json", machine_id
-
-
 @pytest.mark.parametrize("requires_signal_cli", [True, False])
 def test_hetzner_signal_cli_follows_the_recorded_baseline(
     ready_hetzner, requires_signal_cli
@@ -1797,6 +1794,32 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     assert status["provider_id"] == "914"
 
 
+def test_doctor_guides_interrupted_install(ready_hetzner):
+    import fcntl
+
+    asb, cloud, guest, machine_id = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    runtime = cloud.parent / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.8.2-beta.4")
+    lock = cloud.parent / ".local/share/asb/openclaw/install.lock"
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        code, stdout, stderr = asb("doctor", machine_id)
+        assert code == 1 and "Wait" in stdout, stdout + stderr
+        assert "openclaw install" not in stderr
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1 and "interrupted" in stdout, stdout + stderr
+    assert "openclaw install sandbox --version 2026.8.2-beta.4" in stderr
+    code, report, _ = asb("status", machine_id, answers="")
+    assert code == 0 and "Running" in report
+    assert "requested 2026.8.2-beta.4" in report
+    assert "openclaw install sandbox --version 2026.8.2-beta.4" in report
+
+
 def test_doctor_does_not_suggest_install_on_gateway_access_failure(ready_hetzner):
     asb, _, guest, machine_id = ready_hetzner
     ready = json.loads(guest.read_text())
@@ -2106,7 +2129,7 @@ def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(
             "Verified agent at /home/agent on sandbox",
             "Updates verified",
             "Verified in a fresh agent login.",
-            "Gateway passed",
+            "OpenClaw 2026.11.12",
             "Open agent shell",
             from_byte=start,
             frame=True,
@@ -3386,3 +3409,116 @@ def test_tofu_diagnostic_survives_in_status_without_secrets(
     for secret in ("fixture-token", "private-value", "ignore-me", "secret.example"):
         assert secret not in transcript + stdout + stderr + record.read_text()
     assert len(json.loads(record.read_text())["error"]) < 600
+
+
+def test_slow_list_clears_the_wait_before_showing_results(status_inventory):
+    asb, cloud_file, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(json.dumps({"delay": 0.9}))
+    args = ("--project", str(docker.root), "ls")
+    with asb.dashboard(*args, width=80, height=18) as terminal:
+        terminal.wait_for("Checking machine power", "0:01")
+        assert terminal.process.poll() is None
+        terminal.wait_for("Machines", "Stopped", "Pending")
+        assert terminal.process.wait(timeout=5) == 0
+        before, results = terminal.output.split(b"Machines", 1)
+        assert b"\x1b[2K" in before.rsplit(b"Checking machine power", 1)[-1]
+        assert b"Checking machine power" not in results
+
+
+def test_slow_doctor_clears_the_wait_before_a_failed_check(status_inventory):
+    asb, cloud_file, _, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(json.dumps({"delay": 0.3}))
+    args = ("--project", str(hetzner.root), "doctor", hetzner.id)
+    with asb.dashboard(*args, width=152, height=44) as terminal:
+        transcript = terminal.wait_for("FAIL", "Pending allocation", "needs setup")
+        assert terminal.process.wait(timeout=5) == 1
+        assert f"Checking readiness for {hetzner.name}" in transcript
+        before, results = terminal.output.split(b"Readiness checks for", 1)
+        assert b"\x1b[2K" in before.rsplit(b"Checking readiness", 1)[-1]
+        assert b"Checking readiness" not in results
+
+
+def test_interrupt_during_listing_restores_the_terminal(status_inventory):
+    asb, cloud_file, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(json.dumps({"delay": 10}))
+    with asb.dashboard("--project", str(docker.root), "ls") as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("Checking machine power", timeout=3)
+        terminal.process.send_signal(signal.SIGINT)
+        code = terminal.process.wait(timeout=3)
+        while select.select([terminal.master], [], [], 0)[0]:
+            terminal.output.extend(os.read(terminal.master, 65536))
+        assert code == 130
+        tail = terminal.output.rsplit(b"Checking machine power", 1)[-1]
+        assert b"\x1b[2K" in tail and b"\x1b[?25h" in tail
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+@pytest.mark.parametrize("mode", ["fast", "ci", "redirected"])
+def test_doctor_skips_animation_when_unneeded(status_inventory, mode):
+    asb, cloud_file, _, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    if mode == "ci":
+        asb.environment["CI"] = "true"
+    if mode != "fast":
+        cloud_file.write_text(json.dumps({"delay": 0.2}))
+    args = ("--project", str(hetzner.root), "doctor", hetzner.id)
+    with asb.dashboard(*args, capture_stdout=mode == "redirected") as terminal:
+        terminal.wait_for("needs setup")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 1
+        transcript = terminal.output + (stdout or b"")
+        assert b"Readiness checks for" in transcript
+        assert b"Checking readiness" not in transcript
+        assert b"\x1b" not in transcript
+
+
+def test_slow_list_clears_the_wait_before_a_provider_error(status_inventory):
+    asb, cloud_file, docker, hetzner = status_inventory
+    asb.environment.pop("CI", None)
+    cloud_file.write_text(
+        json.dumps({"delay": 0.3, "servers": [{"name": hetzner.name, "labels": {}}]})
+    )
+    later = json.loads(hetzner.path.read_text())
+    later.update(name="zulu", id="e" * 32)
+    hetzner.path.with_name(later["id"] + ".json").write_text(json.dumps(later))
+    with asb.dashboard("--project", str(docker.root), "ls") as terminal:
+        terminal.wait_for("Checking machine power", "ownership is ambiguous", "Stopped")
+        assert terminal.process.wait(timeout=5) == 0
+        before, after = terminal.output.split(b"ownership is ambiguous", 1)
+        assert b"\x1b[2K" in before.rsplit(b"Checking machine power", 1)[-1]
+        assert b"Checking machine power" in after
+
+
+def test_slow_shell_connection_hands_input_and_exit_status_to_shell(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    asb.environment.pop("CI", None)
+    cloud.write_text(json.dumps({**json.loads(cloud.read_text()), "delay": 0.4}))
+    with asb.dashboard("shell", machine_id, width=80, height=18) as terminal:
+        terminal.wait_for("agent /home/agent sandbox")
+        before, _ = terminal.output.split(b"agent /home/agent sandbox")
+        assert b"Connecting to sandbox" in before
+        tail = before.rsplit(b"Connecting to sandbox", 1)[-1]
+        assert b"\x1b[2K" in tail and b"\x1b[?25h" in tail
+        assert not select.select([terminal.master], [], [], 0.35)[0]
+        terminal.send(b"exit 7\n")
+        assert terminal.process.wait(timeout=5) == 7
+
+
+def test_slow_docker_shell_clears_the_wait_before_start_confirmation(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "delay": 0.4}))
+    with asb.dashboard("--project", str(docker.root), "shell", docker.name) as terminal:
+        terminal.wait_for("Start stopped and open a shell?", "▸ Cancel", frame=True)
+        before, prompt = terminal.output.split(b"Start stopped and open a shell?", 1)
+        assert b"Checking power for stopped" in before
+        assert b"\x1b[2K" in before.rsplit(b"Checking power for stopped", 1)[-1]
+        assert b"Checking power" not in prompt
+        terminal.send(b"\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0

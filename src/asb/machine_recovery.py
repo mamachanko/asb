@@ -28,6 +28,31 @@ def asb_command(*args: str) -> str:
     return shlex.join((*prefix, *args))
 
 
+def recovery_command(
+    record: MachineRecord,
+    selector: str | None,
+    group: str,
+    project: tuple[str, ...],
+    action: str,
+    *,
+    version: str | None = None,
+    start: bool = False,
+) -> str:
+    if selector is None:
+        # Never carry a release choice or startup consent into another selection.
+        command = asb_command(group, *project, action)
+        guidance = (
+            f"Run {command} in a terminal and select {record.name} "
+            f"(machine ID {record.id})."
+        )
+        if version:
+            guidance += f" Retry release {version}."
+        return guidance
+    release = ("--version", version) if version else ()
+    power = ("--start",) if start else ()
+    return asb_command(group, *project, action, selector, *release, *power)
+
+
 def _available_selectors(
     inventory: Inventory, record: MachineRecord
 ) -> tuple[str | None, str | None]:
@@ -75,7 +100,11 @@ def resume_command(
 
 
 def setup_diagnostic(
-    record: MachineRecord, state: str | None = None, *, explicit_project: bool = False
+    record: MachineRecord,
+    state: str | None = None,
+    *,
+    explicit_project: bool = False,
+    doctor_command: str | None = None,
 ) -> str | None:
     allocation = record.hetzner
     assert allocation is not None
@@ -89,7 +118,9 @@ def setup_diagnostic(
         )
     if record.step == "ready" and record.reboot_pending:
         project = ("--project", str(record.root)) if explicit_project else ()
-        command = asb_command("machine", *project, "doctor", record.name)
+        command = doctor_command or asb_command(
+            "machine", *project, "doctor", record.name
+        )
         return (
             "If still required, restart in Hetzner Console when safe. "
             f"Recheck with: {command}"

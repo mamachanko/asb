@@ -16,6 +16,7 @@ from asb.setup_output import ssh_identity_conflict
 
 if TYPE_CHECKING:
     from asb.hetzner_delete import HetznerDeletionPlan
+    from asb.openclaw import OpenClawStatus
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 HETZNER_IMAGE = "ubuntu-24.04"
@@ -109,7 +110,7 @@ class ReadinessCheck:
     detail: str
 
 
-type RecoveryAction = Literal["setup", "ssh", "identity", "openclaw"]
+type RecoveryAction = Literal["setup", "ssh", "identity"]
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ class MachineDiagnosis:
     checks: tuple[ReadinessCheck, ...]
     passed: bool
     recovery: tuple[RecoveryAction, ...] = ()
+    openclaw: "OpenClawStatus | None" = None
 
 
 @dataclass(frozen=True)
@@ -373,7 +375,9 @@ def _lock(path: Path, operation: str):
             except BlockingIOError as exc:
                 stream.seek(0)
                 owner = stream.read().strip() or "another operation"
-                raise MachineError(f"Machine inventory is busy: {owner}.") from exc
+                raise MachineError(
+                    f"Machine inventory is busy: {owner}. Wait for it to finish."
+                ) from exc
             try:
                 stream.seek(0)
                 stream.truncate()
@@ -769,48 +773,47 @@ def status_machine(
     return observe_status(inventory.resolve(selector, stable_id_only=stable_id_only))
 
 
-def observe_status(record: MachineRecord) -> MachineStatus:
+def recorded_status(record: MachineRecord) -> MachineStatus:
+    """Read the saved checks without inferring power or contacting the provider."""
     if record.backend == "hetzner":
-        state = observe_machine(record)
-        return MachineStatus(
-            name=record.name,
-            id=record.id,
-            backend=record.backend,
-            context=record.context,
-            provider_id=record.provider_id,
-            state="pending"
-            if state == "missing" and record.step == "intent"
-            else state,
-            setup_step=record.step,
-            setup_detail=record.setup_detail
-            if record.error or not record.setup_complete
-            else None,
-            readiness=record.recorded_readiness,
-            checked_at=record.checked_at,
-        )
-    info = _inspect(record)
-    if info is None:
-        raise MachineError(f"Recorded Docker container for {record.name!r} is missing.")
-    readiness = "unknown"
-    if record.checked_at is not None:
-        readiness = record.readiness
-        if record.checks:
-            readiness = (
-                "ready"
-                if all(check.get("passed") is True for check in record.checks)
-                else "failed"
-            )
+        readiness = record.recorded_readiness
+        incomplete = bool(record.error) or not record.setup_complete
+    else:
+        incomplete = not record.provisioned
+        readiness = "unknown"
+        if record.checked_at is not None:
+            readiness = record.readiness
+            if record.checks:
+                readiness = (
+                    "ready"
+                    if all(check.get("passed") is True for check in record.checks)
+                    else "failed"
+                )
     return MachineStatus(
         name=record.name,
         id=record.id,
         backend=record.backend,
         context=record.context,
-        provider_id=info["Id"],
-        state=info["State"]["Status"],
+        provider_id=record.provider_id,
+        state="unknown",
         setup_step=record.step,
-        setup_detail=None if record.provisioned else record.setup_detail,
+        setup_detail=record.setup_detail if incomplete else None,
         readiness=readiness,
         checked_at=record.checked_at,
+    )
+
+
+def observe_status(record: MachineRecord) -> MachineStatus:
+    if record.backend == "hetzner":
+        state = observe_machine(record)
+        if state == "missing" and record.step == "intent":
+            state = "pending"
+        return replace(recorded_status(record), state=state)
+    info = _inspect(record)
+    if info is None:
+        raise MachineError(f"Recorded Docker container for {record.name!r} is missing.")
+    return replace(
+        recorded_status(record), provider_id=info["Id"], state=info["State"]["Status"]
     )
 
 
@@ -821,6 +824,21 @@ def _state(info: dict) -> str:
             f"Container state is {status}; resolve it with Docker first."
         )
     return status
+
+
+def operation_running(record: MachineRecord, operation: str) -> bool:
+    """Check the current lock holder without creating or changing inventory files."""
+    try:
+        import fcntl
+
+        with record.path.with_suffix(".lock").open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return stream.read().startswith(f"{operation} {record.name} (".encode())
+    except (ImportError, OSError):
+        pass
+    return False
 
 
 def _machine_lock(record: MachineRecord, operation: str):
@@ -1311,14 +1329,16 @@ def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
     _save(record)
 
 
-def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
-    initial = inventory.resolve(selector)
+def doctor_machine(
+    inventory: Inventory, selector: str, *, stable_id_only: bool = False
+) -> MachineDiagnosis:
+    initial = inventory.resolve(selector, stable_id_only=stable_id_only)
     if initial.backend == "hetzner":
         from asb.hetzner_visit import diagnose_hetzner
 
         return diagnose_hetzner(initial)
     with _machine_lock(initial, "doctor"):
-        record = inventory.resolve(initial.id)
+        record = inventory.resolve(initial.id, stable_id_only=True)
         checks = _readiness(record)
         _record_checks(record, checks)
         if record.readiness == "ready":
@@ -1329,7 +1349,7 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
             return MachineDiagnosis(
                 (*checks, gateway),
                 gateway.passed is not False,
-                ("openclaw",) if runtime.gateway == "unhealthy" else (),
+                openclaw=runtime,
             )
         return MachineDiagnosis(
             tuple(checks),
@@ -1338,14 +1358,31 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
         )
 
 
+type CommandRunner = Callable[[list[str], dict[str, str] | None], int]
+
+
+def _inherit_terminal(args: list[str], env: dict[str, str] | None) -> int:
+    return subprocess.call(args, env=env)
+
+
 def machine_shell(
-    record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
+    record: MachineRecord,
+    *,
+    start: bool,
+    terminal: bool,
+    admin: bool = False,
+    handoff: Callable[[], None] | None = None,
 ) -> int:
+    def open_shell(args: list[str], env: dict[str, str] | None) -> int:
+        if handoff:
+            handoff()
+        return _inherit_terminal(args, env)
+
     login = terminal or (admin and record.backend == "hetzner")
     argv = ("/bin/bash", "-l") if login else ("/bin/bash",)
     try:
         return run_machine_command(
-            record, argv, start=start, terminal=terminal, admin=admin
+            record, argv, start=start, terminal=terminal, admin=admin, run=open_shell
         )
     except ContainerStopped as error:
         raise MachineError(f"{error} Add --start to the same shell command.") from error
@@ -1358,14 +1395,14 @@ def run_machine_command(
     start: bool,
     terminal: bool,
     admin: bool = False,
-    stdin: int | None = None,
+    run: CommandRunner = _inherit_terminal,
 ) -> int:
     if record.backend == "hetzner":
         from asb.hetzner_visit import run_hetzner_command
 
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
         return run_hetzner_command(
-            record, argv, terminal=terminal, admin=admin, stdin=stdin
+            record, argv, terminal=terminal, admin=admin, run=run
         )
     with _machine_lock(record, "shell"):
         record = Inventory(record.root).resolve(record.id, stable_id_only=True)
@@ -1408,8 +1445,6 @@ def run_machine_command(
     )
     env = _docker_env()
     try:
-        if stdin is not None:
-            return subprocess.call(args, env=env, stdin=stdin)
-        return subprocess.call(args, env=env)
+        return run(args, env)
     except OSError as exc:
         raise MachineError(f"Could not open Docker shell as {user}: {exc}") from exc

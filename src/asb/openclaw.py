@@ -4,21 +4,29 @@ import json
 import shlex
 import subprocess
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
+from typing import Literal, Protocol
 
-from asb.docker_guest import DockerGuest, check_guest
+from asb._guest_openclaw import InstallState, exact_release
+from asb.docker_guest import DockerGuest, UnsupportedContainer, check_guest
 from asb.hetzner import cloud_token, get_owned_server, power_on_server
-from asb.hetzner_guest import GuestSSH, GuestSSHError, GuestSSHTransientConnectError
+from asb.hetzner_guest import (
+    GuestSSH,
+    GuestSSHError,
+    GuestSSHIdentityError,
+    GuestSSHTransientConnectError,
+)
 from asb.hetzner_provision import (
     GuestAccessUnavailable,
     owned_guest_session,
     running_guest_session,
 )
-from asb.machine import MachineError, MachineRecord, ReadinessCheck
+from asb.machine import MachineError, MachineRecord, ReadinessCheck, operation_running
+from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
+INSTALL_OPERATION = "install OpenClaw on"
 
 
 def openclaw_session(record: MachineRecord) -> GuestSSH | DockerGuest | None:
@@ -33,6 +41,7 @@ def openclaw_session(record: MachineRecord) -> GuestSSH | DockerGuest | None:
 def start_for_install(record: MachineRecord) -> None:
     if record.backend == "docker":
         check_guest(record, start=True)
+        check_guest(record)
         return
     token = cloud_token()
     server = get_owned_server(record, token)
@@ -58,59 +67,158 @@ def start_for_install(record: MachineRecord) -> None:
     raise MachineError("Timed out waiting for the agent account after startup.")
 
 
-def _guest_command(action: str, *, docker: bool = False) -> str:
+def _guest_command(action: str, *args: str, docker: bool = False) -> str:
     program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
     return shlex.join(
-        ("/usr/bin/python3", "-c", program, action, *(("docker",) if docker else ()))
+        (
+            "/usr/bin/python3",
+            "-c",
+            program,
+            action,
+            *(("docker",) if docker else ()),
+            *args,
+        )
     )
+
+
+def _run_stage(
+    session: GuestSSH | DockerGuest,
+    user: str,
+    command: str,
+    timeout: int,
+    stage: str,
+) -> str:
+    try:
+        result = session.run(user, command, timeout=timeout)
+    except MachineError as error:
+        raise MachineError(f"{stage}: {error}") from error
+    return _stage_result(stage, result)
+
+
+def _stage_result(stage: str, result: subprocess.CompletedProcess[str]) -> str:
+    if result.returncode:
+        detail = scrub_setup_detail(result.stderr.strip()).splitlines()
+        reason = detail[-1] if detail else f"exit status {result.returncode}"
+        raise MachineError(f"{stage}: {reason}")
+    return result.stdout
+
+
+def inspect_install(session: GuestSSH | DockerGuest) -> InstallState:
+    command = _guest_command("preflight", docker=isinstance(session, DockerGuest))
+    raw = _run_stage(session, "agent", command, 60, "Checking OpenClaw ownership")
+    try:
+        data = json.loads(raw)
+        state = InstallState(data["version"], data.get("requested"))
+        if state.version and state.requested:
+            raise ValueError
+        for release in state:
+            if release is not None and (
+                not isinstance(release, str) or not exact_release(release)
+            ):
+                raise ValueError
+        return state
+    except (ValueError, KeyError, TypeError) as error:
+        raise MachineError(
+            "Could not verify the OpenClaw installation state."
+        ) from error
+
+
+_ACTIVITY = {
+    "asb:download:install-cli.sh": "Downloading install-cli.sh",
+    "asb:download:install-policy.sh": "Downloading install-policy.sh",
+    "asb:npm": "Installing runtime with npm",
+    "asb:restart": "Restarting the unhealthy gateway service",
+    "asb:health": "Waiting for gateway health",
+    "asb:systemd-start": "Starting the systemd user service",
+    "asb:runit-start": "Starting the runit service",
+}
+_VERBOSE_ACTIVITY = {
+    "asb:listener": "Checking service ownership of the listener",
+    "asb:verified:install-cli.sh": "Verified install-cli.sh checksum",
+    "asb:verified:install-policy.sh": "Verified install-policy.sh checksum",
+    "asb:systemd-install": "Installing the systemd user service",
+    "asb:runit-install": "Installing the runit service",
+}
+
+
+class InstallProgress(Protocol):
+    verbose: bool
+
+    def step(self, label: str) -> None: ...
+    def complete(self, label: str) -> None: ...
+    def output(self, line: str, *, immediate: bool = False) -> None: ...
 
 
 def install_openclaw(
     session: GuestSSH | DockerGuest,
-    completed: Callable[[str], None],
-    starting: Callable[[str], None],
+    state: InstallState,
+    version: str,
+    progress: InstallProgress,
 ) -> ReadinessCheck:
     docker = isinstance(session, DockerGuest)
-    commands = [
-        (
-            "agent",
-            _guest_command("install", docker=docker),
-            1300,
-            "Installing and starting OpenClaw",
+    if not state.version and state.requested != version:
+        stage = f"Recording the requested OpenClaw release {version}"
+        progress.step(f"{stage}…")
+        command = _guest_command(
+            "prepare", version, state.requested or "", docker=docker
         )
-    ]
+        _run_stage(session, "agent", command, 60, stage)
+        progress.complete(stage)
     if not docker:
-        commands = [
-            ("agent", _guest_command("preflight"), 30, "Checking OpenClaw ownership"),
-            (
-                "admin",
-                "/usr/bin/sudo -n /usr/bin/loginctl enable-linger agent",
-                30,
-                "Enabling the agent user manager at boot",
-            ),
-            *commands,
-        ]
-    for user, command, timeout, stage in commands:
-        starting(stage)
-        try:
-            result = session.run(user, command, timeout=timeout)
-        except MachineError as error:
-            raise MachineError(f"{stage}: {error}") from error
-        if result.returncode:
-            detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
-            reason = detail[-1] if detail else f"exit status {result.returncode}"
-            raise MachineError(f"{stage}: {reason}")
-        completed(stage)
-    stage = "Verifying the OpenClaw gateway"
-    starting(stage)
+        stage = "Enabling the agent user manager at boot"
+        progress.step(f"{stage}…")
+        _run_stage(
+            session,
+            "admin",
+            "/usr/bin/sudo -n /usr/bin/loginctl enable-linger agent",
+            30,
+            stage,
+        )
+        progress.complete(stage)
+    stage = (
+        "Checking the OpenClaw runtime"
+        if state.version
+        else "Installing the OpenClaw runtime"
+    )
+    progress.step(f"{stage}…")
+
+    def event(line: str) -> None:
+        nonlocal stage
+        # The guest emits these transitions only after verifying the runtime
+        # under the installation lock. Never forward arbitrary installer output.
+        if line in ("asb:check-service", "asb:start-service"):
+            progress.complete(stage)
+            stage = (
+                "Checking the running OpenClaw gateway"
+                if line == "asb:check-service"
+                else "Starting the OpenClaw gateway"
+            )
+            progress.step(f"{stage}…")
+        elif line in _ACTIVITY:
+            progress.output(_ACTIVITY[line], immediate=True)
+        elif progress.verbose and line in _VERBOSE_ACTIVITY:
+            progress.output(_VERBOSE_ACTIVITY[line], immediate=True)
+
+    command = _guest_command("install", version, docker=docker)
     try:
-        check = probe_gateway(session).check()
+        result = session.run("agent", command, timeout=1300, output=event)
+    except MachineError as error:
+        raise MachineError(f"{stage}: {error}") from error
+    _stage_result(stage, result)
+    progress.complete(stage)
+    stage = "Verifying the OpenClaw gateway"
+    progress.step(f"{stage}…")
+    try:
+        status = probe_gateway(session)
+        check = status.check()
     except MachineError as error:
         raise MachineError(f"{stage}: {error}") from error
     if check.passed is not True:
-        raise MachineError(f"{stage}: {check.detail}")
-    completed(stage)
-    return check
+        raise MachineError(f"{stage}: {scrub_setup_detail(check.detail)}")
+    if status.version != version:
+        raise MachineError(f"{stage}: Could not confirm OpenClaw {version}.")
+    progress.complete(stage)
+    return ReadinessCheck(check.name, check.passed, scrub_setup_detail(check.detail))
 
 
 @dataclass(frozen=True)
@@ -119,25 +227,32 @@ class OpenClawStatus:
     version: str | None
     gateway: str
     detail: str
+    access_issue: Literal["identity", "ssh", "access"] | None = None
+    interrupted: InstallState | None = None
 
     def check(self) -> ReadinessCheck:
         if self.installed is False:
             return ReadinessCheck(GATEWAY, None, self.detail)
-        return ReadinessCheck(GATEWAY, self.gateway == "healthy", self.detail)
+        detail = self.detail
+        if self.gateway == "unhealthy" and self.version:
+            detail += f" · OpenClaw {self.version} installed"
+        return ReadinessCheck(GATEWAY, self.gateway == "healthy", detail)
 
 
 def _unknown(detail: str) -> OpenClawStatus:
     return OpenClawStatus(None, None, "unknown", detail)
 
 
-def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
+def probe_gateway(
+    session: GuestSSH | DockerGuest, record: MachineRecord | None = None
+) -> OpenClawStatus:
     command = _guest_command("status", docker=isinstance(session, DockerGuest))
     try:
         result = session.run("agent", command, timeout=80)
     except GuestSSHError as error:
         if not isinstance(error.__cause__, subprocess.TimeoutExpired):
             raise
-        return _unknown(str(error))
+        return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     if result.returncode:
         return _unknown("Could not run the gateway check as agent.")
     try:
@@ -148,16 +263,29 @@ def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
         detail = response["detail"]
         if (
             (installed is not None and type(installed) is not bool)
-            or (version is not None and not isinstance(version, str))
+            or (
+                version is not None
+                and (not isinstance(version, str) or not exact_release(version))
+            )
             or (installed and type(passed) is not bool)
             or (not installed and (version is not None or passed is not None))
             or not isinstance(detail, str)
         ):
             raise ValueError
+        if "interrupted" in response:
+            requested = response["interrupted"]["requested"]
+            if installed is not None or (
+                requested is not None
+                and (not isinstance(requested, str) or not exact_release(requested))
+            ):
+                raise ValueError
+            state = InstallState(requested=requested)
+            # Boot setup runs as admin between two locked guest commands.
+            if record and operation_running(record, INSTALL_OPERATION):
+                return _unknown(state.running_detail())
+            return OpenClawStatus(None, None, "unknown", detail, interrupted=state)
     except (KeyError, TypeError, ValueError):
         return _unknown("Invalid gateway check response.")
-    if installed is None:
-        return _unknown(detail)
     health = {True: "healthy", False: "unhealthy", None: "unknown"}[passed]
     return OpenClawStatus(installed, version, health, detail)
 
@@ -170,7 +298,15 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
             return _unknown("Guest access is not verified.")
         session = openclaw_session(record)
         if session is None:
-            return _unknown("Guest access is unavailable.")
-        return probe_gateway(session)
-    except MachineError as error:
+            return OpenClawStatus(
+                None, None, "unknown", "Guest access is unavailable.", "access"
+            )
+        return probe_gateway(session, record)
+    except UnsupportedContainer as error:
         return _unknown(str(error))
+    except GuestSSHIdentityError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "identity")
+    except GuestSSHError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "ssh")
+    except MachineError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "access")

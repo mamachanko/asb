@@ -56,14 +56,22 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
 ```sh
-asb openclaw install sandbox
+asb openclaw install sandbox --version 2026.11.12
 asb machine status sandbox
 asb openclaw logs sandbox --follow
 ```
 
 Look for a healthy gateway in the status report. Press Ctrl+C to stop following the logs. Omit `--follow` to read recent entries or diagnose a startup failure.
 
-If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. ASB preserves the configuration and leaves a healthy gateway running.
+For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
+
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Press Enter to **Open agent shell**, choose **View logs** for recent entries, or press Esc to **Finish** with a summary. Exiting the shell or reading the logs returns you to your prompt. Supplying both inputs or using a text-only terminal leaves the summary inline.
+
+If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. ASB inspects the guest before looking up a tag. It saves the exact release, runs the checksum-verified installer on the machine and checks the executable’s reported version.
+
+If you interrupt installation, remote work may continue. Wait for it to finish, then run `asb openclaw install sandbox` to retry the saved release. Passing a tag during an incomplete install also resumes the saved release, even if the tag has moved. To correct a failed initial choice, pass a different exact `--version` before the runtime is verified. Older incomplete installs without a saved choice also need a version in scripts.
+
+Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
@@ -97,11 +105,13 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal. When using `--json` without a selector in a terminal, the picker for multiple machines requires stderr to be attached to a terminal. The result is written to stdout.
 
+The terminal report shows relative check times. Use `asb machine status sandbox --details` for the full machine and provider IDs, recorded infrastructure and local timestamps with a time zone. Redirecting the default report keeps the full IDs and original timestamps.
+
 Use `asb machine ls --ids` for names and stable IDs without contacting either provider.
 
 `asb machine ls` shows saved Hetzner setup progress without opening an SSH connection. On a running machine, `asb machine status` checks the gateway over verified SSH or Docker exec. Gateway health is independent of machine readiness. If the machine is stopped or unreachable, status reports unknown gateway health and explains why. Status never starts a machine.
 
-A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
+A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 
