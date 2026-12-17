@@ -54,11 +54,13 @@ def scrub_setup_detail(detail: str) -> str:
     token = os.environ.get("HCLOUD_TOKEN", "").strip()
     if token:
         detail = detail.replace(token, "[redacted]")
+    # A credential and its value can be on different lines in a diagnostic.
+    detail = "".join(char for char in detail if char.isprintable() or char.isspace())
+    if _SENSITIVE.search(detail):
+        return "[Credential detail redacted.]"
     lines = []
     for line in detail.splitlines():
         line = "".join(char for char in line if char.isprintable()).strip()
-        if _SENSITIVE.search(line):
-            line = "[Credential detail redacted.]"
         line = _OPAQUE_VALUE.sub("[redacted]", _URL.sub("[URL]", line))
         if line:
             lines.append(line[:500])

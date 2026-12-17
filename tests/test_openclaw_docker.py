@@ -351,6 +351,7 @@ def test_script_reports_verified_steps_without_confirming_a_failed_gateway(
     "detail",
     [
         '{"gateway":{"auth":{"token":"gateway-private"}}}',
+        '{"token":\n  "gateway-private"}',
         'apiKey="provider-private"',
         "--password account-private",
     ],
