@@ -57,6 +57,7 @@ def choose_menu(
     selected: int = 0,
     detail: Sequence[str | Text] = (),
     cancel_label: str = "Back",
+    require_detail: bool = False,
 ) -> int | None:
     console = Console(force_terminal=True)
     try:
@@ -65,8 +66,21 @@ def choose_menu(
                 size = output_size()
                 minimum_choices = min(len(choices), 3)
                 detail_height = max(0, size.lines - 5 - minimum_choices)
-                notes = _wrapped_detail(console, detail, size)[:detail_height]
-                lines = [heading(title), *notes, Text()]
+                notes = _wrapped_detail(console, detail, size)
+                if require_detail and len(notes) > detail_height:
+                    notes = [note for note in notes if note]
+                if require_detail and (
+                    len(notes) > detail_height or heading(title).cell_len > size.columns
+                ):
+                    prompt = [
+                        Text("Resize the terminal to continue."),
+                        hints(("Esc", cancel_label)),
+                    ]
+                    draw_frame(console, prompt[: max(1, size.lines - 1)], size)
+                    if read_frame_event(fd, size) == "cancel":
+                        return None
+                    continue
+                lines = [heading(title), *notes[:detail_height], Text()]
                 first_row = len(lines) + 1
                 visible = max(1, size.lines - len(lines) - 3)
                 first = min(

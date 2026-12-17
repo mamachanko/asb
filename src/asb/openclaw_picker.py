@@ -24,6 +24,7 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
             detail,
         ],
         cancel_label="Finish",
+        require_detail=True,
     )
     return {0: "shell", 1: "logs"}.get(choice, "finish")
 
@@ -39,6 +40,7 @@ def confirm_start(machine: str) -> bool:
                 f"Start {machine}?",
                 ("Cancel", "Start machine"),
                 detail=[detail],
+                require_detail=True,
                 cancel_label="Cancel",
             )
             == 1

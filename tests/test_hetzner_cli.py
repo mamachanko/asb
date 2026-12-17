@@ -4107,6 +4107,18 @@ def test_redirected_install_result_is_separate_from_plain_progress(docker_instal
         assert b"\x1b" not in terminal.output + stdout
 
 
+def test_short_ready_menu_waits_for_visible_target_before_handoff(docker_install):
+    with docker_install(width=80, height=8) as terminal:
+        terminal.wait_for("Resize", "[Esc] Finish", frame=True, timeout=3)
+        position = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for("Resize", from_byte=position, frame=True)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for("stopped · Docker", "▸ Open agent shell", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+
 def test_guided_docker_result_waits_for_fresh_input_and_finishes(
     tmp_path, docker_install
 ):
@@ -4187,6 +4199,10 @@ def test_approve_start_before_discovery_and_cancel_without_install(
             {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
         )
     )
+    with docker_install(width=80, height=7) as terminal:
+        terminal.wait_for("Resize", "[Esc] Cancel", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
     with docker_install(width=80, height=18) as terminal:
         terminal.wait_for("▸ Cancel", "inspect", "leaves it running", frame=True)
         terminal.send(b"\r")
