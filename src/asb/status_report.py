@@ -147,11 +147,11 @@ def _machine_lines(
         lines.append(Text("!  Awaiting reboot verification", WARN))
         if record.error and result.setup_detail:
             lines.append(Text(f"   {result.setup_detail}", MUTED))
-    elif result.setup_detail is None:
+    elif record.setup_complete and result.setup_detail is None:
         lines.append(Text("✓  Saved setup   Complete", GOOD))
     else:
         lines.append(Text(f"!  Saved setup   Incomplete ({result.setup_step})", WARN))
-        lines.append(Text(f"   {result.setup_detail}", MUTED))
+        lines.append(Text(f"   {record.setup_detail}", MUTED))
     readiness = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
     check = "Not checked"
     if result.checked_at:
@@ -211,7 +211,7 @@ def _next_step(
         diagnostic = setup_diagnostic(record, result.state, doctor_command=doctor)
         if diagnostic:
             return diagnostic
-    if result.setup_detail is not None:
+    if not record.setup_complete or result.setup_detail is not None:
         option = "--resume" if selector else "--resume-id"
         return asb_command("machine", *project, "create", option, selector or record.id)
     if result.state == "off":

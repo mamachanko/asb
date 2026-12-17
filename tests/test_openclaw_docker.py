@@ -114,6 +114,21 @@ def guest_commands(tmp_path, container):
     return invoke
 
 
+def test_docker_baseline_needs_final_readiness_before_optional_install(
+    tmp_path, guest_commands
+):
+    record = Inventory(tmp_path).records()[0]
+    state = json.loads(record.path.read_text())
+    state.update(step="baseline", readiness="unknown", checked_at=None)
+    record.path.write_text(json.dumps(state))
+    report = guest_commands("status", "--details")
+    assert report.exit_code == 0
+    assert "Incomplete (baseline)" in report.stdout
+    assert "create --resume sandbox" in report.stdout
+    assert "install sandbox" not in report.stdout
+    assert json.loads(guest_commands("status", "--json").stdout)["setup_detail"] is None
+
+
 def test_status_and_doctor_wait_for_guest_installer_lock(tmp_path, guest_commands):
     import fcntl
 
