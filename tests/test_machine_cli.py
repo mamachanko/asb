@@ -530,7 +530,7 @@ def test_shell_picks_and_confirms_restart(
     opened = []
 
     def open_shell(
-        record: SimpleNamespace, *, start: bool, terminal: bool, admin: bool
+        record: SimpleNamespace, *, start: bool, terminal: bool, admin: bool, handoff
     ) -> int:
         opened.append((record.name, start, terminal, admin))
         return 7

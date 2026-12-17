@@ -20,8 +20,8 @@ _CLEAR = Control(ControlType.CARRIAGE_RETURN, (ControlType.ERASE_IN_LINE, 2))
 
 
 @contextmanager
-def waiting(label: str) -> Iterator[Callable[[], None]]:
-    """Clear the wait on exit, or call the yielded stop function before a handoff."""
+def waiting(label: str) -> Iterator[Callable[[], None] | None]:
+    """Yield a stop function for early handoffs, or None without a display."""
     console = Console(stderr=True)
     if (
         not supports_interactive_screen()
@@ -29,7 +29,7 @@ def waiting(label: str) -> Iterator[Callable[[], None]]:
         or not console.is_interactive
         or os.getenv("CI")
     ):
-        yield lambda: None
+        yield None
         return
 
     started = monotonic()

@@ -715,13 +715,14 @@ def _choose_shell(
         return records[0]
     candidates = []
     unavailable = []
-    for record in records:
-        if record.shell_allowed:
-            try:
-                if observe_machine(record) in {"running", "exited"}:
-                    candidates.append(record)
-            except MachineError:
-                unavailable.append(record)
+    with waiting("Checking machines for shell access…"):
+        for record in records:
+            if record.shell_allowed:
+                try:
+                    if observe_machine(record) in {"running", "exited"}:
+                        candidates.append(record)
+                except MachineError:
+                    unavailable.append(record)
     if unavailable and candidates:
         names = ", ".join(record.name for record in unavailable)
         raise MachineError(f"Could not check {names}. Specify the machine to open.")
@@ -1091,7 +1092,10 @@ def _open_machine_shell(
     record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
 ) -> int:
     try:
-        return machine_shell(record, start=start, terminal=terminal, admin=admin)
+        with waiting(f"Connecting to {record.name}…") as stop:
+            return machine_shell(
+                record, start=start, terminal=terminal, admin=admin, handoff=stop
+            )
     except GuestSSHIdentityError as error:
         raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
     except GuestSSHError as error:
@@ -1129,11 +1133,11 @@ def shell(
                 f"{record.name} needs setup. {record.setup_detail}\n{action}"
             )
         terminal = _terminal()
-        if (
-            record.backend == "docker"
-            and observe_machine(record) == "exited"
-            and not start
-        ):
+        needs_start = False
+        if record.backend == "docker" and not start:
+            with waiting(f"Checking power for {record.name}…"):
+                needs_start = observe_machine(record) == "exited"
+        if needs_start:
             if not terminal:
                 retry_selector = shell_selector(
                     inventory, record, stable_id_only=admin or selector == record.id

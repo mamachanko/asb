@@ -1180,27 +1180,10 @@ def simulated_log_command(args, home):
 
 
 @pytest.fixture
-def docker_logs(inventory, docker, monkeypatch):
+def docker_logs(inventory, docker, monkeypatch, docker_log_launcher):
     record = machine.create_machine(inventory, "sandbox", TARGET)
     home = inventory.root
-    config = home / ".openclaw/openclaw.json"
-    config.parent.mkdir()
-    config.write_text('{"gateway":{"auth":{"token":"guest-only-secret"}}}')
-    launcher = home / ".local/bin/openclaw"
-    launcher.parent.mkdir(parents=True)
-    import hashlib
-
-    wrapper = home / ".openclaw/bin/openclaw"
-    wrapper.parent.mkdir()
-    wrapper.touch(mode=0o755)
-    launcher.symlink_to(wrapper)
-    (config.parent / ".asb-managed").touch()
-    unit = home / "services/openclaw/run"
-    unit.parent.mkdir(parents=True)
-    unit.touch()
-    receipt = home / ".local/share/asb/openclaw/service.sha256"
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text(hashlib.sha256(b"").hexdigest())
+    launcher = docker_log_launcher
     original_call = subprocess.call
 
     def execute(args, *, env, stdin):

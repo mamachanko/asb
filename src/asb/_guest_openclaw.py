@@ -512,6 +512,9 @@ class RunitWorkload(Workload):
 
 
 def read_logs(workload: Workload, *options: str) -> int:
+    notify = options[:1] == ("--notify-ready",)
+    if notify:
+        options = options[1:]
     supervisor = "runit" if isinstance(workload, RunitWorkload) else "systemd"
     home = Path.home()
     try:
@@ -532,6 +535,10 @@ def read_logs(workload: Workload, *options: str) -> int:
                 errors="replace",
             ) as process:
                 try:
+                    if notify and destination is sys.stdout:
+                        # A healthy follow stream can stay quiet indefinitely.
+                        sys.stdout.buffer.write(b"\0")
+                        sys.stdout.buffer.flush()
                     for line in process.stdout:
                         print(
                             line.replace(token, "[redacted]") if token else line,

@@ -14,6 +14,7 @@ from asb.hetzner_guest import (
 from asb.hetzner_provision import owned_guest_session, running_guest_session
 from asb.hetzner_setup import observe_host
 from asb.machine import (
+    CommandRunner,
     Inventory,
     MachineDiagnosis,
     MachineError,
@@ -225,7 +226,7 @@ def run_hetzner_command(
     *,
     terminal: bool,
     admin: bool = False,
-    stdin: int | None = None,
+    run: CommandRunner,
 ) -> int:
     if record.reboot_pending:
         raise MachineError("Reboot pending. Check machine status before connecting.")
@@ -234,4 +235,4 @@ def run_hetzner_command(
         ("admin", verify_admin_login) if admin else ("agent", verify_agent_login)
     )
     verify_login(ssh, record.name)
-    return ssh.stream_command(user, argv, terminal=terminal, stdin=stdin)
+    return ssh.stream_command(user, argv, terminal=terminal, run=run)
