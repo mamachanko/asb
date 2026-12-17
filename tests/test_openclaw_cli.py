@@ -891,7 +891,16 @@ def test_terminal_install_uses_sole_machine(
     )
     assert result.exit_code == 0, result.output
     assert "2026.8.9" in result.stdout.splitlines()[-1]
-    assert f"sandbox (Hetzner, {record.id})" in result.stderr
+    assert "sandbox · Hetzner · Falkenstein" in result.stderr
+    assert record.id not in result.output
+    (simulated_agent / "unhealthy").touch()
+    (simulated_agent / "shared").touch()
+    retry = runner.invoke(
+        app, ["openclaw", "--project", str(record.root), "install", record.name]
+    )
+    assert retry.exit_code == 1
+    assert "install sandbox --version 2026.8.9" in retry.stderr
+    assert record.id not in retry.output
 
 
 @pytest.fixture

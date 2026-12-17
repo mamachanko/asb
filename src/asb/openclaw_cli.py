@@ -168,13 +168,17 @@ def _install_on(
     verbose: bool,
 ) -> str:
     visual = current_screen_fd() is not None
-    typer.echo(
-        f"Target: {record.name} ({record.backend.capitalize()}, {record.id})",
-        err=True,
-    )
-    target = shell_selector(inventory, record, stable_id_only=True) or shell_selector(
-        inventory, record
-    )
+    if machine_cli._terminal():
+        target = shell_selector(inventory, record)
+        label = machine_cli._machine_choice_label(record)
+        if target != record.name:
+            label += f" · {record.id}"
+    else:
+        target = shell_selector(
+            inventory, record, stable_id_only=True
+        ) or shell_selector(inventory, record)
+        label = f"{record.name} ({record.backend.capitalize()}, {record.id})"
+    typer.echo(f"Target: {label}", err=True)
     project = ("--project", str(record.root)) if explicit_project else ()
     last_verified = f"Selected {record.name}"
 
