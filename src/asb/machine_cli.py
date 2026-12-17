@@ -1233,7 +1233,7 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         else:
             record = inventory.resolve(selector)
         with waiting(f"Checking readiness for {record.name}…"):
-            diagnosis = doctor_machine(inventory, record.id)
+            diagnosis = doctor_machine(inventory, record.id, stable_id_only=True)
         if record.backend == "hetzner" and "setup" in diagnosis.recovery:
             record = inventory.resolve(record.id, stable_id_only=True)
     typer.echo(f"Readiness checks for {record.name}")

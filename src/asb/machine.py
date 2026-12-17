@@ -1329,14 +1329,16 @@ def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
     _save(record)
 
 
-def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
-    initial = inventory.resolve(selector)
+def doctor_machine(
+    inventory: Inventory, selector: str, *, stable_id_only: bool = False
+) -> MachineDiagnosis:
+    initial = inventory.resolve(selector, stable_id_only=stable_id_only)
     if initial.backend == "hetzner":
         from asb.hetzner_visit import diagnose_hetzner
 
         return diagnose_hetzner(initial)
     with _machine_lock(initial, "doctor"):
-        record = inventory.resolve(initial.id)
+        record = inventory.resolve(initial.id, stable_id_only=True)
         checks = _readiness(record)
         _record_checks(record, checks)
         if record.readiness == "ready":

@@ -126,6 +126,34 @@ def guest_commands(tmp_path, container):
     return invoke
 
 
+@pytest.fixture
+def colliding_machine(tmp_path, container):
+    info, _ = container
+    record = Inventory(tmp_path).records()[0]
+    state = json.loads(record.path.read_text())
+    record.path.unlink()
+    record.id = "a" * 32
+    state.update(id=record.id)
+    info["Config"]["Labels"]["dev.asb.machine"] = record.id
+    shadow = record.path.with_name("b" * 32 + ".json")
+    shadow.write_text(json.dumps({**state, "id": shadow.stem, "name": record.id}))
+    record.path.write_text(json.dumps(state))
+    return record
+
+
+def test_suggested_doctor_resolves_a_name_when_id_is_ambiguous(
+    guest_commands, colliding_machine
+):
+    state = json.loads(colliding_machine.path.read_text())
+    state.update(readiness="failed", checked_at="2025-01-02T03:04:05+00:00")
+    colliding_machine.path.write_text(json.dumps(state))
+    report = guest_commands("status", "--details")
+    assert "doctor sandbox" in report.stdout
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 0, doctor.output
+    assert "sandbox is ready" in doctor.stdout
+
+
 def test_docker_baseline_needs_final_readiness_before_optional_install(
     tmp_path, guest_commands
 ):
