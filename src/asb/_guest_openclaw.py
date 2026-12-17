@@ -488,7 +488,11 @@ class Workload:
                 detail += f" (requested {requested})."
             else:
                 detail += ". Choose a release to resume."
-            return {**unknown, "requested": requested, "detail": detail}
+            return {
+                **unknown,
+                "interrupted": {"requested": requested},
+                "detail": detail,
+            }
         try:
             if not self.launcher.exists():
                 raise WorkloadError("OpenClaw launcher is missing.")

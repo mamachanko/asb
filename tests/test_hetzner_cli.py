@@ -2077,8 +2077,10 @@ def test_doctor_guides_interrupted_install(ready_hetzner):
 
     asb, cloud, guest, machine_id = ready_hetzner
     guest.write_text(
-        json.dumps({**json.loads(guest.read_text()), "gateway": "simulate"})
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
     )
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    shutil.copyfile(simulation, cloud.parent / "openclaw.py")
     runtime = cloud.parent / ".openclaw"
     runtime.mkdir()
     (runtime / ".asb-managed").write_text("requested 2026.8.2-beta.4")

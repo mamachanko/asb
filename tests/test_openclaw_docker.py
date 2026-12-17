@@ -216,8 +216,11 @@ def test_listener_conflict_blocks_interrupted_recovery(tmp_path, guest_commands)
     assert "openclaw --project" not in report.stdout
 
 
+@pytest.mark.parametrize(
+    "issue", ["not listening", "launcher is missing", "service is missing"]
+)
 def test_failed_start_and_missing_launcher_keep_installed_release(
-    tmp_path, guest_commands
+    tmp_path, guest_commands, issue
 ):
     (tmp_path / "services").mkdir()
     (tmp_path / "interrupt-runit").touch()
@@ -225,22 +228,20 @@ def test_failed_start_and_missing_launcher_keep_installed_release(
     failed = CliRunner().invoke(app, [*install, "--version", "2026.8.2"])
     assert failed.exit_code == 1
     launcher = tmp_path / ".local/bin/openclaw"
-    for issue in ("not listening", "launcher is missing", "service is missing"):
-        status = guest_commands("status", "--json")
-        gateway = json.loads(status.stdout)["openclaw"]
-        assert gateway["gateway"] == "unhealthy"
-        assert gateway["installed"] is True and gateway["version"] == "2026.8.2"
-        assert issue in gateway["detail"]
-        doctor = guest_commands("doctor")
-        assert doctor.exit_code == 1
-        assert "2026.8.2" in doctor.stdout and "interrupted" not in doctor.stdout
-        assert "logs sandbox" in doctor.stderr
-        if issue == "not listening":
-            launcher.unlink()
-        elif issue == "launcher is missing":
-            assert not launcher.exists()
-            launcher.symlink_to(tmp_path / ".openclaw/bin/openclaw")
-            (tmp_path / "services/openclaw").rename(tmp_path / "disabled")
+    if issue == "launcher is missing":
+        launcher.unlink()
+    elif issue == "service is missing":
+        (tmp_path / "services/openclaw").rename(tmp_path / "disabled")
+    status = guest_commands("status", "--json")
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["gateway"] == "unhealthy"
+    assert gateway["installed"] is True and gateway["version"] == "2026.8.2"
+    assert issue in gateway["detail"]
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "2026.8.2" in doctor.stdout and "interrupted" not in doctor.stdout
+    assert "logs sandbox" in doctor.stderr
+    assert launcher.exists() == (issue != "launcher is missing")
 
 
 def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, container):

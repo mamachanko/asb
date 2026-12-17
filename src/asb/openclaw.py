@@ -265,8 +265,8 @@ def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
             or not isinstance(detail, str)
         ):
             raise ValueError
-        if "requested" in response:
-            requested = response["requested"]
+        if "interrupted" in response:
+            requested = response["interrupted"]["requested"]
             if installed is not None or (
                 requested is not None
                 and (not isinstance(requested, str) or not exact_release(requested))
