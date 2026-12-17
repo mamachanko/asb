@@ -1,13 +1,31 @@
 """Guided OpenClaw release choices in full-screen and text terminals."""
 
 import typer
+from rich.text import Text
 
 from asb._guest_openclaw import exact_release
 from asb.create_runtime import choose_menu, prompt_value
 from asb.machine import MachineError
 from asb.openclaw_releases import suggested_releases
-from asb.terminal_ui import current_screen_fd
+from asb.terminal_ui import clear_screen_input, current_screen_fd
+from asb.theme import GOOD
 from asb.waiting import waiting
+
+
+def gateway_ready(fd: int, machine: str, detail: str) -> str:
+    clear_screen_input(fd)
+    choice = choose_menu(
+        "Install OpenClaw",
+        ("Open agent shell", "View logs", "Finish"),
+        detail=[
+            machine,
+            Text(),
+            Text.assemble(("✓ ", GOOD), "OpenClaw gateway is ready"),
+            detail,
+        ],
+        cancel_label="Finish",
+    )
+    return {0: "shell", 1: "logs"}.get(choice, "finish")
 
 
 def confirm_start(machine: str) -> bool:

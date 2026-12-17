@@ -55,13 +55,18 @@ else:
                 sys.executable,
                 [sys.executable, "-c", simulation + "\n" + program, *args],
             )
+        failed = container.get("failed_gateway") and command[-1].endswith(
+            " status docker"
+        )
         print(
             json.dumps(
                 {
                     "installed": True,
                     "version": "2026.11.12",
-                    "passed": True,
-                    "detail": "OpenClaw 2026.11.12 · agent · loopback port 18789"
+                    "passed": not failed,
+                    "detail": "Gateway health check failed"
+                    if failed
+                    else "OpenClaw 2026.11.12 · agent · loopback port 18789"
                     " · enabled at boot",
                 }
             )

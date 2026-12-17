@@ -63,7 +63,9 @@ asb openclaw logs sandbox --follow
 
 Look for a healthy gateway in the status report. Press Ctrl+C to stop following the logs. Omit `--follow` to read recent entries or diagnose a startup failure.
 
-For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation. In a terminal, omit the version to enter it interactively.
+For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
+
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Press Enter to **Open agent shell**, choose **View logs** for recent entries, or press Esc to **Finish** with a summary. Exiting the shell or reading the logs returns you to your prompt. Supplying both inputs or using a text-only terminal leaves the summary inline.
 
 If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. ASB inspects the guest before looking up a tag. It saves the exact release, runs the checksum-verified installer on the machine and checks the executable’s reported version.
 

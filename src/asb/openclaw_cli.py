@@ -21,7 +21,12 @@ from asb.openclaw import (
     start_for_install,
 )
 from asb.openclaw_logs import read_logs
-from asb.openclaw_picker import choose_release, confirm_start, retry_release
+from asb.openclaw_picker import (
+    choose_release,
+    confirm_start,
+    gateway_ready,
+    retry_release,
+)
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
@@ -112,7 +117,7 @@ def install(
         and not os.getenv("CI")
     )
     try:
-        with _report_error(), interactive_screen() if visual else nullcontext():
+        with _report_error(), interactive_screen() if visual else nullcontext() as fd:
             selected = select_machine(ctx, selector, visual=visual)
             if selected is None:
                 return
@@ -129,6 +134,11 @@ def install(
                     guided,
                     verbose,
                 )
+            action = (
+                gateway_ready(fd, machine_cli._machine_choice_label(record), detail)
+                if fd is not None
+                else "finish"
+            )
     except _Interrupted as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(130) from error
@@ -137,6 +147,13 @@ def install(
             raise
         typer.echo("Cancelled.")
         return
+    with _report_error():
+        if action == "shell":
+            raise typer.Exit(
+                machine_cli._open_machine_shell(record, start=False, terminal=True)
+            )
+        if action == "logs":
+            raise typer.Exit(show_logs(record))
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
 
 

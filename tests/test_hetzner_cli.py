@@ -3965,7 +3965,7 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
 
 
-def test_guided_verbose_install_streams_activity_and_clears_the_feed(
+def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
     ready_hetzner, tmp_path
 ):
     asb, _, guest, _ = ready_hetzner
@@ -4004,7 +4004,27 @@ def test_guided_verbose_install_streams_activity_and_clears_the_feed(
         assert "Installing runtime with npm" not in frame
         service.unlink()
         terminal.wait_for("✓  Verifying the OpenClaw gateway")
+        terminal.wait_for(
+            "sandbox · Hetzner",
+            "OpenClaw gateway is ready",
+            "OpenClaw 2026.11.12",
+            "agent · loopback port 18789 · enabled at boot",
+            "▸ Open agent shell",
+            frame=True,
+        )
+        position = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (44, 152))
+        terminal.wait_for("▸ Open agent shell", frame=True, from_byte=position)
+        terminal.send(b"\r")
+        terminal.wait_for("agent /home/agent sandbox")
+        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+            b"agent /home/"
+        )
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+        terminal.send(b"exit 7\n")
+        assert terminal.process.wait(timeout=5) == 7
         assert b"private-credential" not in terminal.output
+    assert asb("shell", "sandbox", input="exit\n")[0] == 0
 
 
 def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(
@@ -4044,9 +4064,72 @@ def test_redirected_install_result_is_separate_from_plain_progress(docker_instal
         assert b"\x1b" not in terminal.output + stdout
 
 
-def test_guided_progress_confirms_the_independent_gateway_check(docker_install):
+def test_guided_docker_result_waits_for_fresh_input_and_finishes(
+    tmp_path, docker_install
+):
+    gate = tmp_path / "hold-install"
+    gate.touch()
     with docker_install(width=80, height=18) as terminal:
+        terminal.wait_for("Waiting for gateway health", frame=True)
+        terminal.send(b"\r")
+        gate.unlink()
         terminal.wait_for("✓  Verifying the OpenClaw gateway")
+        frame = terminal.wait_for(
+            "OpenClaw gateway is ready",
+            "stopped · Docker",
+            "OpenClaw 2026.11.12",
+            "agent · loopback port 18789 · enabled at boot",
+            "▸ Open agent shell",
+            "View logs",
+            "[Esc] Finish",
+            frame=True,
+        )
+        assert "stopped is ready" not in frame
+        position = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (44, 152))
+        terminal.wait_for("▸ Open agent shell", frame=True, from_byte=position)
+        terminal.send(b"\x1b")
+        terminal.wait_for("stopped OpenClaw gateway is ready.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+
+
+def test_guided_failure_never_offers_gateway_actions(tmp_path, docker_install):
+    state = tmp_path / "docker-status.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+    )
+    with docker_install(width=80, height=18) as terminal:
+        terminal.wait_for("Gateway health check failed", "Inspect logs:", "Retry:")
+        assert terminal.process.wait(timeout=5) == 1
+        assert b"Open agent shell" not in terminal.output
+        assert b"gateway is ready" not in terminal.output
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+
+
+def test_guided_docker_logs_return_after_the_snapshot(
+    tmp_path, docker_install, docker_log_launcher
+):
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    shutil.copyfile(simulation, tmp_path / "openclaw.py")
+    docker_log_launcher.write_text(
+        '#!/bin/sh\ncase "$*" in *--follow*) exit 42;; esac\n'
+        "echo 'recent entry guest-only-secret'\n"
+    )
+    with docker_install(width=152, height=44) as terminal:
+        terminal.wait_for("▸ Open agent shell", "View logs", frame=True)
+        terminal.click("View logs")
+        terminal.wait_for("recent entry [redacted]", timeout=5)
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"guest-only-secret" not in terminal.output
+        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+            b"recent entry"
+        )
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+    with docker_install("--version", "2026.11.12") as retry:
+        retry.wait_for("gateway is ready.")
+        assert retry.process.wait(timeout=5) == 0
 
 
 def test_approve_start_before_discovery_and_cancel_without_install(
@@ -4140,3 +4223,10 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         terminal.wait_for("✓  Verifying the OpenClaw gateway")
         assert b"\x1b[?2004l" in terminal.output
         assert b"Choose a machine" not in terminal.output
+        terminal.wait_for("▸ Open agent shell", frame=True)
+        terminal.send(b"\x1b[B\x1b[B")
+        terminal.wait_for("▸ Finish", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("stopped OpenClaw gateway is ready.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert terminal.output.count(b"\x1b[?1049h") == 1
