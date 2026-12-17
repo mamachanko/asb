@@ -573,7 +573,11 @@ def disposable_machine(request, installed_asb, tmp_path):
     project = cloud_project() if backend == "hetzner" else tmp_path
     name = f"oc-{uuid.uuid4().hex[:12]}"
 
+    cpx02_swap = backend == "hetzner" and os.getenv("ASB_TEST_CPX02_SWAP") == "1"
+
     def cli(*args, input=None, expected=0, timeout=120):
+        if cpx02_swap:
+            print(f"CPX02 {int(time.time())} {args[:2]}", flush=True)
         return run(
             str(installed_asb),
             *args,
@@ -650,7 +654,10 @@ def disposable_machine(request, installed_asb, tmp_path):
             }
             if backend == "docker"
             else {
-                "interrupt": "systemctl --user kill -s KILL openclaw-gateway.service",
+                "interrupt": (
+                    "systemctl --user kill --kill-whom=main -s KILL "
+                    "openclaw-gateway.service"
+                ),
                 "stop": "systemctl --user stop openclaw-gateway.service",
                 "start": "systemctl --user start openclaw-gateway.service",
             }
@@ -668,10 +675,24 @@ def disposable_machine(request, installed_asb, tmp_path):
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
         if backend == "hetzner":
-            create_cloud(installed_asb, project, name)
+            create_cloud(installed_asb, project, name, cpx02=cpx02_swap)
+            if cpx02_swap:
+                setup = Path(__file__).with_name("cpx02_swap.sh").read_text()
+                cli("machine", "shell", name, "--admin", input=setup)
         else:
             cli("machine", "create", "--backend", backend, "--name", name, timeout=1800)
-        yield name, cli, follow_logs, restart, control
+        try:
+            yield name, cli, follow_logs, restart, control
+        finally:
+            if cpx02_swap:
+                cli(
+                    "machine",
+                    "shell",
+                    name,
+                    "--admin",
+                    input="sudo -n cat /var/log/asb-sample.log\n",
+                    timeout=60,
+                )
     finally:
         signal.signal(signal.SIGTERM, previous)
         delete_disposable(installed_asb, project)

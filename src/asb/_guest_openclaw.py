@@ -433,10 +433,11 @@ class Workload:
                     )
 
     def owns_process(self, process: Path, cgroup: str) -> bool:
-        return (
-            bool(cgroup)
-            and f"0::{cgroup}" in (process / "cgroup").read_text().splitlines()
-        )
+        if not cgroup or cgroup == "/":
+            return False
+        # DelegateSubgroup=gateway moves the listener below the unit's control group.
+        allowed = {f"0::{cgroup}", f"0::{cgroup}/gateway"}
+        return not allowed.isdisjoint((process / "cgroup").read_text().splitlines())
 
 
 class RunitWorkload(Workload):

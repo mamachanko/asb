@@ -3274,6 +3274,21 @@ def test_status_checks_only_running_docker_guests(tmp_path, status_inventory):
     assert " start " not in trace.read_text()
 
 
+def test_cpx02_driver_refuses_other_offers_before_purchase(
+    tmp_path, subprocess_cloud, monkeypatch
+):
+    from disposable import create_cloud
+
+    asb, cloud_file = subprocess_cloud
+    for key, value in asb.environment.items():
+        monkeypatch.setenv(key, value)
+    executable = Path(sys.executable).with_name("asb")
+    with pytest.raises(RuntimeError, match="Expected 1 GB CPX02"):
+        create_cloud(executable, tmp_path, "oc-offer", cpx02=True)
+    cloud = json.loads(cloud_file.read_text())
+    assert cloud["servers"] == cloud["firewalls"] == []
+
+
 def test_billable_driver_creates_and_deletes_simulated_guest(
     tmp_path, subprocess_cloud, monkeypatch, capsys
 ):
