@@ -49,7 +49,8 @@ def container(tmp_path, monkeypatch, openclaw_guest):
         elif args[3:5] == ["container", "start"]:
             assert args[5:] == [record.provider_id]
             assert info["State"]["Status"] == "exited"
-            info["State"]["Status"] = "running"
+            if "ExitCode" not in info["State"]:
+                info["State"]["Status"] = "running"
             out = record.provider_id
         elif args[3] == "exec":
             assert info["State"]["Status"] == "running"
@@ -58,7 +59,9 @@ def container(tmp_path, monkeypatch, openclaw_guest):
                 return openclaw_guest(args[-1])
             out = json.dumps({"passed": True, "detail": "Ready."})
             if args[-1].endswith(" preflight docker"):
-                out = json.dumps({"version": gateway["version"]})
+                out = json.dumps(
+                    {"version": gateway.get("preflight", gateway["version"])}
+                )
             if args[-1].endswith(" status docker"):
                 assert args[5] == "agent"
                 out = json.dumps(gateway)
@@ -165,3 +168,77 @@ def test_runit_retry_after_publication_keeps_manual_native_service_safe(
     refused = runner.invoke(app, [*install, "--version", "2026.11.12"])
     assert refused.exit_code == 1 and "2026.8.2-beta.4" in refused.stderr
     assert (service / "run").stat().st_ino == original
+
+
+def test_script_reports_verified_steps_without_confirming_a_failed_gateway(
+    tmp_path, container
+):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(passed=False, detail="Gateway rejected the connection.")
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+        ],
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "agent access" in result.stderr
+    assert "Completed: Checking OpenClaw ownership" in result.stderr
+    assert "Verifying the OpenClaw gateway" in result.stderr
+    assert "Completed: Verifying the OpenClaw gateway" not in result.stderr
+    assert "Gateway rejected the connection" in result.stderr
+    assert "\x1b" not in result.stderr
+
+
+def test_independent_gateway_check_must_confirm_the_chosen_runtime(tmp_path, container):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(preflight="2026.11.12", version="2026.11.1")
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+        ],
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Completed: Verifying the OpenClaw gateway" not in result.stderr
+    assert "2026.11.12" in result.stderr
+
+
+def test_container_exiting_on_start_never_counts_as_verified(tmp_path, container):
+    info, _ = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    info["State"].update(Status="exited", ExitCode=1)
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+            "--start",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "Starting sandbox" in result.stderr
+    assert "Completed: Starting sandbox" not in result.stderr
+    assert "Checking OpenClaw ownership" not in result.stderr
+    assert result.stdout == ""
