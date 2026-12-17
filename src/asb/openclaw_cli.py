@@ -18,6 +18,7 @@ from asb.openclaw import (
     start_for_install,
 )
 from asb.openclaw_logs import read_logs
+from asb.openclaw_releases import TAGS, resolve_tag
 from asb.waiting import waiting
 
 openclaw_app = typer.Typer(
@@ -67,7 +68,8 @@ def install(
     version: Annotated[
         str | None,
         typer.Option(
-            "--version", help="Exact release. Required for a fresh scripted install."
+            "--version",
+            help="Exact release, latest or beta. Required for fresh scripted installs.",
         ),
     ] = None,
     start: Annotated[
@@ -75,9 +77,10 @@ def install(
     ] = False,
 ) -> None:
     """Install or recover the OpenClaw gateway as agent."""
-    if version is not None and not exact_release(version):
+    if version is not None and version not in TAGS and not exact_release(version):
         raise typer.BadParameter(
-            "Choose an exact release such as 2026.11.12.", param_hint="--version"
+            "Choose latest, beta or an exact release such as 2026.11.12.",
+            param_hint="--version",
         )
     with _report_error():
         selected = select_machine(ctx, selector)
@@ -150,6 +153,23 @@ def _install_on(
         installation = inspect_install(session)
         installed = installation.version
         completed(stage)
+        if version in TAGS and installation.requested:
+            typer.echo(
+                f"Resuming saved OpenClaw {installation.requested} without looking "
+                f"up {version}. To change it, pass an exact release with --version.",
+                err=True,
+            )
+            version = installation.requested
+        elif version in TAGS:
+            tag = version
+            try:
+                with waiting(f"Resolving OpenClaw {tag} on npm…"):
+                    version = resolve_tag(tag)
+            except MachineError as error:
+                raise MachineError(
+                    f"{error} Supply an exact release with --version.\nRetry: {retry()}"
+                ) from error
+            typer.echo(f"OpenClaw {tag} resolved to {version}.", err=True)
         if installed and version and installed != version:
             raise MachineError(
                 f"OpenClaw {installed} is installed. Cannot change to {version}."
@@ -206,7 +226,8 @@ def _retry_release(version: str, *, failed: bool = False) -> str:
 def _manual_release() -> str:
     if not machine_cli._terminal():
         raise typer.BadParameter(
-            "For a fresh install, use an exact release such as --version 2026.11.12."
+            "For a fresh install, pass --version with latest, beta or an exact "
+            "release such as 2026.11.12."
         )
     while True:
         version = typer.prompt("Exact OpenClaw version").strip()
