@@ -53,7 +53,7 @@ For the 1 GB CPX02 memory test, run the following command instead. It stops befo
 ASB_TEST_CPX02_SWAP=1 ./scripts/verify integration --hetzner
 ```
 
-The test adds 2 GiB of swap to the disposable VM and sets `vm.swappiness=10` across reboots. It prints memory and swap usage, pressure, OOM counts and listener cgroups at teardown. The sampler runs every five seconds. Normal machine creation and the default integration run leave swap unchanged.
+The CPX02 test checks that first boot created a root-only 2 GiB swap file and set `vm.swappiness=10`. It checks both again after reboot. The sampler records memory and swap usage, pressure, OOM counts and listener cgroups every five seconds. The test prints the samples at teardown.
 
 The test prints its private project directory under `${XDG_STATE_HOME:-$HOME/.local/state}/asb/integration/` before it creates the server. It attempts cleanup even if a test fails or you press Ctrl+C. If OpenTofu loses the creation response, the test verifies the purchase token and resource ownership before recovering the missing state and running `asb machine delete`. Successful cleanup removes the directory and SSH key.
 

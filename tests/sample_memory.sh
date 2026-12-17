@@ -1,17 +1,7 @@
 set -eu
 sudo -n bash -eu <<'ROOT'
 free -m
-test "$(wc -l </proc/swaps)" -eq 1
-test ! -e /asb-test.swap
 umask 077
-fallocate -l 2G /asb-test.swap
-mkswap /asb-test.swap
-swapon /asb-test.swap
-echo '/asb-test.swap none swap sw 0 0' >> /etc/fstab
-echo 'vm.swappiness=10' > /etc/sysctl.d/99-asb-test.conf
-sysctl -p /etc/sysctl.d/99-asb-test.conf
-free -m
-
 cat > /usr/local/bin/asb-sample <<'SAMPLE'
 #!/bin/bash
 echo "boot $(cat /proc/sys/kernel/random/boot_id) swappiness=$(cat /proc/sys/vm/swappiness)"
