@@ -79,9 +79,11 @@ class ProvisionError(MachineError):
 
 
 class UncertainAllocationError(MachineError):
-    def __init__(self, machine_id: str, name: str):
-        self.machine_id = machine_id
-        super().__init__(f"Allocation of {name} is uncertain. Preserving its record.")
+    def __init__(self, record: "MachineRecord"):
+        self.record = record
+        super().__init__(
+            f"Allocation of {record.name} is uncertain. Preserving its record."
+        )
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,10 @@ class MachineRecord:
         if self.backend != "docker" or self.daemon_id is None or self.endpoint is None:
             raise MachineError(f"{self.name} is a Hetzner machine.")
         return DockerTarget(self.context, self.daemon_id, self.endpoint)
+
+    @property
+    def qualified_id(self) -> str:
+        return f"{self.inventory_id}:{self.id}"
 
     @property
     def native_name(self) -> str:
@@ -474,16 +480,27 @@ class Inventory:
     ):
         initial = self.resolve(selector, stable_id_only=stable_id_only)
         with _machine_lock(initial, operation):
-            record = self.resolve(initial.id, stable_id_only=True)
-            _verify_inventory(self, record.inventory_id)
+            record = self.resolve(initial.qualified_id)
             yield record
 
-    def resolve(self, selector: str, *, stable_id_only: bool = False) -> MachineRecord:
-        matches = [
+    def matches(self, selector: str, *, stable_id_only: bool) -> list[MachineRecord]:
+        if ":" in selector:
+            inventory_id, _, machine_id = selector.partition(":")
+            if not is_machine_id(selector):
+                raise MachineError("Invalid inventory ID or machine ID.")
+            _verify_inventory(self, inventory_id)
+            records = [r for r in self.records() if r.id == machine_id]
+            if any(r.inventory_id != inventory_id for r in records):
+                raise MachineError("Machine belongs to a different inventory.")
+            return records
+        return [
             record
             for record in self.records()
             if selector == record.id or (not stable_id_only and selector == record.name)
         ]
+
+    def resolve(self, selector: str, *, stable_id_only: bool = False) -> MachineRecord:
+        matches = self.matches(selector, stable_id_only=stable_id_only)
         if len(matches) != 1:
             raise MachineError(f"No unique recorded machine matches {selector!r}.")
         return matches[0]
@@ -861,14 +878,15 @@ def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
         raise MachineError("Inventory identity changed.")
 
 
+def is_machine_id(selector: str) -> bool:
+    parts = selector.split(":")
+    return len(parts) <= 2 and all(ID_PATTERN.fullmatch(part) for part in parts)
+
+
 def plan_deletion(
     inventory: Inventory, selector: str, *, stable_id_only: bool = False
 ) -> "DeletionPlan | HetznerDeletionPlan | None":
-    matches = [
-        record
-        for record in inventory.records()
-        if record.id == selector or (not stable_id_only and record.name == selector)
-    ]
+    matches = inventory.matches(selector, stable_id_only=stable_id_only)
     if len(matches) > 1:
         raise MachineError(
             f"Machine selector {selector!r} is ambiguous. It matches one machine's "
@@ -877,7 +895,7 @@ def plan_deletion(
             "With --yes, ASB only matches stable IDs."
         )
     if not matches:
-        if ID_PATTERN.fullmatch(selector):
+        if is_machine_id(selector):
             return None
         raise MachineError(
             f"No recorded machine matches {selector!r} in {inventory.root / '.asb'}. "
@@ -893,7 +911,7 @@ def plan_deletion(
     info = _inspect(record)
     native_id = record.provider_id if info is None else info["Id"]
     if native_id is None:
-        raise UncertainAllocationError(record.id, record.name)
+        raise UncertainAllocationError(record)
     if not re.fullmatch(r"[0-9a-f]{64}", native_id):
         raise MachineError("Docker returned an invalid full container ID.")
     return DeletionPlan(
@@ -964,9 +982,11 @@ def delete_machine(
         try:
             record.path.unlink()
         except OSError as exc:
+            from asb.machine_recovery import recovery_command
+
             raise MachineError(
                 f"Container is absent but cannot remove record {record.path}: {exc}. "
-                f"Retry deletion with stable ASB ID {plan.machine_id}."
+                f"Retry deletion with stable ASB ID: {recovery_command(plan, 'delete')}"
             ) from exc
 
 
@@ -1098,11 +1118,13 @@ def resume_machine(
             token = cloud_token()
         except MachineError as error:
             raise ProvisionError(initial, str(error)) from error
-        return resume_hetzner(inventory, initial.id, token, progress, host_key_console)
+        return resume_hetzner(
+            inventory, initial.qualified_id, token, progress, host_key_console
+        )
     if host_key_console is not None:
         raise MachineError("--host-key-console applies to Hetzner machines.")
     with _machine_lock(initial, "resume"):
-        record = inventory.resolve(initial.id, stable_id_only=True)
+        record = inventory.resolve(initial.qualified_id)
         return _complete_provision(record, progress)
 
 
@@ -1338,7 +1360,7 @@ def doctor_machine(
 
         return diagnose_hetzner(initial)
     with _machine_lock(initial, "doctor"):
-        record = inventory.resolve(initial.id, stable_id_only=True)
+        record = inventory.resolve(initial.qualified_id)
         checks = _readiness(record)
         _record_checks(record, checks)
         if record.readiness == "ready":
@@ -1400,19 +1422,21 @@ def run_machine_command(
     if record.backend == "hetzner":
         from asb.hetzner_visit import run_hetzner_command
 
-        record = Inventory(record.root).resolve(record.id, stable_id_only=True)
+        record = Inventory(record.root).resolve(record.qualified_id)
         return run_hetzner_command(
             record, argv, terminal=terminal, admin=admin, run=run
         )
     with _machine_lock(record, "shell"):
-        record = Inventory(record.root).resolve(record.id, stable_id_only=True)
+        record = Inventory(record.root).resolve(record.qualified_id)
         info = _inspect(record)
         if info is None:
             raise MachineError("Recorded container is missing.")
         container_id = record.provider_id
         if not record.provisioned or container_id is None:
+            from asb.machine_recovery import resume_command
+
             raise MachineError(
-                f"Setup is incomplete; run asb machine create --resume {record.name}."
+                f"Setup is incomplete. Resume with: {resume_command(record)}"
             )
         if _state(info) != "running":
             if not start:

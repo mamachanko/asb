@@ -35,7 +35,6 @@ from asb.hetzner_visit import SSH_RECOVERY
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
-    ID_PATTERN,
     DeletionPlan,
     DockerTarget,
     Inventory,
@@ -47,6 +46,7 @@ from asb.machine import (
     delete_machine,
     docker_target,
     doctor_machine,
+    is_machine_id,
     machine_shell,
     observe_machine,
     observe_status,
@@ -60,8 +60,6 @@ from asb.machine_recovery import (
     recovery_command,
     resume_command,
     setup_diagnostic,
-    shell_command,
-    shell_selector,
 )
 from asb.machine_review import machine_location, review_deletion, show_machines
 from asb.openclaw import gateway_status
@@ -103,7 +101,7 @@ def machines(
     project: Annotated[
         Path | None,
         typer.Option(
-            "--project", help="Use the local ASB inventory at this project directory."
+            "--project", help="Use the local ASB inventory in this directory."
         ),
     ] = None,
 ) -> None:
@@ -118,31 +116,23 @@ def machines(
             inventory = Inventory.discover(project)
             records = inventory.records()
         if records:
-            show_dashboard(inventory, records, explicit_project=project is not None)
+            show_dashboard(inventory, records)
         else:
             _empty_inventory(ctx)
 
 
-def _command(ctx: typer.Context, *args: str, project: Path | None = None) -> str:
-    if project is None:
-        project = ctx.obj
+def _command(ctx: typer.Context, *args: str) -> str:
+    project = ctx.obj
     options = ("--project", str(Path(project).resolve())) if project is not None else ()
     return asb_command("machine", *options, *args)
 
 
-def _setup_action(
-    ctx: typer.Context,
-    inventory: Inventory,
-    record: MachineRecord,
-    state: str | None = None,
-) -> str:
+def _setup_action(record: MachineRecord, state: str | None = None) -> str:
     if record.backend == "hetzner":
-        diagnostic = setup_diagnostic(
-            record, state, explicit_project=ctx.obj is not None
-        )
+        diagnostic = setup_diagnostic(record, state)
         if diagnostic:
             return diagnostic
-    command = resume_command(inventory, record, explicit_project=ctx.obj is not None)
+    command = resume_command(record)
     return f"Resume with: {command}"
 
 
@@ -173,7 +163,7 @@ def _report_error() -> Iterator[None]:
         raise typer.Exit(1) from error
 
 
-def _ready(ctx: typer.Context, record: MachineRecord) -> None:
+def _ready(record: MachineRecord) -> None:
     typer.echo(f"{record.name} is ready.")
     typer.echo(f"  Machine     {record.name} · Docker · {record.context}")
     typer.echo("  Baseline    Ubuntu 24.04 · packages updated · Codex and Vim verified")
@@ -182,7 +172,7 @@ def _ready(ctx: typer.Context, record: MachineRecord) -> None:
         " · non-root shell verified"
     )
     typer.echo(f"  Record      {record.path}")
-    typer.echo(f"Enter it with: {_command(ctx, 'shell', record.name)}")
+    typer.echo(f"Enter it with: {recovery_command(record, 'shell')}")
 
 
 def _new_name(name: str, backend: Backend | None = None) -> str:
@@ -376,8 +366,6 @@ def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
 
 
 def _show_setup_error(
-    ctx: typer.Context,
-    inventory: Inventory,
     error: ProvisionError,
     host_key_console: Path | None,
     *,
@@ -393,7 +381,7 @@ def _show_setup_error(
             label = "Hetzner server" if hetzner else "Docker container"
             typer.echo(f"{label}: {record.provider_id}", err=True)
     if not hetzner:
-        typer.echo(_setup_action(ctx, inventory, record), err=True)
+        typer.echo(_setup_action(record), err=True)
         return
 
     allocation = record.hetzner
@@ -424,21 +412,14 @@ def _show_setup_error(
         elif record.step == "baseline":
             typer.echo("Resume to continue agent furnishing and checks.", err=True)
 
-    diagnostic = error.diagnostic or setup_diagnostic(
-        record, explicit_project=ctx.obj is not None
-    )
+    diagnostic = error.diagnostic or setup_diagnostic(record)
     if diagnostic:
         typer.echo(diagnostic, err=True)
         if host_key_console is not None:
             option = shlex.join(("--host-key-console", str(host_key_console)))
             typer.echo(f"Verify the evidence supplied with {option}.", err=True)
     else:
-        command = resume_command(
-            inventory,
-            record,
-            explicit_project=ctx.obj is not None,
-            host_key_console=host_key_console,
-        )
+        command = resume_command(record, host_key_console)
         typer.echo(f"Resume with: {command}", err=True)
 
 
@@ -523,7 +504,7 @@ def create(
                 with setup_display(verbose, screen_title=title) as progress:
                     record = resume_machine(
                         inventory,
-                        selected.id if selected is not None else resume,
+                        selected.qualified_id if selected is not None else resume,
                         progress,
                         host_key_console=host_key_console,
                         stable_id_only=selected is not None or resume_id is not None,
@@ -557,7 +538,7 @@ def create(
             return
         except ProvisionError as error:
             screen.close()
-            _show_setup_error(ctx, inventory, error, host_key_console, visual=visual)
+            _show_setup_error(error, host_key_console, visual=visual)
             raise typer.Exit(1) from error
         screen.close()
         if open_shell:
@@ -569,9 +550,7 @@ def create(
                 )
             elif terminal:
                 typer.echo(f"{record.name} · Host ready · Agent environment ready")
-                command = shell_command(
-                    inventory, record, explicit_project=ctx.obj is not None
-                )
+                command = recovery_command(record, "shell")
                 typer.echo(f"Enter it with: {command}")
             else:
                 show_allocation(record)
@@ -580,7 +559,7 @@ def create(
                 f"{record.name} is ready. Container and agent environment verified."
             )
         else:
-            _ready(ctx, record)
+            _ready(record)
 
 
 _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
@@ -677,9 +656,15 @@ def _choose_machine(
         return candidates[0]
     if not _terminal():
         record = candidates[0]
-        selector = (
-            record.name if inventory is None else shell_selector(inventory, record)
-        )
+        selector = record.name
+        if inventory is not None:
+            others = [other for other in inventory.records() if other.id != record.id]
+            if any(other.id == record.name for other in others):
+                selector = (
+                    None
+                    if any(other.name == record.id for other in others)
+                    else record.id
+                )
         if selector is None:
             typer.echo("Run the command in a terminal to choose a machine.", err=True)
         else:
@@ -742,7 +727,6 @@ def _choose_shell(
 
 
 def _delete_hetzner(
-    ctx: typer.Context,
     inventory: Inventory,
     deletion: HetznerDeletionPlan,
     *,
@@ -771,9 +755,7 @@ def _delete_hetzner(
         )
     if preview:
         typer.echo("Preview only. A later delete resolves and checks its target again.")
-        typer.echo(
-            f"To delete, run {_command(ctx, 'delete', deletion.machine_id, '--yes')}"
-        )
+        typer.echo(f"To delete, run {recovery_command(deletion, 'delete', '--yes')}")
         return
     action = "Permanently delete" if deletion.requires_destroy else "Finish cleanup for"
     if not yes and not typer.confirm(
@@ -782,11 +764,10 @@ def _delete_hetzner(
     ):
         typer.echo("Cancelled.")
         return
-    typer.echo(_apply_deletion(ctx, inventory, deletion))
+    typer.echo(_apply_deletion(inventory, deletion))
 
 
 def _apply_deletion(
-    ctx: typer.Context,
     inventory: Inventory,
     deletion: DeletionPlan | HetznerDeletionPlan,
     *,
@@ -797,7 +778,7 @@ def _apply_deletion(
     except MachineError as error:
         if isinstance(deletion, DeletionPlan):
             raise
-        command = _command(ctx, "delete", deletion.machine_id, project=inventory.root)
+        command = recovery_command(deletion, "delete")
         raise MachineError(
             f"{error}\nRecord preserved. Retry with: {command}"
         ) from error
@@ -831,7 +812,7 @@ def delete(
     """Permanently delete a machine and its files."""
     if plan and yes:
         raise typer.BadParameter("Use --plan by itself to preview deletion.")
-    if yes and (selector is None or not ID_PATTERN.fullmatch(selector)):
+    if yes and (selector is None or not is_machine_id(selector)):
         raise typer.BadParameter(
             "--yes requires the stable ASB ID shown by 'machine ls --ids' or --plan. "
             "Names can be reused."
@@ -882,9 +863,7 @@ def delete(
         try:
             deletion = plan_deletion(inventory, selector, stable_id_only=yes or picked)
         except UncertainAllocationError as error:
-            command = _command(
-                ctx, "create", "--resume", error.machine_id, project=inventory.root
-            )
+            command = resume_command(error.record)
             raise MachineError(f"{error}\nRecover with: {command}") from error
         if deletion is None:
             screen.close()
@@ -910,12 +889,12 @@ def delete(
                     ],
                     output_size(),
                 )
-                result = _apply_deletion(ctx, inventory, deletion, visual=True)
+                result = _apply_deletion(inventory, deletion, visual=True)
                 screen.close()
                 typer.echo(result)
                 return
         if isinstance(deletion, HetznerDeletionPlan):
-            _delete_hetzner(ctx, inventory, deletion, preview=plan, yes=yes)
+            _delete_hetzner(inventory, deletion, preview=plan, yes=yes)
             return
         missing = deletion.state == "missing"
         action = "Remove the inventory record for" if missing else "Permanently delete"
@@ -964,7 +943,7 @@ def delete(
             typer.echo(
                 "Preview only. A later delete resolves and checks its target again."
             )
-            command = _command(ctx, "delete", deletion.machine_id, "--yes")
+            command = recovery_command(deletion, "delete", "--yes")
             typer.echo(f"To delete, run {command}")
             return
         if not yes and not typer.confirm(
@@ -974,7 +953,7 @@ def delete(
         ):
             typer.echo("Cancelled.")
             return
-        typer.echo(_apply_deletion(ctx, inventory, deletion))
+        typer.echo(_apply_deletion(inventory, deletion))
 
 
 def _choose_status(
@@ -1030,15 +1009,17 @@ def status(
                     typer.echo("Cancelled.")
                     return
                 if len(records) > 1:
-                    record = inventory.resolve(record.id, stable_id_only=True)
+                    record = inventory.resolve(record.qualified_id)
         else:
             record = inventory.resolve(selector)
         if not json_output and (sys.stdout.isatty() or details):
             show_status(
                 record,
                 details=details,
-                selector=shell_selector(inventory, record),
-                explicit_project=ctx.obj is not None,
+                ambiguous=any(
+                    other.id == record.name and other.id != record.id
+                    for other in inventory.records()
+                ),
             )
             return
         result = observe_status(record)
@@ -1092,17 +1073,13 @@ def status(
         typer.echo(
             f"Gateway               {runtime.gateway.capitalize()} · {runtime.detail}"
         )
-    project = ("--project", str(record.root)) if ctx.obj is not None else ()
-    target = shell_selector(inventory, record, stable_id_only=True) or shell_selector(
-        inventory, record
-    )
-    action = gateway_command(record, runtime, target, project)
+    action = gateway_command(record, runtime)
     if action:
         typer.echo(action)
     if result.setup_detail is not None:
         typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
         with _report_error():
-            typer.echo(_setup_action(ctx, inventory, record, result.state))
+            typer.echo(_setup_action(record, result.state))
 
 
 def _open_machine_shell(
@@ -1145,7 +1122,7 @@ def shell(
             )
         )
         if not record.shell_allowed:
-            action = _setup_action(ctx, inventory, record)
+            action = _setup_action(record)
             raise MachineError(
                 f"{record.name} needs setup. {record.setup_detail}\n{action}"
             )
@@ -1156,14 +1133,7 @@ def shell(
                 needs_start = observe_machine(record) == "exited"
         if needs_start:
             if not terminal:
-                retry_selector = shell_selector(
-                    inventory, record, stable_id_only=admin or selector == record.id
-                )
-                if retry_selector is None:
-                    raise MachineError(
-                        f"{record.name} is stopped. Choose it in a terminal to start."
-                    )
-                command = _command(ctx, "shell", retry_selector, "--start", *options)
+                command = recovery_command(record, "shell", "--start", *options)
                 raise MachineError(
                     f"{record.name} is stopped. To start it, run: {command}"
                 )
@@ -1201,7 +1171,7 @@ def codex_login(
         inventory = Inventory.discover(ctx.obj)
         record = inventory.resolve(selector)
         if not record.setup_complete:
-            action = _setup_action(ctx, inventory, record)
+            action = _setup_action(record)
             raise MachineError(f"Finish furnishing {record.name} first. {action}")
         codex = (
             "/home/agent/.local/bin/codex" if record.backend == "hetzner" else "codex"
@@ -1234,9 +1204,11 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         else:
             record = inventory.resolve(selector)
         with waiting(f"Checking readiness for {record.name}…"):
-            diagnosis = doctor_machine(inventory, record.id, stable_id_only=True)
+            diagnosis = doctor_machine(
+                inventory, record.qualified_id, stable_id_only=True
+            )
         if record.backend == "hetzner" and "setup" in diagnosis.recovery:
-            record = inventory.resolve(record.id, stable_id_only=True)
+            record = inventory.resolve(record.qualified_id)
     typer.echo(f"Readiness checks for {record.name}")
     for check in diagnosis.checks:
         result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
@@ -1248,20 +1220,16 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         elif "ssh" in diagnosis.recovery:
             typer.echo(SSH_RECOVERY, err=True)
         elif "setup" in diagnosis.recovery:
-            action = _setup_action(ctx, inventory, record)
+            action = _setup_action(record)
             typer.echo(f"{record.name} needs setup. {action}", err=True)
         else:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
         runtime = diagnosis.openclaw
         if runtime and (runtime.interrupted or runtime.gateway == "unhealthy"):
-            project = ("--project", str(inventory.root)) if ctx.obj is not None else ()
-            target = shell_selector(inventory, record)
-            command = gateway_command(record, runtime, target, project)
+            command = gateway_command(record, runtime)
             if runtime.gateway == "unhealthy":
                 typer.echo(f"Inspect OpenClaw logs with: {command}", err=True)
-                command = recovery_command(
-                    record, target, "openclaw", project, "install"
-                )
+                command = recovery_command(record, "install")
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")

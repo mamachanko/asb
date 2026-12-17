@@ -342,7 +342,9 @@ mv probe services/probe
         admin_refused = asb(
             "machine", "shell", "sandbox", "--admin", input="exit\n", expected=1
         )
-        assert f"shell {machine_id} --start --admin" in admin_refused.stderr
+        assert (
+            f"shell {inventory_id}:{machine_id} --start --admin" in admin_refused.stderr
+        )
         assert (
             inspect(container_id, cwd=project, context=context)["State"]["Running"]
             is False
@@ -428,7 +430,7 @@ test -s services/openclaw/log/main/current
             str(project),
             "create",
             "--resume",
-            machine_id,
+            f"{inventory_id}:{machine_id}",
         ]
         assert (
             inspect(container_id, cwd=project, context=context)["State"]["Status"]

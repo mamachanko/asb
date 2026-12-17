@@ -8,9 +8,17 @@ ASB creates and manages machines for running agents.
 
 A named environment managed by ASB. A **Machine** can be a Docker container or a cloud server.
 
+**Local inventory ID**
+
+The stable identifier of a **Local inventory**. A new inventory in the same directory has a different identity.
+
 **Machine ID**
 
 The stable identifier ASB assigns to a **Machine** in the project inventory.
+
+**Recovery command**
+
+A command ASB suggests to continue work on a selected **Machine**. The original **Local inventory ID** and **Machine ID** identify its target even if another machine later takes its name.
 
 **Provider ID**
 

@@ -1,4 +1,5 @@
 import json
+import shlex
 import subprocess
 from pathlib import Path
 from uuid import UUID
@@ -656,6 +657,89 @@ def test_docker_cli_admin_shell_never_retargets_a_removed_machine(
     assert other.path.is_file()
 
 
+def test_delete_preview_binds_both_ids_even_on_repeat(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    runner = CliRunner()
+    preview = runner.invoke(
+        app,
+        ["machine", "--project", str(inventory.root), "delete", "sandbox", "--plan"],
+    )
+    assert preview.exit_code == 0, preview.output
+    command = shlex.split(preview.stdout.split("To delete, run ")[1])
+    args = command[command.index("machine") :]
+    assert args[-2:] == [f"{record.inventory_id}:{record.id}", "--yes"]
+    deleted = runner.invoke(app, args)
+    assert deleted.exit_code == 0, deleted.output
+    assert record.provider_id not in docker.containers
+    replacement = machine.create_machine(inventory, "sandbox", TARGET)
+    again = runner.invoke(app, args)
+    assert again.exit_code == 0 and "already absent" in again.stdout
+    assert replacement.provider_id in docker.containers
+    (inventory.root / ".asb/inventory.json").write_text(json.dumps({"id": "e" * 32}))
+    refused = runner.invoke(app, args)
+    assert refused.exit_code == 1 and "Inventory identity changed" in refused.stderr
+
+
+def test_shell_retry_stays_bound_to_the_original_inventory_and_machine(
+    tmp_path, docker, monkeypatch
+):
+    root = tmp_path / "demo's inventory"
+    root.mkdir()
+    inventory = machine.Inventory(root)
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    docker.containers[record.provider_id]["State"]["Status"] = "exited"
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+    result = runner.invoke(app, ["machine", "shell", "sandbox", "--admin"])
+    assert result.exit_code == 1
+    command = shlex.split(result.stderr.split("To start it, run: ")[1])
+    args = command[command.index("machine") :]
+    assert args == [
+        "machine",
+        "--project",
+        str(root),
+        "shell",
+        f"{record.inventory_id}:{record.id}",
+        "--start",
+        "--admin",
+    ]
+    monkeypatch.chdir(tmp_path)
+    opened = []
+    monkeypatch.setattr(subprocess, "call", lambda args, **kw: opened.append(args) or 0)
+    retry = runner.invoke(app, args)
+    assert retry.exit_code == 0, retry.output
+    assert record.provider_id in opened[0]
+
+    record.path.unlink()
+    machine.create_machine(inventory, record.name, TARGET)
+    docker.calls.clear()
+    missing = runner.invoke(app, args)
+    assert missing.exit_code == 1
+    assert not docker.calls and len(opened) == 1
+
+
+def test_retry_rejects_replaced_inventory_before_provider_access(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    docker.containers[record.provider_id]["State"]["Status"] = "exited"
+    runner = CliRunner()
+    result = runner.invoke(
+        app, ["machine", "--project", str(inventory.root), "shell", record.name]
+    )
+    command = shlex.split(result.stderr.split("To start it, run: ")[1])
+    record.inventory_id = "d" * 32
+    machine._save(record)
+    docker.calls.clear()
+    for replace_identity in (False, True):
+        if replace_identity:
+            (inventory.root / ".asb/inventory.json").write_text(
+                json.dumps({"id": record.inventory_id, "version": 1})
+            )
+        retry = runner.invoke(app, command[command.index("machine") :])
+        assert retry.exit_code == 1
+        assert "inventory" in retry.stderr.lower()
+        assert not docker.calls
+
+
 def test_docker_cli_admin_restart_hint_keeps_the_selected_id(inventory, docker):
     record = machine.create_machine(inventory, "sandbox", TARGET)
     docker.containers[record.provider_id]["State"] = {
@@ -668,7 +752,7 @@ def test_docker_cli_admin_restart_hint_keeps_the_selected_id(inventory, docker):
     )
 
     assert result.exit_code == 1, result.output
-    assert f"shell {record.id} --start --admin" in result.stderr
+    assert f"shell {record.inventory_id}:{record.id} --start --admin" in result.stderr
 
 
 def test_docker_cli_admin_shell_keeps_the_command_when_the_container_stops(

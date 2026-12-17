@@ -25,6 +25,7 @@ from asb.hetzner_provision import (
     tofu_directory,
 )
 from asb.machine import HetznerDeletionProgress, MachineError, MachineRecord, _save
+from asb.machine_recovery import resume_command
 
 
 @dataclass(frozen=True)
@@ -290,8 +291,7 @@ def _inspect_deletion(record: MachineRecord, token: str) -> HetznerDeletionPlan:
     ):
         raise MachineError(
             "The prior Hetzner purchase may still be unresolved. "
-            "Check the original project and run "
-            f"'asb machine create --resume {record.id}'."
+            f"Check the original Hetzner project and run: {resume_command(record)}"
         )
     if server is None and firewall is None:
         digest = (

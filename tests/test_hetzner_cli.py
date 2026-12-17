@@ -26,6 +26,11 @@ from asb.cli import app
 runner = CliRunner()
 
 
+def recovery_id(root):
+    [record] = (root / ".asb/machines").glob("*.json")
+    return f"{json.loads(record.read_text())['inventory_id']}:{record.stem}"
+
+
 def simulate_catalog(
     monkeypatch, catalog, *, change_after_review=False, token="simulated-token"
 ):
@@ -309,7 +314,9 @@ def test_status_shows_saved_then_live_facts_through_an_ssh_timeout(ready_hetzner
         )
         assert "SSH unreachable" not in checking
         assert terminal.process.poll() is None
-        report = terminal.wait_for("SSH unreachable", "doctor sandbox", from_byte=start)
+        report = terminal.wait_for(
+            "SSH unreachable", f"doctor {recovery_id(cloud.parent)}", from_byte=start
+        )
         assert terminal.process.wait(timeout=5) == 0
         assert report.count("Running") == 1
         power, gateway = terminal.output[start:].split(b"Running", 1)
@@ -362,11 +369,11 @@ def test_terminal_status_guides_gateway_work(ready_hetzner, gateway, message, ac
             "--project",
             str(cloud.parent),
             action,
-            "sandbox",
+            recovery_id(cloud.parent),
         ]
     else:
         assert "Could not run the gateway check" in report
-        assert "openclaw install" not in report and "openclaw logs" not in report
+        assert "openclaw --project" not in report
     if gateway == "absent":
         assert "!" not in report and "unhealthy" not in report
     if gateway == "failed":
@@ -394,7 +401,10 @@ def test_terminal_status_prioritizes_machine_recovery(
     code, report, _ = asb("status", "sandbox", answers="")
     assert code == 0, report
     assert "Running" in report and "Incomplete" in report
-    assert message in report and action in report
+    assert (
+        message in report
+        and action.replace("sandbox", recovery_id(cloud.parent)) in report
+    )
     assert report.count(" -m asb ") <= 1
     assert "openclaw logs" not in report and "openclaw install" not in report
     assert json.loads(path.read_text()) == saved
@@ -419,8 +429,17 @@ def test_terminal_status_rechecks_pending_reboot_by_safe_id(
     assert code == 0, report
     assert "Awaiting reboot verification" in report and "Skipped" in report
     assert "Machine ID" in report and machine_id in report
-    assert f"doctor {machine_id}" in report
+    target = f"{record['inventory_id']}:{machine_id}"
+    assert f"doctor {target}" in report
     assert "openclaw" not in report.lower().split("skipped")[-1]
+    code, plain, _ = asb("status", machine_id)
+    assert code == 0
+    for output in (plain, report):
+        command = shlex.split(output.split("Recheck with: ")[1].splitlines()[0])
+        assert command[-4:] == ["--project", str(cloud.parent), "doctor", target]
+    code, stdout, stderr = asb(*command[-4:])
+    assert code == 0, stdout + stderr
+    assert f"Readiness checks for {docker.id}" in stdout
 
 
 def test_terminal_status_off_hetzner_has_no_docker_start_hint(ready_hetzner):
@@ -460,8 +479,8 @@ def test_terminal_status_details_show_local_check_and_recorded_infrastructure(
     assert code == 0, report
     assert "Failed" in report and "Last successful check" in report
     assert report.count("ago") == 2
-    assert "doctor sandbox" in report
-    assert machine_id not in report
+    assert f"doctor {recovery_id(cloud.parent)}" in report
+    assert "Machine ID" not in report
 
 
 def test_terminal_status_separates_stopped_power_from_saved_success(status_inventory):
@@ -478,8 +497,8 @@ def test_terminal_status_separates_stopped_power_from_saved_success(status_inven
     assert "Docker" in report and "recorded" in report
     assert "Last readiness" in report and "Passed" in report and "ago" in report
     assert "Skipped" in report and "not running" in report
-    assert docker.id not in report and docker.provider_id not in report
-    assert "shell stopped --start" in report
+    assert "Machine ID" not in report and docker.provider_id not in report
+    assert f"shell {docker.inventory_id}:{docker.id} --start" in report
     assert "2025-01-02" not in report
     trace = (cloud.parent / "provider-requests").read_text()
     assert trace.count("container inspect") == 1
@@ -554,8 +573,8 @@ def test_incomplete_docker_status_can_resume_by_exact_id_when_names_collide(
         "--project",
         str(docker.root),
         "create",
-        "--resume-id",
-        docker.id,
+        "--resume",
+        f"{docker.inventory_id}:{docker.id}",
     ]
 
 
@@ -938,7 +957,7 @@ def test_hetzner_creation_retries_transient_ssh_once_after_key_discovery(
             assert "Check the selected SSH login key" in transcript
             assert "Resume with:" not in transcript
         else:
-            assert "create --resume sandbox" in transcript
+            assert f"create --resume {recovery_id(cloud_file.parent)}" in transcript
         assert commands == ["keyscan"] + ["observe"] * attempts
 
 
@@ -956,7 +975,7 @@ def unpinned_hetzner(tmp_path, subprocess_cloud):
     assert "Timed out waiting for an Ed25519 guest SSH host key" in transcript
     [record] = (tmp_path / ".asb" / "machines").glob("*.json")
     assert json.loads(record.read_text())["hetzner"]["host_public_key"] is None
-    assert "create --resume sandbox" in transcript
+    assert f"create --resume {recovery_id(cloud_file.parent)}" in transcript
     assert "--host-key-console" not in transcript
     commands = json.loads(guest.read_text())["commands"]
     assert len(commands) > 1 and set(commands) == {"keyscan"}
@@ -1061,7 +1080,14 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
         line for line in stdout.splitlines() if line.startswith("Resume with: ")
     )
     command = shlex.split(resume_line.removeprefix("Resume with: "))
-    assert command[-4:] == ["machine", "create", "--resume", "sandbox"]
+    assert command[-6:] == [
+        "machine",
+        "--project",
+        str(guest.parent),
+        "create",
+        "--resume",
+        recovery_id(guest.parent),
+    ]
 
     code, stdout, stderr = asb("status", machine_id, "--json")
     assert code == 0, stdout + stderr
@@ -1084,11 +1110,11 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
     with asb.dashboard(width=118, height=28) as terminal:
         terminal.wait_for("First SSH connection pending.", "Resume setup", frame=True)
         terminal.click("Resume setup")
-        terminal.wait_for("create --resume sandbox")
+        terminal.wait_for(f"create --resume {recovery_id(guest.parent)}")
         assert terminal.process.wait(timeout=5) == 0
     assert json.loads(guest.read_text())["commands"] == []
 
-    code, stdout, stderr = asb(*command[-3:], input="")
+    code, stdout, stderr = asb(*command[-5:], input="")
     assert code == 0, stdout + stderr
     assert "Host ready" in stdout
     assert "Agent environment ready" in stdout
@@ -1104,7 +1130,7 @@ def test_missing_ssh_keyscan_explains_how_to_continue(unpinned_hetzner):
     assert code == 1, stdout + stderr
     action = "Install the OpenSSH client and put ssh-keyscan on PATH."
     assert action in stderr
-    assert "create --resume sandbox" in stderr
+    assert f"create --resume {recovery_id(guest.parent)}" in stderr
 
     code, stdout, stderr = asb("status", machine_id, "--json", path=guest.parent)
     assert code == 0, stdout + stderr
@@ -1143,7 +1169,7 @@ def test_resume_action_uses_the_stable_id_and_explicit_inventory(unpinned_hetzne
         str(project),
         "create",
         "--resume",
-        target,
+        f"{intent['inventory_id']}:{target}",
     ]
 
     cloud = cloud_file.read_bytes()
@@ -1574,7 +1600,7 @@ def test_text_setup_points_to_the_agent_shell_without_prompting(ready_hetzner):
     asb, _, guest, _ = ready_hetzner
     with asb.dashboard("create", "--resume", "sandbox", term="dumb") as terminal:
         transcript = terminal.wait_for(
-            "Agent environment ready", "asb machine shell sandbox"
+            "Agent environment ready", f"shell {recovery_id(guest.parent)}"
         )
         assert "Server ID" not in transcript
         assert "OpenTofu" not in transcript
@@ -1620,8 +1646,14 @@ def test_text_setup_shell_hint_uses_id_when_name_collides(subprocess_cloud):
         line for line in transcript.splitlines() if "Enter it with: " in line
     )
     args = shlex.split(command.split("Enter it with: ", 1)[1])
-    assert args[-3:] == ["machine", "shell", machine_id]
-    code, stdout, stderr = asb(*args[-2:], input="exit\n")
+    assert args[-5:] == [
+        "machine",
+        "--project",
+        str(cloud_file.parent),
+        "shell",
+        f"{other.inventory_id}:{machine_id}",
+    ]
+    code, stdout, stderr = asb(*args[-4:], input="exit\n")
     assert code == 0, stdout + stderr
     assert stdout == "agent /home/agent sandbox\n"
 
@@ -1654,7 +1686,7 @@ def test_resume_never_restarts_a_previously_completed_machine(
     )
     code, stdout, stderr = asb("create", "--resume", "sandbox")
     assert code == 1, stdout + stderr
-    assert "machine doctor sandbox" in stderr
+    assert f"doctor {recovery_id(guest.parent)}" in stderr
     assert "Restarting the machine" not in stderr
     assert json.loads(guest.read_text())["commands"] == ["observe"]
     saved = json.loads(path.read_text())
@@ -1680,10 +1712,13 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
         assert "Running" in stdout
         assert "Reboot pending" in stdout
         assert "Passed" not in stdout and "Completed" not in stdout
-    assert "machine doctor sandbox" in stdout
+    assert f"doctor {recovery_id(guest.parent)}" in stdout
     code, stdout, stderr = asb("--project", str(cloud.parent), "status", "sandbox")
     assert code == 0, stderr
-    assert f"--project {shlex.quote(str(cloud.parent))} doctor sandbox" in stdout
+    assert (
+        f"--project {shlex.quote(str(cloud.parent))} doctor {recovery_id(cloud.parent)}"
+        in stdout
+    )
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
     status = json.loads(stdout)
@@ -1694,7 +1729,7 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
     for options in ((), ("--admin",)):
         code, stdout, stderr = asb("shell", "sandbox", *options, input="exit\n")
         assert code == 1
-        assert "machine doctor sandbox" in stderr
+        assert f"doctor {recovery_id(guest.parent)}" in stderr
         assert json.loads(guest.read_text())["commands"] == []
     with asb.dashboard() as terminal:
         frame = terminal.wait_for("Reboot pending", "Check again", frame=True)
@@ -1705,7 +1740,7 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
     code, stdout, stderr = asb("doctor", "sandbox")
     assert code == 1, stdout + stderr
     assert "FAIL  Host" in stdout
-    assert "machine doctor sandbox" in stderr
+    assert f"doctor {recovery_id(guest.parent)}" in stderr
     assert "reboot" not in json.loads(guest.read_text())["commands"]
     guest.write_text(json.dumps({"mode": "timeout", "commands": []}))
     assert asb("doctor", "sandbox")[0] == 1
@@ -1740,10 +1775,12 @@ def test_dashboard_detects_reboot_during_interrupted_furnishing(ready_hetzner):
         terminal.send(b"\x1b")
 
     assert json.loads(path.read_text())["hetzner"]["reboot_pending"]
-    assert "create --resume sandbox" in asb("status", machine_id)[1]
+    assert (
+        f"create --resume {recovery_id(guest.parent)}" in asb("status", machine_id)[1]
+    )
     code, stdout, stderr = asb("shell", machine_id, input="exit\n")
     assert code == 1, stdout + stderr
-    assert "create --resume sandbox" in stderr
+    assert f"create --resume {recovery_id(guest.parent)}" in stderr
     assert "reboot" not in json.loads(guest.read_text())["commands"]
 
 
@@ -1754,7 +1791,7 @@ def test_doctor_records_new_reboot_requirement_without_restarting(ready_hetzner)
     )
     code, stdout, stderr = asb("doctor", machine_id)
     assert code == 1, stdout + stderr
-    assert "machine doctor sandbox" in stderr
+    assert f"doctor {recovery_id(guest.parent)}" in stderr
     assert "Reboot pending" in asb("status", machine_id)[1]
     assert asb("shell", machine_id, input="exit\n")[0] == 1
     assert "reboot" not in json.loads(guest.read_text())["commands"]
@@ -1771,8 +1808,11 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     assert "PASS  Host" in stdout
     assert "PASS  Agent environment" in stdout
     assert "FAIL  OpenClaw gateway" in stdout
-    assert "asb openclaw install sandbox" in stderr
-    assert "machine create --resume" not in stderr
+    assert (
+        f"asb openclaw --project {shlex.quote(str(guest.parent))}"
+        f" install {recovery_id(guest.parent)}" in stderr
+    )
+    assert "create --resume" not in stderr
 
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
@@ -1810,14 +1850,14 @@ def test_doctor_guides_interrupted_install(ready_hetzner):
         fcntl.flock(busy, fcntl.LOCK_EX)
         code, stdout, stderr = asb("doctor", machine_id)
         assert code == 1 and "Wait" in stdout, stdout + stderr
-        assert "openclaw install" not in stderr
+        assert "openclaw --project" not in stderr
     code, stdout, stderr = asb("doctor", machine_id)
     assert code == 1 and "interrupted" in stdout, stdout + stderr
-    assert "openclaw install sandbox --version 2026.8.2-beta.4" in stderr
+    assert f"install {recovery_id(cloud.parent)} --version 2026.8.2-beta.4" in stderr
     code, report, _ = asb("status", machine_id, answers="")
     assert code == 0 and "Running" in report
     assert "requested 2026.8.2-beta.4" in report
-    assert "openclaw install sandbox --version 2026.8.2-beta.4" in report
+    assert f"install {recovery_id(cloud.parent)} --version 2026.8.2-beta.4" in report
 
 
 def test_doctor_does_not_suggest_install_on_gateway_access_failure(ready_hetzner):
@@ -1828,7 +1868,7 @@ def test_doctor_does_not_suggest_install_on_gateway_access_failure(ready_hetzner
     assert code == 1
     assert "PASS  Agent environment" in stdout
     assert "FAIL  OpenClaw gateway" in stdout
-    assert "openclaw install" not in stderr
+    assert "openclaw --project" not in stderr
     status = json.loads(asb("status", machine_id, "--json")[1])
     assert status["readiness"] == "ready"
     assert status["openclaw"]["installed"] is None
@@ -1915,7 +1955,7 @@ def test_shell_requires_a_nonempty_host_verification_timestamp(tmp_path, ready_h
 
     code, stdout, stderr = asb("shell", "sandbox")
     assert code == 1, stdout + stderr
-    assert "machine create --resume" in stderr
+    assert f"create --resume {recovery_id(tmp_path)}" in stderr
     assert guest.read_text() == previous
 
 
@@ -2364,7 +2404,7 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         )
         assert "Setup failed" not in output
         assert "Hetzner server:" not in output and "Record:" not in output
-        assert "create --resume sandbox" in output
+        assert f"create --resume {recovery_id(tmp_path)}" in output
         assert terminal.output.count(b"\x1b[?1049l") == 1
         assert terminal.process.wait(timeout=5) == 1
 
@@ -2584,7 +2624,10 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     assert code == 1, stdout + stderr
     assert "Connection closed during package verification" in stderr
     assert "Last verified: SSH host key" in stderr
-    assert "machine create --resume sandbox" in stderr
+    assert (
+        f"create --resume {recovery_id(tmp_path)}"
+        f" --host-key-console {shlex.quote(str(console))}" in stderr
+    )
 
     previous = json.loads(guest.read_text())
     assert previous["commands"] == ["keyscan", "observe", "observe"]
@@ -2607,7 +2650,10 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     resume_line = next(
         line for line in stderr.splitlines() if line.startswith("Resume with:")
     )
-    assert resume_line.endswith("asb machine create --resume sandbox")
+    assert resume_line.endswith(
+        f"asb machine --project {shlex.quote(str(tmp_path))}"
+        f" create --resume {recovery_id(tmp_path)}"
+    )
     code, stdout, stderr = asb("status", "sandbox", "--json")
     assert code == 0, stderr
     incomplete = json.loads(stdout)
@@ -2623,7 +2669,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     assert f"Last successful check {host_verified}" in stdout
     assert incomplete["checked_at"] > host_verified
     assert f"Last readiness check  Failed · {incomplete['checked_at']}" in stdout
-    assert "create --resume sandbox" in stdout
+    assert f"create --resume {recovery_id(tmp_path)}" in stdout
 
     previous = json.loads(guest.read_text())
     guest.write_text(json.dumps({**previous, "furnish_error": None}))
@@ -2988,7 +3034,7 @@ def test_hetzner_delete_previews_exact_resources_and_bare_delete_defaults_to_no(
         "Primary IPV6  112",
         "erases its disk",
         "Preview only",
-        f"delete {machine_id} --yes",
+        f"delete {recovery_id(cloud_file.parent)} --yes",
     ):
         assert expected in stdout
     code, transcript, stderr = asb("delete", answers="\n")

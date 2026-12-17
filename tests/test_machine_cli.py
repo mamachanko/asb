@@ -206,7 +206,8 @@ def test_delete_plan_displays_exact_target_and_data_loss_without_writes(deletion
         "agent home directory",
         "10 seconds",
         "Preview only",
-        f"machine delete {deletion.plan.machine_id} --yes",
+        f"machine --project {quote(str(deletion.plan.root))}"
+        f" delete {deletion.plan.inventory_id}:{deletion.plan.machine_id} --yes",
     ):
         assert expected in result.stdout
     assert deletion.resolved == ["sandbox"]
@@ -375,7 +376,15 @@ def test_delete_uncertain_allocation_shows_launcher_aware_recovery(
 
     def preview(*args, **kwargs):
         raise machine.UncertainAllocationError(
-            deletion.plan.machine_id, deletion.plan.name
+            machine.MachineRecord(
+                id=deletion.plan.machine_id,
+                inventory_id=deletion.plan.inventory_id,
+                root=project,
+                name=deletion.plan.name,
+                context="recorded",
+                daemon_id="daemon-one",
+                endpoint="unix:///recorded.sock",
+            )
         )
 
     monkeypatch.setattr(machine_cli, "plan_deletion", preview)
@@ -389,7 +398,8 @@ def test_delete_uncertain_allocation_shows_launcher_aware_recovery(
     assert f"Allocation of {deletion.plan.name} is uncertain" in result.stderr
     assert (
         f"Recover with: {launcher} machine --project {quote(str(project))} "
-        f"create --resume {deletion.plan.machine_id}" in result.stderr
+        f"create --resume {deletion.plan.inventory_id}:{deletion.plan.machine_id}"
+        in result.stderr
     )
     assert deletion.deleted == []
 
@@ -473,22 +483,19 @@ def test_guide_cancels_before_create(
 
 
 @pytest.fixture()
-def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
+def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[machine.MachineRecord]:
     records = [
-        SimpleNamespace(
-            id="m-one",
-            name="one",
-            backend="docker",
+        machine.MachineRecord(
+            root=Path("/opt/demo"),
+            inventory_id="c" * 32,
+            id=digit * 32,
+            name=name,
             context="default",
-            shell_allowed=True,
-        ),
-        SimpleNamespace(
-            id="m-two",
-            name="two",
-            backend="docker",
-            context="default",
-            shell_allowed=True,
-        ),
+            daemon_id="daemon",
+            endpoint="socket",
+            step="ready",
+        )
+        for name, digit in (("one", "a"), ("two", "b"))
     ]
     monkeypatch.setattr(
         machine_cli.Inventory,
@@ -501,7 +508,7 @@ def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
 
 @pytest.mark.parametrize("admin", [False, True])
 def test_shell_refuses_to_guess_in_a_script(
-    shell_inventory: list[SimpleNamespace], admin: bool
+    shell_inventory: list[machine.MachineRecord], admin: bool
 ) -> None:
     options = ["--admin"] if admin else []
     result = runner.invoke(app, ["machine", "shell", *options])
@@ -512,7 +519,7 @@ def test_shell_refuses_to_guess_in_a_script(
 
 
 def test_admin_shell_suggests_an_unambiguous_selector_and_keeps_start(
-    shell_inventory: list[SimpleNamespace],
+    shell_inventory: list[machine.MachineRecord],
 ) -> None:
     first, second = shell_inventory
     first.name = second.id
@@ -525,12 +532,19 @@ def test_admin_shell_suggests_an_unambiguous_selector_and_keeps_start(
 
 @pytest.mark.parametrize("admin", [False, True])
 def test_shell_picks_and_confirms_restart(
-    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace], admin: bool
+    monkeypatch: pytest.MonkeyPatch,
+    shell_inventory: list[machine.MachineRecord],
+    admin: bool,
 ) -> None:
     opened = []
 
     def open_shell(
-        record: SimpleNamespace, *, start: bool, terminal: bool, admin: bool, handoff
+        record: machine.MachineRecord,
+        *,
+        start: bool,
+        terminal: bool,
+        admin: bool,
+        handoff,
     ) -> int:
         opened.append((record.name, start, terminal, admin))
         return 7
@@ -582,10 +596,10 @@ def test_shell_completes_recorded_selectors(
 
 
 def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
-    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
+    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[machine.MachineRecord]
 ) -> None:
     record = shell_inventory[0]
-    record.shell_allowed = False
+    record.step = "allocated"
     shell_inventory[:] = [record]
     checked = []
 
@@ -608,14 +622,17 @@ def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
     result = runner.invoke(app, ["machine", "doctor"])
 
     assert result.exit_code == 1, result.output
-    assert checked == [record.id]
+    assert checked == [record.qualified_id]
     assert "FAIL  Package setup · Mirror timed out" in result.stdout
     assert "SKIP  Operator shell, Codex, Vim" in result.stdout
-    assert "machine create --resume m-one" in result.stderr
+    assert (
+        f"machine --project /opt/demo create --resume {record.inventory_id}:{record.id}"
+        in result.stderr
+    )
 
 
 def test_doctor_with_multiple_sandboxes_requires_choice_in_scripts(
-    shell_inventory: list[SimpleNamespace],
+    shell_inventory: list[machine.MachineRecord],
 ) -> None:
     result = runner.invoke(app, ["machine", "doctor"])
 
@@ -625,11 +642,11 @@ def test_doctor_with_multiple_sandboxes_requires_choice_in_scripts(
 
 
 def test_shell_explains_how_to_resume_only_incomplete_sandbox(
-    shell_inventory: list[SimpleNamespace],
+    shell_inventory: list[machine.MachineRecord],
 ) -> None:
     record = shell_inventory[0]
-    record.shell_allowed = False
-    record.setup_detail = "Mirror timed out"
+    record.step = "allocated"
+    record.error = "Mirror timed out"
     shell_inventory[:] = [record]
 
     result = runner.invoke(app, ["machine", "shell"])
@@ -637,17 +654,20 @@ def test_shell_explains_how_to_resume_only_incomplete_sandbox(
     assert result.exit_code == 1, result.output
     assert "one needs setup" in result.stderr
     assert "Mirror timed out" in result.stderr
-    assert "machine create --resume m-one" in result.stderr
+    assert (
+        f"machine --project /opt/demo create --resume {record.inventory_id}:{record.id}"
+        in result.stderr
+    )
 
 
 def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
-    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[SimpleNamespace]
+    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[machine.MachineRecord]
 ) -> None:
-    shell_inventory[1].shell_allowed = False
+    shell_inventory[1].step = "allocated"
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
 
     def check(_inventory, selector, *, stable_id_only):
-        assert selector == "m-two"
+        assert selector == shell_inventory[1].qualified_id
         return machine.MachineDiagnosis(
             checks=(
                 machine.ReadinessCheck(
@@ -675,8 +695,14 @@ def test_guided_create_accepts_enter_and_reports_failure(
         "docker_target",
         lambda: SimpleNamespace(context="local", endpoint="socket"),
     )
-    record = SimpleNamespace(
-        name="sandbox", id="m-one", backend="docker", path=tmp_path, provider_id=None
+    record = machine.MachineRecord(
+        name="sandbox",
+        id="a" * 32,
+        inventory_id="b" * 32,
+        root=tmp_path,
+        context="default",
+        daemon_id="daemon",
+        endpoint="socket",
     )
 
     def fail(inventory, name, target, progress):
@@ -695,6 +721,9 @@ def test_guided_create_accepts_enter_and_reports_failure(
     assert result.exit_code == 1, result.exception
     assert "Upgrading Ubuntu packages" in result.stderr.splitlines()
     assert "Upgrading Ubuntu packages: mirror failed" in result.stderr
-    assert f"--project {tmp_path} create --resume m-one" in result.stderr
+    assert (
+        f"--project {tmp_path} create --resume {record.inventory_id}:{record.id}"
+        in result.stderr
+    )
     assert ("Unpacking libc6" in result.stderr) == verbose
     assert "Upgrading Ubuntu packages" not in result.stdout

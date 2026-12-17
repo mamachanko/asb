@@ -11,9 +11,21 @@ from typer.testing import CliRunner
 
 from asb import machine_cli, setup_display
 from asb.cli import app
-from asb.machine import ProvisionError
+from asb.machine import MachineRecord, ProvisionError
 
 runner = CliRunner()
+
+
+def docker_record(root, name="sandbox"):
+    return MachineRecord(
+        id="a" * 32,
+        inventory_id="b" * 32,
+        name=name,
+        context="local",
+        root=root,
+        daemon_id="daemon",
+        endpoint="socket",
+    )
 
 
 @pytest.fixture
@@ -80,14 +92,7 @@ def test_create_shows_history_tail_and_command_silence(terminal, monkeypatch, tm
         assert "No new output" not in history
         assert "Verifying tools  0:00" in history
         clock.now += 2
-        return SimpleNamespace(
-            name=name,
-            backend="docker",
-            context="local",
-            shell_user="agent",
-            shell_home="/home/agent",
-            path=tmp_path,
-        )
+        return docker_record(tmp_path, name)
 
     monkeypatch.setattr(machine_cli, "create_machine", provision)
     result = runner.invoke(
@@ -112,9 +117,7 @@ def test_resume_preserves_failed_poll_tail_and_recovery(
     terminal, monkeypatch, tmp_path
 ):
     clock, frame, screen = terminal
-    record = SimpleNamespace(
-        name="sandbox", id="m-one", backend="docker", provider_id=None, path=tmp_path
-    )
+    record = docker_record(tmp_path)
 
     def resume(
         inventory, selector, progress, *, host_key_console=None, stable_id_only=False
@@ -146,7 +149,10 @@ def test_resume_preserves_failed_poll_tail_and_recovery(
     assert "✗ Waiting for SSH  1:15" in final
     assert "Connection refused" in final and "Connection reset" in final
     assert "readiness deadline exceeded" in result.stderr
-    assert f"--project {tmp_path} create --resume m-one" in result.stderr
+    assert (
+        f"--project {tmp_path} create --resume {record.inventory_id}:{record.id}"
+        in result.stderr
+    )
 
 
 @pytest.mark.parametrize("verbose", [True, False])
@@ -170,14 +176,7 @@ def test_plain_resume_output(monkeypatch, tmp_path, verbose, ci):
         for i in range(7):
             progress.output(f"line {i}")
         progress.step("Verifying tools")
-        return SimpleNamespace(
-            name="sandbox",
-            backend="docker",
-            context="local",
-            shell_user="agent",
-            shell_home="/home/agent",
-            path=tmp_path,
-        )
+        return docker_record(tmp_path, "sandbox")
 
     monkeypatch.setattr(machine_cli, "resume_machine", resume)
     command = ["machine", "--project", str(tmp_path), "create", "--resume", "sandbox"]

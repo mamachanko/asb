@@ -52,6 +52,7 @@ from asb.machine import (
     _atomic_json,
     _save,
 )
+from asb.machine_recovery import recovery_command, resume_command
 from asb.setup_output import scrub_setup_detail
 from asb.ssh_identity import OperatorKey
 
@@ -438,9 +439,7 @@ def running_guest_session(record: MachineRecord) -> GuestSSH:
     if record.hetzner is None:
         raise MachineError("The operation requires a recorded Hetzner guest.")
     if not record.provisioned:
-        raise GuestAccessUnavailable(
-            f"Run asb machine create --resume {record.id} to verify access."
-        )
+        raise GuestAccessUnavailable(f"To verify access, run: {resume_command(record)}")
     token = cloud_token()
     server = get_owned_server(record, token)
     if server is None or server["status"] != "running":
@@ -477,7 +476,7 @@ def _reconcile(
     assert allocation is not None
     if allocation.deletion is not None:
         raise MachineError(
-            f"Deletion has started. Retry with 'asb machine delete {record.id}'."
+            f"Deletion has started. Retry with: {recovery_command(record, 'delete')}"
         )
     if allocation.purchase_state in {"confirmed", "rejected"}:
         _verify_purchase_token(record, token)

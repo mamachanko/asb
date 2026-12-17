@@ -119,9 +119,6 @@ def test_slow_follow_skips_animation_in_pipes_and_ci(terminal_logs, redirect):
 def docker_install(status_inventory):
     asb, cloud, docker, _ = status_inventory
     asb.environment.pop("CI", None)
-    (docker.root / ".asb" / "inventory.json").write_text(
-        json.dumps({"id": docker.inventory_id})
-    )
     state = cloud.parent / "docker-status.json"
     data = json.loads(state.read_text())
     data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
@@ -266,17 +263,20 @@ def test_finish_after_initial_install_failure_leaves_exact_retry_in_scrollback(
     state.update(fresh_openclaw=True)
     guest.write_text(json.dumps(state))
     (tmp_path / "fail-installer").touch()
+    [record] = (tmp_path / ".asb/machines").glob("*.json")
+    target = f"{json.loads(record.read_text())['inventory_id']}:{record.stem}"
+    retry = f"install {target} --version 2026.11.12"
     with asb.dashboard(
         "install", "--version", "2026.11.12", group="openclaw"
     ) as terminal:
         terminal.wait_for("installer exited with 8", "[Esc] Finish", frame=True)
         position = len(terminal.output)
         terminal.click("[Esc] Finish")
-        terminal.wait_for("install sandbox --version 2026.11.12", from_byte=position)
+        terminal.wait_for(retry, from_byte=position)
         assert terminal.process.wait(timeout=5) == 1
         scrollback = terminal.output.rsplit(b"\x1b[?1049l", 1)[-1]
         assert b"installer exited with 8" in scrollback
-        assert scrollback.count(b"install sandbox --version 2026.11.12") == 1
+        assert scrollback.count(retry.encode()) == 1
 
 
 def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(

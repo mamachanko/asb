@@ -360,8 +360,6 @@ class _Dashboard:
 def show_dashboard(
     inventory: Inventory,
     records: list[MachineRecord],
-    *,
-    explicit_project: bool = False,
 ) -> None:
     dashboard = _Dashboard(inventory, records)
     try:
@@ -387,9 +385,7 @@ def show_dashboard(
                     dashboard.notice += f" Shell exited with status {code}."
             action = dashboard.browse(refresh=True)
         if action == "resume":
-            command = resume_command(
-                inventory, dashboard.record, explicit_project=explicit_project
-            )
+            command = resume_command(dashboard.record)
             Console(highlight=False, markup=False).print(
                 f"Resume with: {command}", soft_wrap=True
             )

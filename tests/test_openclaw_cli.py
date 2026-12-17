@@ -197,11 +197,12 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     assert "Completed: Checking OpenClaw ownership" in failed.stderr
     assert "Starting the OpenClaw gateway: Gateway service failed" in failed.stderr
     assert (
-        f"openclaw --project {shlex.quote(str(tmp_path))} logs {record.id}"
-        in failed.stderr
+        f"openclaw --project {shlex.quote(str(tmp_path))}"
+        f" logs {record.inventory_id}:{record.id}" in failed.stderr
     )
     assert (
-        f"openclaw --project {shlex.quote(str(tmp_path))} install {record.id}"
+        f"openclaw --project {shlex.quote(str(tmp_path))}"
+        f" install {record.inventory_id}:{record.id}"
         " --version 2026.11.12" in failed.stderr
     )
     assert record.path.read_bytes() == initial_inventory
@@ -480,7 +481,8 @@ def test_interrupted_boot_setup_keeps_release_and_start_authorization(
     assert "Last verified" in failed.stderr
     assert "may continue" in failed.stderr
     assert (
-        f"openclaw --project {shlex.quote(str(record.root))} install {record.id}"
+        f"openclaw --project {shlex.quote(str(record.root))}"
+        f" install {record.inventory_id}:{record.id}"
         " --version 2026.11.3-beta.1 --start" in failed.stderr
     )
     interrupt.unlink()
@@ -553,7 +555,10 @@ def test_interrupted_correction_supersedes_the_initial_request(
     for version in ("2026.99.99", "2026.11.3-beta.1"):
         failed = runner.invoke(app, [*command, "--version", version])
         assert failed.exit_code == 1, failed.output
-        assert f"install {record.id} --version {version}" in failed.stderr
+        assert (
+            f"install {record.inventory_id}:{record.id} --version {version}"
+            in failed.stderr
+        )
         assert not (simulated_agent / "starts").exists()
     interrupt.unlink()
     retried = runner.invoke(app, command)
@@ -570,7 +575,10 @@ def test_retry_partial_runtime(verified_machine, simulated_agent):
     assert failed.exit_code == 1
     assert "Verified install-cli.sh checksum" in failed.stderr
     assert "installer exited with 8" in failed.stderr
-    assert f"install {record.id} --version 2026.11.12" in failed.stderr
+    assert (
+        f"install {record.inventory_id}:{record.id} --version 2026.11.12"
+        in failed.stderr
+    )
     assert "Inspect logs:" not in failed.stderr
     failure.unlink()
     recovered = runner.invoke(app, command)
@@ -774,8 +782,8 @@ def test_status_confirms_missing_openclaw(verified_machine, simulated_agent):
     text = runner.invoke(app, args)
     assert "Not installed" in text.stdout
     assert (
-        f"openclaw --project {shlex.quote(str(record.root))} install {record.id}"
-        in text.stdout
+        f"openclaw --project {shlex.quote(str(record.root))}"
+        f" install {record.inventory_id}:{record.id}" in text.stdout
     )
     assert record.path.read_bytes() == initial
     assert not (simulated_agent / ".openclaw").exists()
@@ -802,7 +810,7 @@ def test_status_checks_gateway_live_without_repair(verified_machine, simulated_a
     text = runner.invoke(app, args)
     assert "Unhealthy" in text.stdout
     assert "missing" in text.stdout
-    assert f"logs {record.id}" in text.stdout
+    assert f"logs {record.inventory_id}:{record.id}" in text.stdout
     assert not unit.exists()
     assert record.path.read_bytes() == initial
 
@@ -891,8 +899,10 @@ def test_terminal_install_uses_sole_machine(
         app, ["openclaw", "--project", str(record.root), "install", record.name]
     )
     assert retry.exit_code == 1
-    assert "install sandbox --version 2026.8.9" in retry.stderr
-    assert record.id not in retry.output
+    assert (
+        f"install {record.inventory_id}:{record.id} --version 2026.8.9" in retry.stderr
+    )
+    assert record.id not in retry.stderr.splitlines()[0]
 
 
 @pytest.fixture
@@ -962,11 +972,14 @@ def test_stopped_server_requires_consent(verified_machine, stopped_server, monke
     args = ["openclaw", "--project", str(record.root), "install", record.id]
     redirected = runner.invoke(app, args, input="y\n")
     assert redirected.exit_code == 1
-    assert f"install {record.id} --start" in redirected.stderr
+    assert f"install {record.inventory_id}:{record.id} --start" in redirected.stderr
     assert "Inspect logs:" not in redirected.stderr
     assert "Retry:" not in redirected.stderr
     manual = runner.invoke(app, [*args, "--version", "2026.8.9"])
-    assert f"install {record.id} --version 2026.8.9 --start" in manual.stderr
+    assert (
+        f"install {record.inventory_id}:{record.id} --version 2026.8.9 --start"
+        in manual.stderr
+    )
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     cancelled = runner.invoke(app, args, input="n\n")
     assert cancelled.exit_code == 0
@@ -1233,7 +1246,10 @@ def test_registry_failure_keeps_start_guidance_and_exact_install_works(
     result = runner.invoke(app, [*command, "--version", "latest", "--start"])
     assert result.exit_code == 1, result.output
     assert "npm" in result.stderr and "exact" in result.stderr
-    assert f"install {record.id} --version latest --start" in result.stderr
+    assert (
+        f"install {record.inventory_id}:{record.id} --version latest --start"
+        in result.stderr
+    )
     assert "secret" not in result.output
     assert not (simulated_agent / ".openclaw").exists()
     exact = runner.invoke(app, [*command, "--version", "2026.1.1"])
@@ -1252,7 +1268,10 @@ def test_interrupted_install_keeps_original_release_after_tag_moves(
     interrupt.touch()
     failed = runner.invoke(app, tagged)
     assert failed.exit_code == 130, failed.output
-    assert f"install {record.id} --version 2026.11.12 --start" in failed.stderr
+    assert (
+        f"install {record.inventory_id}:{record.id} --version 2026.11.12 --start"
+        in failed.stderr
+    )
 
     interrupt.unlink()
     npm["dist-tags"]["latest"] = "2026.12.1"

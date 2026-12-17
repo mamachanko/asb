@@ -68,7 +68,7 @@ def _save_visit(
     allocation = record.hetzner
     assert allocation is not None
     with Inventory(record.root).locked_record(
-        record.id, "record visit", stable_id_only=True
+        record.qualified_id, "record visit"
     ) as current:
         latest = current.hetzner
         assert latest is not None
