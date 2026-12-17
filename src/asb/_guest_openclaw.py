@@ -184,6 +184,12 @@ class Workload:
         if launcher and Path(launcher) != self.launcher:
             raise WorkloadError(f"Found independent OpenClaw launcher at {launcher}.")
 
+    def _gateway_listening(self) -> bool:
+        listening = _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}")
+        if listening and not self.unit.exists():
+            raise WorkloadError(f"An independent service is using port {_PORT}.")
+        return bool(listening)
+
     def install(
         self, action: str, version: str | None = None, previous: str = ""
     ) -> InstallState:
@@ -198,9 +204,7 @@ class Workload:
                     "An OpenClaw installation is still running. Wait for it to exit."
                 ) from error
             self.preflight()
-            listening = _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}")
-            if listening and not self.unit.exists():
-                raise WorkloadError(f"An independent service is using port {_PORT}.")
+            listening = self._gateway_listening()
             state = self.install_state()
             if action == "preflight":
                 return state
@@ -439,35 +443,57 @@ class Workload:
                     raise
                 time.sleep(2)
 
+    def _installing(self) -> bool:
+        import fcntl
+
+        # Probe the guest lock without creating it or holding it during health checks.
+        try:
+            with (self.directory / "install.lock").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except BlockingIOError:
+            return True
+        return False
+
     def status(self) -> dict:
+        unknown = {"installed": None, "version": None, "passed": None}
         try:
             self.preflight()
-        except WorkloadError as error:
-            return {
-                "installed": None,
-                "version": None,
-                "passed": None,
-                "detail": str(error),
-            }
-        try:
-            self.runtime.lstat()
-        except FileNotFoundError:
-            return {
-                "installed": False,
-                "version": None,
-                "passed": None,
-                "detail": "Not installed",
-            }
-        version = None
-        try:
-            version = self.install_state().version
-            if version is None:
+            if self._installing():
+                marker = self.marker.read_text() if self.marker.is_file() else ""
+                target = marker.removeprefix("requested ")
+                release = (
+                    f" (requested {target})"
+                    if marker.startswith("requested ") and exact_release(target)
+                    else ""
+                )
                 return {
-                    "installed": None,
-                    "version": None,
-                    "passed": None,
-                    "detail": "OpenClaw installation is incomplete.",
+                    **unknown,
+                    "detail": f"OpenClaw installation is still running{release}. "
+                    "Wait for it to finish.",
                 }
+            version, requested = self.install_state()
+            if version is None:
+                self._gateway_listening()
+        except (OSError, subprocess.TimeoutExpired, WorkloadError) as error:
+            return {**unknown, "detail": str(error)}
+        if version is None:
+            try:
+                self.runtime.lstat()
+            except FileNotFoundError:
+                return {**unknown, "installed": False, "detail": "Not installed"}
+            detail = "OpenClaw installation was interrupted"
+            if requested:
+                detail += f" (requested {requested})."
+            else:
+                detail += ". Choose a release to resume."
+            return {
+                **unknown,
+                "interrupted": {"requested": requested},
+                "detail": detail,
+            }
+        try:
             if not self.launcher.exists():
                 raise WorkloadError("OpenClaw launcher is missing.")
             if not self.unit.is_file():

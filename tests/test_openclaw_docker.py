@@ -54,7 +54,7 @@ def container(tmp_path, monkeypatch, openclaw_guest):
             out = record.provider_id
         elif args[3] == "exec":
             assert info["State"]["Status"] == "running"
-            if not gateway:
+            if not gateway and args[-1].startswith("/usr/bin/python3 -c "):
                 assert args[5] == "agent"
                 return openclaw_guest(args[-1], output)
             out = json.dumps({"passed": True, "detail": "Ready."})
@@ -98,6 +98,150 @@ def test_terminal_start_of_stopped_docker_machine(tmp_path, container, monkeypat
     assert "Start sandbox" in result.stdout
     assert "gateway is ready" in result.stdout
     assert info["State"]["Status"] == "running"
+
+
+@pytest.fixture
+def guest_commands(tmp_path, container):
+    info, gateway = container
+    gateway.clear()
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+
+    def invoke(command, *args):
+        return CliRunner().invoke(
+            app, ["machine", "--project", str(tmp_path), command, "sandbox", *args]
+        )
+
+    return invoke
+
+
+def test_status_and_doctor_wait_for_guest_installer_lock(tmp_path, guest_commands):
+    import fcntl
+
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.8.2-beta.4")
+    lock = tmp_path / ".local/share/asb/openclaw/install.lock"
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        status = guest_commands("status", "--json")
+        doctor = guest_commands("doctor")
+    assert status.exit_code == 0 and not status.stderr
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["installed"] is None and gateway["version"] is None
+    assert gateway["gateway"] == "unknown"
+    assert "still running" in gateway["detail"]
+    assert "requested 2026.8.2-beta.4" in gateway["detail"]
+    assert doctor.exit_code == 1
+    assert "Wait" in doctor.stdout
+    assert "openclaw --project" not in doctor.stderr
+
+
+def test_interrupted_download_offers_exact_retry(tmp_path, guest_commands):
+    version = "2026.8.2-beta.4"
+    (tmp_path / "interrupt-runtime").touch()
+    install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
+    failed = CliRunner().invoke(app, [*install, "--version", version])
+    assert failed.exit_code == 1
+    status = guest_commands("status", "--json")
+    assert status.exit_code == 0 and not status.stderr
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert set(gateway) == {"installed", "version", "gateway", "detail"}
+    assert gateway["installed"] is None and gateway["version"] is None
+    assert gateway["gateway"] == "unknown"
+    assert "interrupted" in gateway["detail"]
+    assert f"requested {version}" in gateway["detail"]
+    retry = f"openclaw --project {tmp_path} install sandbox --version {version}"
+    assert retry in guest_commands("status", "--details").stdout
+    assert f"--version {version}" in guest_commands("status").stdout
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert retry in doctor.stderr
+    assert "logs" not in doctor.stderr
+    assert "PASS  Operator shell" in doctor.stdout
+    assert not (tmp_path / ".local/bin/openclaw").exists()
+
+
+def test_legacy_partial_offers_release_selection(tmp_path, guest_commands):
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").touch()
+    report = guest_commands("status", "--details")
+    assert report.exit_code == 0
+    assert "Choose a release" in report.stdout
+    assert f"openclaw --project {tmp_path} install sandbox" in report.stdout
+    assert "--version None" not in report.stdout
+    assert not (tmp_path / ".local").exists()
+
+
+@pytest.mark.parametrize("damage", ["version", "ownership", "marker"])
+def test_damaged_install_never_offers_a_new_release(tmp_path, guest_commands, damage):
+    runtime = tmp_path / ".openclaw"
+    wrapper = runtime / "bin/openclaw"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("unreadable" if damage == "version" else "2026.8.2")
+    if damage != "ownership":
+        (runtime / ".asb-managed").write_text(
+            "installed" if damage == "version" else "requested invalid"
+        )
+    status = guest_commands("status", "--json")
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["version"] is None and gateway["gateway"] == "unknown"
+    assert "interrupted" not in gateway["detail"]
+    assert "openclaw --project" not in guest_commands("status", "--details").stdout
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "openclaw --project" not in doctor.stderr
+
+
+def test_doctor_waits_for_local_install_without_changing_readiness(tmp_path, container):
+    inventory = Inventory(tmp_path)
+    with inventory.locked_record("sandbox", "install OpenClaw on") as record:
+        before = record.path.read_bytes()
+        result = CliRunner().invoke(
+            app, ["machine", "--project", str(tmp_path), "doctor", "sandbox"]
+        )
+        assert result.exit_code == 1
+        assert "Wait" in result.stderr and "install OpenClaw" in result.stderr
+        assert record.path.read_bytes() == before
+
+
+def test_listener_conflict_blocks_interrupted_recovery(tmp_path, guest_commands):
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.8.2")
+    (tmp_path / "starts").touch()
+    report = guest_commands("status", "--details")
+    assert "independent" in report.stdout
+    assert "openclaw --project" not in report.stdout
+
+
+@pytest.mark.parametrize(
+    "issue", ["not listening", "launcher is missing", "service is missing"]
+)
+def test_failed_start_and_missing_launcher_keep_installed_release(
+    tmp_path, guest_commands, issue
+):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "interrupt-runit").touch()
+    install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
+    failed = CliRunner().invoke(app, [*install, "--version", "2026.8.2"])
+    assert failed.exit_code == 1
+    launcher = tmp_path / ".local/bin/openclaw"
+    if issue == "launcher is missing":
+        launcher.unlink()
+    elif issue == "service is missing":
+        (tmp_path / "services/openclaw").rename(tmp_path / "disabled")
+    status = guest_commands("status", "--json")
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["gateway"] == "unhealthy"
+    assert gateway["installed"] is True and gateway["version"] == "2026.8.2"
+    assert issue in gateway["detail"]
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "2026.8.2" in doctor.stdout and "interrupted" not in doctor.stdout
+    assert "logs sandbox" in doctor.stderr
+    assert launcher.exists() == (issue != "launcher is missing")
 
 
 def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, container):

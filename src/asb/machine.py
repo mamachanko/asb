@@ -16,6 +16,7 @@ from asb.setup_output import ssh_identity_conflict
 
 if TYPE_CHECKING:
     from asb.hetzner_delete import HetznerDeletionPlan
+    from asb.openclaw import OpenClawStatus
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 HETZNER_IMAGE = "ubuntu-24.04"
@@ -109,7 +110,7 @@ class ReadinessCheck:
     detail: str
 
 
-type RecoveryAction = Literal["setup", "ssh", "identity", "openclaw"]
+type RecoveryAction = Literal["setup", "ssh", "identity"]
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ class MachineDiagnosis:
     checks: tuple[ReadinessCheck, ...]
     passed: bool
     recovery: tuple[RecoveryAction, ...] = ()
+    openclaw: "OpenClawStatus | None" = None
 
 
 @dataclass(frozen=True)
@@ -373,7 +375,9 @@ def _lock(path: Path, operation: str):
             except BlockingIOError as exc:
                 stream.seek(0)
                 owner = stream.read().strip() or "another operation"
-                raise MachineError(f"Machine inventory is busy: {owner}.") from exc
+                raise MachineError(
+                    f"Machine inventory is busy: {owner}. Wait for it to finish."
+                ) from exc
             try:
                 stream.seek(0)
                 stream.truncate()
@@ -1328,7 +1332,7 @@ def doctor_machine(inventory: Inventory, selector: str) -> MachineDiagnosis:
             return MachineDiagnosis(
                 (*checks, gateway),
                 gateway.passed is not False,
-                ("openclaw",) if runtime.gateway == "unhealthy" else (),
+                openclaw=runtime,
             )
         return MachineDiagnosis(
             tuple(checks),

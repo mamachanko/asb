@@ -220,8 +220,17 @@ def _next_step(
         return asb_command("machine", *project, "shell", *args, "--start")
     if result.readiness == "failed":
         return doctor
-    if runtime.installed is False:
-        return asb_command("openclaw", *project, "install", *args)
+    return gateway_command(runtime, selector, project)
+
+
+def gateway_command(
+    runtime: OpenClawStatus, selector: str | None, project: tuple[str, ...]
+) -> str | None:
+    args = (selector,) if selector else ()
+    if runtime.interrupted or runtime.installed is False:
+        requested = runtime.interrupted.requested if runtime.interrupted else None
+        release = ("--version", requested) if requested else ()
+        return asb_command("openclaw", *project, "install", *args, *release)
     if runtime.gateway == "unhealthy":
         return asb_command("openclaw", *project, "logs", *args)
     return None
