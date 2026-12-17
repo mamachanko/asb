@@ -78,6 +78,7 @@ class _SetupScreen:
         self.spinner = Spinner("dots", style=INFO)
         self.active: _Operation | None = None
         self.confirmed: list[str] = []
+        self.last_completed: str | None = None
         self.active_row = 0
         self.last_size: os.terminal_size | None = None
         self.pending: deque[str] = deque(maxlen=32)
@@ -176,6 +177,7 @@ class _SetupScreen:
         with self.lock:
             assert self.active is not None
             elapsed = int(self.console.get_time() - self.active.started)
+            self.last_completed = label
             self.confirmed.append(f"{label}  {elapsed // 60}:{elapsed % 60:02}")
             self._clear_operation()
 
@@ -208,6 +210,7 @@ class _Display:
         )
         self.active: _Operation | None = None
         self.live: Live | None = None
+        self.last_completed: str | None = None
         self.spinner = Spinner("dots", style="cyan")
 
     def render(self) -> Group:
@@ -260,6 +263,7 @@ class _Display:
 
     def complete(self, label: str) -> None:
         assert self.active is not None
+        self.last_completed = label
         self.active.label = label
         self.finish()
         if not self.interactive:

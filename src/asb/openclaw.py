@@ -4,10 +4,9 @@ import json
 import shlex
 import subprocess
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
-from typing import Literal
+from typing import Literal, Protocol
 
 from asb._guest_openclaw import InstallState, exact_release
 from asb.docker_guest import DockerGuest, UnsupportedContainer, check_guest
@@ -142,28 +141,32 @@ _VERBOSE_ACTIVITY = {
 }
 
 
+class InstallProgress(Protocol):
+    verbose: bool
+
+    def step(self, label: str) -> None: ...
+    def complete(self, label: str) -> None: ...
+    def output(self, line: str, *, immediate: bool = False) -> None: ...
+
+
 def install_openclaw(
     session: GuestSSH | DockerGuest,
     state: InstallState,
     version: str,
-    completed: Callable[[str], None],
-    starting: Callable[[str], None],
-    activity: Callable[[str], None],
-    *,
-    verbose: bool,
+    progress: InstallProgress,
 ) -> ReadinessCheck:
     docker = isinstance(session, DockerGuest)
     if not state.version and state.requested != version:
         stage = f"Recording the requested OpenClaw release {version}"
-        starting(stage)
+        progress.step(f"{stage}…")
         command = _guest_command(
             "prepare", version, state.requested or "", docker=docker
         )
         _run_stage(session, "agent", command, 60, stage)
-        completed(stage)
+        progress.complete(stage)
     if not docker:
         stage = "Enabling the agent user manager at boot"
-        starting(stage)
+        progress.step(f"{stage}…")
         _run_stage(
             session,
             "admin",
@@ -171,30 +174,30 @@ def install_openclaw(
             30,
             stage,
         )
-        completed(stage)
+        progress.complete(stage)
     stage = (
         "Checking the OpenClaw runtime"
         if state.version
         else "Installing the OpenClaw runtime"
     )
-    starting(stage)
+    progress.step(f"{stage}…")
 
     def event(line: str) -> None:
         nonlocal stage
         # The guest emits these transitions only after verifying the runtime
         # under the installation lock. Never forward arbitrary installer output.
         if line in ("asb:check-service", "asb:start-service"):
-            completed(stage)
+            progress.complete(stage)
             stage = (
                 "Checking the running OpenClaw gateway"
                 if line == "asb:check-service"
                 else "Starting the OpenClaw gateway"
             )
-            starting(stage)
+            progress.step(f"{stage}…")
         elif line in _ACTIVITY:
-            activity(_ACTIVITY[line])
-        elif verbose and line in _VERBOSE_ACTIVITY:
-            activity(_VERBOSE_ACTIVITY[line])
+            progress.output(_ACTIVITY[line], immediate=True)
+        elif progress.verbose and line in _VERBOSE_ACTIVITY:
+            progress.output(_VERBOSE_ACTIVITY[line], immediate=True)
 
     command = _guest_command("install", version, docker=docker)
     try:
@@ -202,9 +205,9 @@ def install_openclaw(
     except MachineError as error:
         raise MachineError(f"{stage}: {error}") from error
     _stage_result(stage, result)
-    completed(stage)
+    progress.complete(stage)
     stage = "Verifying the OpenClaw gateway"
-    starting(stage)
+    progress.step(f"{stage}…")
     try:
         status = probe_gateway(session)
         check = status.check()
@@ -214,7 +217,7 @@ def install_openclaw(
         raise MachineError(f"{stage}: {scrub_setup_detail(check.detail)}")
     if status.version != version:
         raise MachineError(f"{stage}: Could not confirm OpenClaw {version}.")
-    completed(stage)
+    progress.complete(stage)
     return ReadinessCheck(check.name, check.passed, scrub_setup_detail(check.detail))
 
 

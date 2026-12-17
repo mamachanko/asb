@@ -35,15 +35,19 @@ def resolve_tag(tag: str) -> str:
     return _tag_release(tag, *fetch_catalogue())
 
 
+def _published(version: object, versions: dict) -> bool:
+    return (
+        isinstance(version, str)
+        and exact_release(version)
+        and isinstance(versions.get(version), dict)
+    )
+
+
 def _tag_release(tag: str, tags: dict, versions: dict) -> str:
     if tag not in tags:
         raise MachineError(f"npm has no OpenClaw {tag} tag.")
     version = tags[tag]
-    if (
-        not isinstance(version, str)
-        or not exact_release(version)
-        or not isinstance(versions.get(version), dict)
-    ):
+    if not _published(version, versions):
         raise MachineError(f"npm returned an invalid OpenClaw {tag} release.")
     if tag == "latest" and "-" in version:
         raise MachineError(f"npm points OpenClaw latest at prerelease {version}.")
@@ -57,21 +61,15 @@ def suggested_releases() -> tuple[list[str], str | None]:
     others = sorted(
         (
             version
-            for version, metadata in versions.items()
-            if isinstance(metadata, dict)
-            and version != latest
+            for version in versions
+            if version != latest
             and "-" not in version
-            and exact_release(version)
+            and _published(version, versions)
         ),
         key=lambda version: tuple(map(int, version.split("."))),
         reverse=True,
     )
     beta = tags.get("beta")
-    if not (
-        isinstance(beta, str)
-        and "-" in beta
-        and exact_release(beta)
-        and isinstance(versions.get(beta), dict)
-    ):
+    if not _published(beta, versions) or "-" not in beta:
         beta = None
     return [latest, *others[:4]], beta

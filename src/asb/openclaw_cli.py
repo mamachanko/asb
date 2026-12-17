@@ -180,12 +180,7 @@ def _install_on(
         label = f"{record.name} ({record.backend.capitalize()}, {record.id})"
     typer.echo(f"Target: {label}", err=True)
     project = ("--project", str(record.root)) if explicit_project else ()
-    last_verified = f"Selected {record.name}"
-
-    def completed(stage: str) -> None:
-        nonlocal last_verified
-        last_verified = stage
-        progress.complete(stage)
+    progress = None
 
     def retry() -> str:
         return recovery_command(
@@ -216,7 +211,7 @@ def _install_on(
                     raise MachineError(
                         f"Starting {record.name}: {error}\nRetry: {retry()}"
                     ) from error
-                completed(stage)
+                progress.complete(stage)
             stage = "Checking OpenClaw ownership and agent access"
             progress.step(stage)
             session = openclaw_session(record)
@@ -226,7 +221,7 @@ def _install_on(
                 )
             installation = inspect_install(session)
             installed = installation.version
-            completed(stage)
+            progress.complete(stage)
             if version in TAGS:
                 tag = version
                 if installation.requested:
@@ -269,15 +264,7 @@ def _install_on(
                     )
             while True:
                 try:
-                    check = install_openclaw(
-                        session,
-                        installation,
-                        version,
-                        completed,
-                        lambda stage: progress.step(f"{stage}…"),
-                        lambda detail: progress.output(detail, immediate=True),
-                        verbose=verbose,
-                    )
+                    check = install_openclaw(session, installation, version, progress)
                     break
                 except MachineError as error:
                     progress.fail()
@@ -303,6 +290,9 @@ def _install_on(
                         failure=f"{error}\nRetry: {retry()}",
                     )
     except (KeyboardInterrupt, typer.Abort) as error:
+        last_verified = (
+            progress and progress.last_completed
+        ) or f"Selected {record.name}"
         raise _Interrupted(
             f"Interrupted. Last verified: {last_verified}.\n"
             f"Remote work may continue. Wait for it to finish.\nRetry: {retry()}"
