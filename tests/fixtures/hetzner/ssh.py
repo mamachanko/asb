@@ -188,6 +188,15 @@ else:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
+    elif command.endswith(" preflight"):
+        assert role == "agent"
+        print(json.dumps({"version": "2026.11.12"}))
+    elif command.endswith("loginctl enable-linger agent"):
+        assert role == "admin"
+        if state.get("fail_linger"):
+            time.sleep(1.3)
+            print("token=private-credential", file=sys.stderr)
+            sys.exit(1)
     elif command.endswith((" observe", " status")):
         assert role == "agent"
         record("gateway")

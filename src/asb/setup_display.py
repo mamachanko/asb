@@ -126,10 +126,12 @@ class _SetupScreen:
         space = max(1, height - 1)
         if space >= 4:
             rows.extend([heading(self.title), Text()])
-        footer = [hints(("Ctrl+C", "Pause setup"))] if space >= 8 else []
+        footer = [hints(("Ctrl+C", "Interrupt"))] if space >= 8 else []
         available = space - len(rows) - len(footer) - 1
         for label in self.confirmed[max(0, len(self.confirmed) - available) :]:
             rows.append(Text.assemble(("  ✓  ", GOOD), (label, INK)))
+        if self.active is None:
+            return rows
         self.active_row = len(rows)
         rows.append(self._active_line())
         room = space - len(rows) - len(footer)
@@ -173,11 +175,18 @@ class _SetupScreen:
             assert self.active is not None
             elapsed = int(self.console.get_time() - self.active.started)
             self.confirmed.append(f"{label}  {elapsed // 60}:{elapsed % 60:02}")
-            self.active = None
+            self._clear_operation()
 
     def fail(self) -> None:
         with self.lock:
-            self.active = None
+            self._clear_operation()
+
+    def _clear_operation(self) -> None:
+        self.active = None
+        self.pending.clear()
+        self.activity.clear()
+        size = output_size()
+        draw_frame(self.console, self._rows(size.lines), size)
 
     def __enter__(self) -> "_SetupScreen":
         self.thread.start()
@@ -243,6 +252,8 @@ class _Display:
         pass
 
     def complete(self, label: str) -> None:
+        assert self.active is not None
+        self.active.label = label
         self.finish()
         if not self.interactive:
             typer.echo(f"Completed: {label}", err=True)

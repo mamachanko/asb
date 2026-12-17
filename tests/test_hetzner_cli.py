@@ -3846,3 +3846,45 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
         assert b"\x1b[?25h" in terminal.output
         assert b"\x1b[?1049l" in terminal.output
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+
+
+def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(
+    ready_hetzner,
+):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), "fail_linger": True}))
+    with asb.dashboard(
+        "install", "sandbox", "--version", "2026.11.12", group="openclaw"
+    ) as terminal:
+        terminal.wait_for("✓ Checking OpenClaw ownership", "at boot", "0:01")
+        terminal.wait_for("✗ Enabling the agent user manager", "Retry:")
+        assert terminal.process.wait(timeout=5) == 1
+        assert b"private-credential" not in terminal.output
+        assert b"gateway is ready" not in terminal.output
+        assert b"\x1b[?25h" in terminal.output
+
+
+def test_text_install_has_plain_progress_and_no_screen(docker_install):
+    with docker_install(term="dumb") as terminal:
+        terminal.wait_for(
+            "Completed: Verifying the OpenClaw gateway", "gateway is ready."
+        )
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b" not in terminal.output
+
+
+def test_redirected_install_result_is_separate_from_plain_progress(docker_install):
+    with docker_install("--version", "2026.11.12", capture_stdout=True) as terminal:
+        terminal.wait_for("Completed: Verifying the OpenClaw gateway")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 0
+        assert len(stdout.splitlines()) == 1
+        assert b"gateway is ready" in stdout
+        assert b"gateway is ready" not in terminal.output
+        assert b"\x1b" not in terminal.output + stdout
+
+
+def test_guided_progress_confirms_the_independent_gateway_check(docker_install):
+    with docker_install(width=80, height=18) as terminal:
+        terminal.wait_for("✓  Verifying the OpenClaw gateway")

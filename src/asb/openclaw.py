@@ -24,6 +24,7 @@ from asb.hetzner_provision import (
     running_guest_session,
 )
 from asb.machine import MachineError, MachineRecord, ReadinessCheck
+from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
 
@@ -40,6 +41,7 @@ def openclaw_session(record: MachineRecord) -> GuestSSH | DockerGuest | None:
 def start_for_install(record: MachineRecord) -> None:
     if record.backend == "docker":
         check_guest(record, start=True)
+        check_guest(record)
         return
     token = cloud_token()
     server = get_owned_server(record, token)
@@ -91,7 +93,9 @@ def _run_stage(
     except MachineError as error:
         raise MachineError(f"{stage}: {error}") from error
     if result.returncode:
-        detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
+        detail = scrub_setup_detail(
+            result.stderr.strip() or result.stdout.strip()
+        ).splitlines()
         reason = detail[-1] if detail else f"exit status {result.returncode}"
         raise MachineError(f"{stage}: {reason}")
     return result.stdout
@@ -153,13 +157,16 @@ def install_openclaw(
     stage = "Verifying the OpenClaw gateway"
     starting(stage)
     try:
-        check = probe_gateway(session).check()
+        status = probe_gateway(session)
+        check = status.check()
     except MachineError as error:
         raise MachineError(f"{stage}: {error}") from error
     if check.passed is not True:
-        raise MachineError(f"{stage}: {check.detail}")
+        raise MachineError(f"{stage}: {scrub_setup_detail(check.detail)}")
+    if status.version != version:
+        raise MachineError(f"{stage}: Could not confirm OpenClaw {version}.")
     completed(stage)
-    return check
+    return ReadinessCheck(check.name, check.passed, scrub_setup_detail(check.detail))
 
 
 @dataclass(frozen=True)
