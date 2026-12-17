@@ -25,10 +25,18 @@ else:
     elif command == ["container", "inspect", container["Id"]]:
         time.sleep(container.get("delay", 0))
         print(json.dumps([container]))
+    elif command == ["container", "start", container["Id"]]:
+        assert container["State"]["Status"] == "exited"
+        container["State"]["Status"] = "running"
+        (root / "docker-status.json").write_text(json.dumps(container))
+        print(container["Id"])
     elif command[0] == "exec":
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-1].endswith(" preflight docker") and container.get("fresh"):
+            print(json.dumps({"version": None}))
+            sys.exit(0)
         if command[-1].endswith(" install docker 2026.11.12"):
             for _ in range(100):
                 if not (root / "hold-install").exists():

@@ -3987,3 +3987,96 @@ def test_redirected_install_result_is_separate_from_plain_progress(docker_instal
 def test_guided_progress_confirms_the_independent_gateway_check(docker_install):
     with docker_install(width=80, height=18) as terminal:
         terminal.wait_for("✓  Verifying the OpenClaw gateway")
+
+
+def test_approve_start_before_discovery_and_cancel_without_install(
+    tmp_path, docker_install
+):
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data.update(State={"Status": "exited"}, fresh=True)
+    state.write_text(json.dumps(data))
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with docker_install(width=80, height=18) as terminal:
+        terminal.wait_for("▸ Cancel", "inspect", "leaves it running", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"
+    assert " exec" not in (tmp_path / "provider-requests").read_text()
+    with docker_install(width=80, height=18) as terminal:
+        terminal.wait_for("▸ Cancel", frame=True)
+        terminal.send(b"\x1b[B\r")
+        terminal.wait_for("✓  Starting", "✓  Checking OpenClaw ownership")
+        terminal.wait_for("Fetching OpenClaw releases")
+        terminal.wait_for("▸ 2026.11.12 · Latest stable", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"Recording the requested" not in terminal.output
+        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert b"\x1b[?1049l" in terminal.output
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+    assert json.loads(state.read_text())["State"]["Status"] == "running"
+
+
+def test_ci_terminal_selects_machine_for_explicit_version_in_plain_text(
+    status_inventory, docker_install
+):
+    asb, _, docker, _ = status_inventory
+    asb.environment["CI"] = "true"
+    copy = json.loads(docker.path.read_text())
+    copy.update(name="zulu", id="e" * 32)
+    docker.path.with_name(copy["id"] + ".json").write_text(json.dumps(copy))
+    with asb.dashboard(
+        "--project",
+        str(docker.root),
+        "install",
+        "--version",
+        "2026.11.12",
+        group="openclaw",
+    ) as terminal:
+        terminal.wait_for("1. stopped", "2. zulu", "Machine")
+        terminal.send(b"1\n")
+        terminal.wait_for("gateway is ready.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b" not in terminal.output
+
+
+def test_offline_picker_accepts_a_pasted_release_after_resize(
+    tmp_path, status_inventory, docker_install
+):
+    asb, _, docker, _ = status_inventory
+    state = tmp_path / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "fresh": True}))
+    with asb.dashboard(
+        "--project", str(docker.root), "install", group="openclaw", width=152, height=44
+    ) as terminal:
+        terminal.wait_for("Could not fetch", "▸ Retry", frame=True)
+        position = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for("Enter an exact version", frame=True, from_byte=position)
+        terminal.click("Enter an exact version")
+        terminal.wait_for("Exact OpenClaw version", frame=True)
+        (tmp_path / "npm.json").write_text(
+            json.dumps(
+                {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+            )
+        )
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ Retry", frame=True)
+        terminal.click("Enter an exact version")
+        terminal.wait_for("Exact OpenClaw version", frame=True)
+        terminal.send(b"x\r")
+        terminal.wait_for("Enter an exact release", frame=True)
+        terminal.send(b"\x7f\x1b[200~2026.11.12\n\x1b[201~")
+        terminal.wait_for("Exact OpenClaw version", "2026.11.12", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Recording the requested OpenClaw release 2026.11.12")
+        terminal.wait_for("✓  Verifying the OpenClaw gateway")
+        assert b"\x1b[?2004l" in terminal.output
+        assert b"Choose a machine" not in terminal.output

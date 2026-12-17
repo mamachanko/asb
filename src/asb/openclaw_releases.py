@@ -32,7 +32,10 @@ def fetch_catalogue() -> tuple[dict, dict]:
 
 
 def resolve_tag(tag: str) -> str:
-    tags, versions = fetch_catalogue()
+    return _tag_release(tag, *fetch_catalogue())
+
+
+def _tag_release(tag: str, tags: dict, versions: dict) -> str:
     if tag not in tags:
         raise MachineError(f"npm has no OpenClaw {tag} tag.")
     version = tags[tag]
@@ -45,3 +48,30 @@ def resolve_tag(tag: str) -> str:
     if tag == "latest" and "-" in version:
         raise MachineError(f"npm points OpenClaw latest at prerelease {version}.")
     return version
+
+
+def suggested_releases() -> tuple[list[str], str | None]:
+    """Return up to five stable releases (npm latest first) and the beta."""
+    tags, versions = fetch_catalogue()
+    latest = _tag_release("latest", tags, versions)
+    others = sorted(
+        (
+            version
+            for version, metadata in versions.items()
+            if isinstance(metadata, dict)
+            and version != latest
+            and "-" not in version
+            and exact_release(version)
+        ),
+        key=lambda version: tuple(map(int, version.split("."))),
+        reverse=True,
+    )
+    beta = tags.get("beta")
+    if not (
+        isinstance(beta, str)
+        and "-" in beta
+        and exact_release(beta)
+        and isinstance(versions.get(beta), dict)
+    ):
+        beta = None
+    return [latest, *others[:4]], beta

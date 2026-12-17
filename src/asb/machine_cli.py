@@ -669,6 +669,7 @@ def _choose_machine(
     candidates: list[MachineRecord],
     *,
     options: tuple[str, ...] = (),
+    visual: bool = True,
     inventory: Inventory | None = None,
 ) -> MachineRecord:
     if len(candidates) == 1:
@@ -685,7 +686,7 @@ def _choose_machine(
             typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
-    if supports_interactive_screen():
+    if visual and supports_interactive_screen():
         title = {
             "shell": "Open admin shell" if "--admin" in options else "Open agent shell",
             "doctor": "Check a machine",

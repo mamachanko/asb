@@ -441,7 +441,7 @@ def test_interrupted_boot_setup_keeps_release_and_start_authorization(
 
 
 def test_guided_retry_can_correct_an_incomplete_release(
-    verified_machine, simulated_agent, monkeypatch
+    verified_machine, simulated_agent, monkeypatch, npm
 ):
     from asb import machine_cli
 
@@ -450,15 +450,16 @@ def test_guided_retry_can_correct_an_incomplete_release(
     command = ["openclaw", "--project", str(record.root), "install", record.name]
     failure = simulated_agent / "fail-installer"
     failure.touch()
-    failed = runner.invoke(app, command, input="2026.99.99\n3\n")
+    failed = runner.invoke(app, command, input="3\n2026.99.99\n3\n")
     assert failed.exit_code == 1, failed.output
     assert "Retry 2026.99.99" in failed.output
     assert "Choose another release" in failed.output
     assert "Finish" in failed.output
     failure.unlink()
-    corrected = runner.invoke(app, command, input="2\n2026.11.3-beta.1\n")
+    corrected = runner.invoke(app, command, input="2\n2\n")
     assert corrected.exit_code == 0, corrected.output
-    assert "2026.11.3-beta.1" in corrected.stdout
+    assert "Latest beta" in corrected.output
+    assert "2026.12.1-beta.2" in corrected.stdout
     assert "2026.99.99" in corrected.output
     again = runner.invoke(app, command)
     assert again.exit_code == 0, again.output
@@ -827,14 +828,16 @@ def test_fresh_script_requires_release(verified_machine, simulated_agent):
 
 
 def test_terminal_install_uses_sole_machine(
-    verified_machine, simulated_agent, monkeypatch
+    verified_machine, simulated_agent, monkeypatch, npm
 ):
     from asb import machine_cli
 
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     record, *_ = verified_machine
     result = runner.invoke(
-        app, ["openclaw", "--project", str(record.root), "install"], input="2026.8.9\n"
+        app,
+        ["openclaw", "--project", str(record.root), "install"],
+        input="3\n2026.8.9\n",
     )
     assert result.exit_code == 0, result.output
     assert "2026.8.9" in result.stdout.splitlines()[-1]
@@ -1224,3 +1227,51 @@ def test_latest_cannot_silently_install_a_prerelease(
     assert result.exit_code == 1, result.output
     assert "latest" in result.stderr and "prerelease" in result.stderr
     assert not (simulated_agent / ".openclaw").exists()
+
+
+def test_terminal_suggests_five_stable_releases_and_a_separate_beta(
+    verified_machine, simulated_agent, npm, monkeypatch
+):
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    record, *_ = verified_machine
+    npm["versions"].update(
+        {f"2026.11.{suffix}": {} for suffix in ("9", "8", "7", "11", "10", "13-rc.1")}
+    )
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, command, input="6\n")
+    assert result.exit_code == 0, result.output
+    assert "1. 2026.11.12 · Latest stable" in result.output
+    assert "2. 2026.11.11" in result.output
+    assert "5. 2026.11.8" in result.output
+    assert "2026.11.7" not in result.output and "2026.11.13-rc.1" not in result.output
+    assert "6. 2026.12.1-beta.2 · Latest beta" in result.output
+    assert "2026.12.1-beta.2" in result.stdout.splitlines()[-1]
+
+
+def test_terminal_can_retry_offline_catalogue_and_omit_missing_beta(
+    verified_machine, simulated_agent, npm, monkeypatch
+):
+    from urllib import request
+
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    record, *_ = verified_machine
+    del npm["dist-tags"]["beta"]
+    online = request.urlopen
+
+    def initially_offline(req, *, timeout):
+        if req.full_url == "https://registry.npmjs.org/openclaw":
+            monkeypatch.setattr(request, "urlopen", online)
+            raise OSError("offline")
+        return online(req, timeout=timeout)
+
+    monkeypatch.setattr(request, "urlopen", initially_offline)
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, command, input="1\n\n")
+    assert result.exit_code == 0, result.output
+    assert "Retry" in result.output and "Enter an exact version" in result.output
+    assert "Latest beta" not in result.output
+    assert "2026.11.12" in result.stdout.splitlines()[-1]
