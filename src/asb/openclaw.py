@@ -176,11 +176,15 @@ class OpenClawStatus:
     gateway: str
     detail: str
     access_issue: Literal["identity", "ssh", "access"] | None = None
+    interrupted: InstallState | None = None
 
     def check(self) -> ReadinessCheck:
         if self.installed is False:
             return ReadinessCheck(GATEWAY, None, self.detail)
-        return ReadinessCheck(GATEWAY, self.gateway == "healthy", self.detail)
+        detail = self.detail
+        if self.gateway == "unhealthy" and self.version:
+            detail += f" · OpenClaw {self.version} installed"
+        return ReadinessCheck(GATEWAY, self.gateway == "healthy", detail)
 
 
 def _unknown(detail: str) -> OpenClawStatus:
@@ -205,16 +209,31 @@ def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
         detail = response["detail"]
         if (
             (installed is not None and type(installed) is not bool)
-            or (version is not None and not isinstance(version, str))
+            or (
+                version is not None
+                and (not isinstance(version, str) or not exact_release(version))
+            )
             or (installed and type(passed) is not bool)
             or (not installed and (version is not None or passed is not None))
             or not isinstance(detail, str)
         ):
             raise ValueError
+        if "requested" in response:
+            requested = response["requested"]
+            if installed is not None or (
+                requested is not None
+                and (not isinstance(requested, str) or not exact_release(requested))
+            ):
+                raise ValueError
+            return OpenClawStatus(
+                None,
+                None,
+                "unknown",
+                detail,
+                interrupted=InstallState(requested=requested),
+            )
     except (KeyError, TypeError, ValueError):
         return _unknown("Invalid gateway check response.")
-    if installed is None:
-        return _unknown(detail)
     health = {True: "healthy", False: "unhealthy", None: "unknown"}[passed]
     return OpenClawStatus(installed, version, health, detail)
 

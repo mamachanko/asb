@@ -23,7 +23,7 @@ from asb.machine import (
     RecoveryAction,
     _save,
 )
-from asb.openclaw import GATEWAY, probe_gateway
+from asb.openclaw import GATEWAY, OpenClawStatus, probe_gateway
 
 _SSH = "SSH as agent"
 _HOST = "Host"
@@ -43,8 +43,11 @@ class HetznerVisit:
     ssh_unreachable: bool = False
     ssh_identity_conflict: bool = False
     save_error: str | None = None
-    gateway_absent: bool = False
-    gateway_unhealthy: bool = False
+    openclaw: OpenClawStatus | None = None
+
+    @property
+    def gateway_absent(self) -> bool:
+        return self.openclaw is not None and self.openclaw.installed is False
 
     @property
     def checks(self) -> tuple[ReadinessCheck, ...]:
@@ -188,8 +191,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     visit = replace(
         visit,
         gateway=runtime.check(),
-        gateway_absent=runtime.installed is False,
-        gateway_unhealthy=runtime.gateway == "unhealthy",
+        openclaw=runtime,
         checked_at=checked_at,
     )
     if visit.host.passed and (not record.reboot_pending or visit.agent.passed):
@@ -215,9 +217,12 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
         recovery.append("ssh")
     elif not record.setup_complete:
         recovery.append("setup")
-    if visit.gateway_unhealthy:
-        recovery.append("openclaw")
-    return MachineDiagnosis(checks, passed, tuple(recovery))
+    runtime = (
+        visit.openclaw
+        if not recovery and visit.host.passed and visit.agent.passed
+        else None
+    )
+    return MachineDiagnosis(checks, passed, tuple(recovery), runtime)
 
 
 def run_hetzner_command(

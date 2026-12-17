@@ -201,6 +201,15 @@ else:
         assert role == "agent"
         record("gateway")
         gateway = state.get("gateway")
+        if gateway == "simulate":
+            _, _, program, *args = shlex.split(command)
+            program = program.replace("/home/agent", str(fixture))
+            simulation = (Path(os.environ["PYTHONPATH"]) / "openclaw.py").read_text()
+            os.environ["HOME"] = str(fixture)
+            os.execv(
+                sys.executable,
+                [sys.executable, "-c", simulation + "\n" + program, *args],
+            )
         if gateway == "inaccessible":
             sys.exit(1)
         passed = None if gateway == "absent" else gateway != "failed"

@@ -2072,6 +2072,32 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     assert status["provider_id"] == "914"
 
 
+def test_doctor_guides_interrupted_install(ready_hetzner):
+    import fcntl
+
+    asb, cloud, guest, machine_id = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "gateway": "simulate"})
+    )
+    runtime = cloud.parent / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.8.2-beta.4")
+    lock = cloud.parent / ".local/share/asb/openclaw/install.lock"
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        code, stdout, stderr = asb("doctor", machine_id)
+        assert code == 1 and "Wait" in stdout, stdout + stderr
+        assert "openclaw install" not in stderr
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1 and "interrupted" in stdout, stdout + stderr
+    assert "openclaw install sandbox --version 2026.8.2-beta.4" in stderr
+    code, report, _ = asb("status", machine_id, answers="")
+    assert code == 0 and "Running" in report
+    assert "requested 2026.8.2-beta.4" in report
+    assert "openclaw install sandbox --version 2026.8.2-beta.4" in report
+
+
 def test_doctor_does_not_suggest_install_on_gateway_access_failure(ready_hetzner):
     asb, _, guest, machine_id = ready_hetzner
     ready = json.loads(guest.read_text())
