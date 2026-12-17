@@ -228,10 +228,13 @@ class Workload:
                 self._record_service(self.unit)
                 self.pending.unlink()
             if listening:
+                print("asb:check-service", flush=True)
+                print("asb:listener", flush=True)
                 group = self.service_group()
                 if not self.launcher.exists():
                     self._verify_listener(group)
                     self._link_launcher()
+                print("asb:health", flush=True)
                 self.verify_gateway(group)
                 return state
             if installed is None:
@@ -242,6 +245,7 @@ class Workload:
                 raise WorkloadError(f"Expected OpenClaw {version}, got {reported}.")
             if installed is None:
                 self._record_install(f"installed {reported}")
+            print("asb:start-service", flush=True)
             self._configure()
             self.activate()
             return InstallState(version=reported)
@@ -326,6 +330,7 @@ class Workload:
         # Keep the official versioned installer and its shared policy together.
         with tempfile.TemporaryDirectory(prefix="asb-openclaw-") as directory:
             for filename, expected in _INSTALLER_CHECKSUMS.items():
+                print(f"asb:download:{filename}", flush=True)
                 source = (
                     "https://raw.githubusercontent.com/openclaw/openclaw/"
                     f"{_INSTALLER_REVISION}/scripts/{filename}"
@@ -356,6 +361,8 @@ class Workload:
                     raise WorkloadError(
                         f"OpenClaw installer checksum mismatch ({filename})."
                     )
+                print(f"asb:verified:{filename}", flush=True)
+            print("asb:npm", flush=True)
             result = subprocess.run(
                 [
                     "/bin/bash",
@@ -401,6 +408,7 @@ class Workload:
     def start_service(self) -> str | None:
         if not self.unit.exists():
             self.receipt.unlink(missing_ok=True)
+            print("asb:systemd-install", flush=True)
             self.pending.touch()
             _run(self.launcher, "gateway", "install", timeout=90)
             if self.unit.is_symlink() or not self.unit.is_file():
@@ -413,6 +421,7 @@ class Workload:
         if service.get("ActiveState") == "active":
             return None
         try:
+            print("asb:systemd-start", flush=True)
             _run(self.launcher, "gateway", "start", timeout=90)
         except subprocess.TimeoutExpired:
             # The systemd job can outlive the client that submitted it.
@@ -421,6 +430,7 @@ class Workload:
 
     def activate(self) -> None:
         start_warning = self.start_service()
+        print("asb:health", flush=True)
         deadline = time.monotonic() + 90
         while True:
             try:
@@ -611,11 +621,13 @@ class RunitWorkload(Workload):
     def start_service(self) -> None:
         service = self.unit.parent
         if not self.unit.exists():
+            print("asb:runit-install", flush=True)
             self._create_service(service)
         for _ in range(15):
             if (service / "supervise/ok").exists():
                 break
             time.sleep(1)
+        print("asb:runit-start", flush=True)
         _run("/usr/bin/sv", "up", service, timeout=15)
 
     def service_group(self) -> str:

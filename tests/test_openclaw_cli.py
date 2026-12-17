@@ -143,7 +143,7 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     active = False
     installs = 0
 
-    def guest(ssh, user, command, *, timeout=30):
+    def guest(ssh, user, command, *, timeout=30, output=None):
         nonlocal installs, active
         assert ssh.address == "192.0.2.19"
         assert ssh.host_public_key == public_key
@@ -159,6 +159,7 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
             assert "enable-linger" in command
         elif operation == "install":
             installs += 1
+            output("asb:start-service")
             assert user == "agent"
             if fail_activation:
                 return CompletedProcess(
@@ -192,9 +193,9 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
     )
     assert failed.exit_code == 1, repr(failed.exception)
     assert "Gateway service failed to start." in failed.stderr
-    assert "Installing and starting OpenClaw…" in failed.stderr
+    assert "Starting the OpenClaw gateway…" in failed.stderr
     assert "Completed: Checking OpenClaw ownership" in failed.stderr
-    assert "Installing and starting OpenClaw: Gateway service failed" in failed.stderr
+    assert "Starting the OpenClaw gateway: Gateway service failed" in failed.stderr
     assert (
         f"openclaw --project {shlex.quote(str(tmp_path))} logs {record.id}"
         in failed.stderr
@@ -226,7 +227,7 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
 
     from asb.hetzner_guest import GuestSSH
 
-    def guest(ssh, user, command, *, timeout):
+    def guest(ssh, user, command, *, timeout, output=None):
         if user == "admin":
             assert command.endswith("loginctl enable-linger agent")
             if (tmp_path / "interrupt-boot").exists():
@@ -236,7 +237,7 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
         assert user == "agent"
         if command == "true":
             return subprocess.CompletedProcess(command, 0, "", "")
-        return openclaw_guest(command)
+        return openclaw_guest(command, output)
 
     monkeypatch.setattr(GuestSSH, "run", guest)
     return tmp_path
@@ -273,6 +274,19 @@ def test_install_checks_native_gateway(verified_machine, simulated_agent):
     assert result.exit_code == 0, result.output
     assert "OpenClaw gateway is ready" in result.stdout
     assert "2026.11.3-beta.1" in result.stdout
+    activity = [
+        "Downloading install-cli.sh",
+        "Installing runtime with npm",
+        "Completed: Installing the OpenClaw runtime",
+        "Starting the OpenClaw gateway",
+        "Waiting for gateway health",
+        "Completed: Starting the OpenClaw gateway",
+        "Verifying the OpenClaw gateway",
+    ]
+    positions = [result.stderr.index(line) for line in activity]
+    assert positions == sorted(positions)
+    assert "Downloading" not in result.stdout
+    assert "Verified install-cli.sh checksum" not in result.stderr
     assert (simulated_agent / ".local/bin/openclaw").is_file()
     assert (simulated_agent / ".config/systemd/user/openclaw-gateway.service").is_file()
     assert (simulated_agent / "health").exists()
@@ -340,9 +354,12 @@ def test_repeat_install_keeps_healthy_version_and_process(
     refused = runner.invoke(app, [*command, "--version", "2026.11.12"])
     assert refused.exit_code == 1
     assert "2026.10.1" in refused.stderr
-    second = runner.invoke(app, command)
+    second = runner.invoke(app, [*command, "--verbose"])
     assert second.exit_code == 0, second.output
     assert "2026.10.1" in second.stdout
+    assert "Checking the running OpenClaw gateway" in second.stderr
+    assert "Checking service ownership of the listener" in second.stderr
+    assert "Starting the OpenClaw gateway" not in second.stderr
     assert config.read_bytes() == original
     assert (simulated_agent / "starts").stat().st_mtime_ns == started
 
@@ -380,6 +397,7 @@ def test_runtime_version_mismatch_is_not_completion(verified_machine, simulated_
     failed = runner.invoke(app, [*command, "--version", "2026.6.1"])
     assert failed.exit_code == 1
     assert "Expected OpenClaw 2026.6.1, got 2026.1.1" in failed.stderr
+    assert "Completed: Installing the OpenClaw runtime" not in failed.stderr
     assert not (simulated_agent / "starts").exists()
     status = runner.invoke(
         app, ["machine", "--project", str(record.root), "status", record.name, "--json"]
@@ -441,7 +459,7 @@ def test_interrupted_boot_setup_keeps_release_and_start_authorization(
 
 
 def test_guided_retry_can_correct_an_incomplete_release(
-    verified_machine, simulated_agent, monkeypatch
+    verified_machine, simulated_agent, monkeypatch, npm
 ):
     from asb import machine_cli
 
@@ -450,15 +468,16 @@ def test_guided_retry_can_correct_an_incomplete_release(
     command = ["openclaw", "--project", str(record.root), "install", record.name]
     failure = simulated_agent / "fail-installer"
     failure.touch()
-    failed = runner.invoke(app, command, input="2026.99.99\n3\n")
+    failed = runner.invoke(app, command, input="3\n2026.99.99\n3\n")
     assert failed.exit_code == 1, failed.output
     assert "Retry 2026.99.99" in failed.output
     assert "Choose another release" in failed.output
     assert "Finish" in failed.output
     failure.unlink()
-    corrected = runner.invoke(app, command, input="2\n2026.11.3-beta.1\n")
+    corrected = runner.invoke(app, command, input="2\n2\n")
     assert corrected.exit_code == 0, corrected.output
-    assert "2026.11.3-beta.1" in corrected.stdout
+    assert "Latest beta" in corrected.output
+    assert "2026.12.1-beta.2" in corrected.stdout
     assert "2026.99.99" in corrected.output
     again = runner.invoke(app, command)
     assert again.exit_code == 0, again.output
@@ -516,8 +535,9 @@ def test_retry_partial_runtime(verified_machine, simulated_agent):
     command = ["openclaw", "--project", str(record.root), "install", record.name]
     failure = simulated_agent / "fail-installer"
     failure.touch()
-    failed = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    failed = runner.invoke(app, [*command, "--version", "2026.11.12", "--verbose"])
     assert failed.exit_code == 1
+    assert "Verified install-cli.sh checksum" in failed.stderr
     assert "installer exited with 8" in failed.stderr
     assert f"install {record.id} --version 2026.11.12" in failed.stderr
     assert "Inspect logs:" not in failed.stderr
@@ -827,14 +847,16 @@ def test_fresh_script_requires_release(verified_machine, simulated_agent):
 
 
 def test_terminal_install_uses_sole_machine(
-    verified_machine, simulated_agent, monkeypatch
+    verified_machine, simulated_agent, monkeypatch, npm
 ):
     from asb import machine_cli
 
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
     record, *_ = verified_machine
     result = runner.invoke(
-        app, ["openclaw", "--project", str(record.root), "install"], input="2026.8.9\n"
+        app,
+        ["openclaw", "--project", str(record.root), "install"],
+        input="3\n2026.8.9\n",
     )
     assert result.exit_code == 0, result.output
     assert "2026.8.9" in result.stdout.splitlines()[-1]
@@ -1224,3 +1246,51 @@ def test_latest_cannot_silently_install_a_prerelease(
     assert result.exit_code == 1, result.output
     assert "latest" in result.stderr and "prerelease" in result.stderr
     assert not (simulated_agent / ".openclaw").exists()
+
+
+def test_terminal_suggests_five_stable_releases_and_a_separate_beta(
+    verified_machine, simulated_agent, npm, monkeypatch
+):
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    record, *_ = verified_machine
+    npm["versions"].update(
+        {f"2026.11.{suffix}": {} for suffix in ("9", "8", "7", "11", "10", "13-rc.1")}
+    )
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, command, input="6\n")
+    assert result.exit_code == 0, result.output
+    assert "1. 2026.11.12 · Latest stable" in result.output
+    assert "2. 2026.11.11" in result.output
+    assert "5. 2026.11.8" in result.output
+    assert "2026.11.7" not in result.output and "2026.11.13-rc.1" not in result.output
+    assert "6. 2026.12.1-beta.2 · Latest beta" in result.output
+    assert "2026.12.1-beta.2" in result.stdout.splitlines()[-1]
+
+
+def test_terminal_can_retry_offline_catalogue_and_omit_missing_beta(
+    verified_machine, simulated_agent, npm, monkeypatch
+):
+    from urllib import request
+
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    record, *_ = verified_machine
+    del npm["dist-tags"]["beta"]
+    online = request.urlopen
+
+    def initially_offline(req, *, timeout):
+        if req.full_url == "https://registry.npmjs.org/openclaw":
+            monkeypatch.setattr(request, "urlopen", online)
+            raise OSError("offline")
+        return online(req, timeout=timeout)
+
+    monkeypatch.setattr(request, "urlopen", initially_offline)
+    command = ["openclaw", "--project", str(record.root), "install", record.name]
+    result = runner.invoke(app, command, input="1\n\n")
+    assert result.exit_code == 0, result.output
+    assert "Retry" in result.output and "Enter an exact version" in result.output
+    assert "Latest beta" not in result.output
+    assert "2026.11.12" in result.stdout.splitlines()[-1]

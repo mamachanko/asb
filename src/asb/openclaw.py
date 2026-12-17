@@ -92,10 +92,12 @@ def _run_stage(
         result = session.run(user, command, timeout=timeout)
     except MachineError as error:
         raise MachineError(f"{stage}: {error}") from error
+    return _stage_result(stage, result)
+
+
+def _stage_result(stage: str, result: subprocess.CompletedProcess[str]) -> str:
     if result.returncode:
-        detail = scrub_setup_detail(
-            result.stderr.strip() or result.stdout.strip()
-        ).splitlines()
+        detail = scrub_setup_detail(result.stderr.strip()).splitlines()
         reason = detail[-1] if detail else f"exit status {result.returncode}"
         raise MachineError(f"{stage}: {reason}")
     return result.stdout
@@ -121,12 +123,32 @@ def inspect_install(session: GuestSSH | DockerGuest) -> InstallState:
         ) from error
 
 
+_ACTIVITY = {
+    "asb:download:install-cli.sh": "Downloading install-cli.sh",
+    "asb:download:install-policy.sh": "Downloading install-policy.sh",
+    "asb:npm": "Installing runtime with npm",
+    "asb:health": "Waiting for gateway health",
+    "asb:systemd-start": "Starting the systemd user service",
+    "asb:runit-start": "Starting the runit service",
+}
+_VERBOSE_ACTIVITY = {
+    "asb:listener": "Checking service ownership of the listener",
+    "asb:verified:install-cli.sh": "Verified install-cli.sh checksum",
+    "asb:verified:install-policy.sh": "Verified install-policy.sh checksum",
+    "asb:systemd-install": "Installing the systemd user service",
+    "asb:runit-install": "Installing the runit service",
+}
+
+
 def install_openclaw(
     session: GuestSSH | DockerGuest,
     state: InstallState,
     version: str,
     completed: Callable[[str], None],
     starting: Callable[[str], None],
+    activity: Callable[[str], None],
+    *,
+    verbose: bool,
 ) -> ReadinessCheck:
     docker = isinstance(session, DockerGuest)
     if not state.version and state.requested != version:
@@ -148,11 +170,36 @@ def install_openclaw(
             stage,
         )
         completed(stage)
-    stage = "Installing and starting OpenClaw"
-    starting(stage)
-    _run_stage(
-        session, "agent", _guest_command("install", version, docker=docker), 1300, stage
+    stage = (
+        "Checking the OpenClaw runtime"
+        if state.version
+        else "Installing the OpenClaw runtime"
     )
+    starting(stage)
+
+    def event(line: str) -> None:
+        nonlocal stage
+        # The guest emits these transitions only after verifying the runtime
+        # under the installation lock. Never forward arbitrary installer output.
+        if line in ("asb:check-service", "asb:start-service"):
+            completed(stage)
+            stage = (
+                "Checking the running OpenClaw gateway"
+                if line == "asb:check-service"
+                else "Starting the OpenClaw gateway"
+            )
+            starting(stage)
+        elif line in _ACTIVITY:
+            activity(_ACTIVITY[line])
+        elif verbose and line in _VERBOSE_ACTIVITY:
+            activity(_VERBOSE_ACTIVITY[line])
+
+    command = _guest_command("install", version, docker=docker)
+    try:
+        result = session.run("agent", command, timeout=1300, output=event)
+    except MachineError as error:
+        raise MachineError(f"{stage}: {error}") from error
+    _stage_result(stage, result)
     completed(stage)
     stage = "Verifying the OpenClaw gateway"
     starting(stage)

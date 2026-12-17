@@ -188,11 +188,27 @@ else:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
+    elif (
+        state.get("fresh_openclaw")
+        and role == "agent"
+        and command.startswith("/usr/bin/python3 -c ")
+    ):
+        _, _, program, *args = shlex.split(command)
+        program = program.replace("/home/agent", str(fixture)).replace(
+            "/proc", str(fixture / "proc")
+        )
+        os.environ["HOME"] = str(fixture)
+        simulation = (fixture / "openclaw.py").read_text()
+        os.execv(
+            sys.executable,
+            [sys.executable, "-c", simulation + "\n" + program, *args],
+        )
     elif command.endswith(" preflight"):
         assert role == "agent"
         print(json.dumps({"version": "2026.11.12"}))
     elif command.endswith("loginctl enable-linger agent"):
         assert role == "admin"
+        (fixture / "linger").touch()
         if state.get("fail_linger"):
             time.sleep(1.3)
             print("token=private-credential", file=sys.stderr)

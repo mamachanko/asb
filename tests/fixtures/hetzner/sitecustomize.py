@@ -17,6 +17,12 @@ root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 def simulate_provider(req, *, timeout):
     assert timeout > 0
     assert req.get_method() == "GET"
+    if req.full_url == "https://registry.npmjs.org/openclaw":
+        catalogue = root / "npm.json"
+        if not catalogue.exists():
+            raise OSError("offline")
+        time.sleep(0.4)
+        return io.BytesIO(catalogue.read_bytes())
     bearer = req.get_header("Authorization")
     assert bearer in {
         "Bearer fixture-token",

@@ -11,7 +11,6 @@ import typer
 from asb import machine_cli
 from asb._guest_openclaw import exact_release
 from asb.cli_help import HelpCommand, HelpGroup
-from asb.create_runtime import choose_menu, prompt_value
 from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
 from asb.machine_cli import _report_error, require_command
 from asb.machine_recovery import asb_command, shell_selector
@@ -22,6 +21,7 @@ from asb.openclaw import (
     start_for_install,
 )
 from asb.openclaw_logs import read_logs
+from asb.openclaw_picker import choose_release, confirm_start, retry_release
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
 from asb.terminal_ui import (
@@ -52,7 +52,9 @@ def openclaw(
     ctx.obj = project
 
 
-def select_machine(ctx: typer.Context, selector: str | None) -> MachineRecord | None:
+def select_machine(
+    ctx: typer.Context, selector: str | None, *, visual: bool = True
+) -> MachineRecord | None:
     if selector is None and not machine_cli._terminal():
         raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
     inventory = Inventory.discover(ctx.obj)
@@ -65,10 +67,14 @@ def select_machine(ctx: typer.Context, selector: str | None) -> MachineRecord | 
     if not candidates:
         raise MachineError("No machine in this project has verified guest access.")
     try:
-        return machine_cli._choose_machine(ctx, "openclaw", candidates)
+        return machine_cli._choose_machine(ctx, "openclaw", candidates, visual=visual)
     except (typer.Abort, KeyboardInterrupt):
         typer.echo("Cancelled.")
         return None
+
+
+class _Interrupted(Exception):
+    """Report the last verified step after restoring the calling terminal."""
 
 
 @openclaw_app.command(cls=HelpCommand)
@@ -82,6 +88,12 @@ def install(
             help="Exact release, latest or beta. Required for fresh scripted installs.",
         ),
     ] = None,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose", help="Show additional installer and service activity."
+        ),
+    ] = False,
     start: Annotated[
         bool, typer.Option("--start", help="Start a stopped machine.")
     ] = False,
@@ -92,16 +104,40 @@ def install(
             "Choose latest, beta or an exact release such as 2026.11.12.",
             param_hint="--version",
         )
-    with _report_error():
-        selected = select_machine(ctx, selector)
-        if selected is None:
-            return
-        inventory = Inventory(selected.root)
-        with inventory.locked_record(
-            selected.id, "install OpenClaw on", stable_id_only=True
-        ) as record:
-            guided = machine_cli._terminal() and (selector is None or version is None)
-            _install_on(inventory, record, ctx.obj is not None, version, start, guided)
+    guided = machine_cli._terminal() and (selector is None or version is None)
+    visual = (
+        guided
+        and supports_interactive_screen()
+        and sys.stderr.isatty()
+        and not os.getenv("CI")
+    )
+    try:
+        with _report_error(), interactive_screen() if visual else nullcontext():
+            selected = select_machine(ctx, selector, visual=visual)
+            if selected is None:
+                return
+            inventory = Inventory(selected.root)
+            with inventory.locked_record(
+                selected.id, "install OpenClaw on", stable_id_only=True
+            ) as record:
+                detail = _install_on(
+                    inventory,
+                    record,
+                    ctx.obj is not None,
+                    version,
+                    start,
+                    guided,
+                    verbose,
+                )
+    except _Interrupted as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(130) from error
+    except typer.Exit as exit:
+        if exit.exit_code:
+            raise
+        typer.echo("Cancelled.")
+        return
+    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
 
 
 def _install_on(
@@ -111,7 +147,9 @@ def _install_on(
     version: str | None,
     start: bool,
     guided: bool,
-) -> None:
+    verbose: bool,
+) -> str:
+    visual = current_screen_fd() is not None
     typer.echo(
         f"Target: {record.name} ({record.backend.capitalize()}, {record.id})",
         err=True,
@@ -142,24 +180,12 @@ def _install_on(
                 raise MachineError(
                     f"{record.name} is stopped. To start it, run: {retry()} --start"
                 )
-            if not start and not typer.confirm(
-                f"Start {record.name} and install OpenClaw?", default=False
-            ):
-                typer.echo("Cancelled.")
-                return
+            if not start and not confirm_start(record.name):
+                raise typer.Exit()
             start = True
-        visual = (
-            guided
-            and supports_interactive_screen()
-            and sys.stderr.isatty()
-            and not os.getenv("CI")
-        )
-        with (
-            interactive_screen() if visual else nullcontext(),
-            setup_display(
-                False, screen_title=f"Install OpenClaw on {record.name}"
-            ) as progress,
-        ):
+        with setup_display(
+            verbose, screen_title=f"Install OpenClaw on {record.name}"
+        ) as progress:
             if stopped:
                 stage = f"Starting {record.name}"
                 progress.step(stage)
@@ -207,9 +233,19 @@ def _install_on(
                     f"OpenClaw {installed} is installed. Cannot change to {version}."
                 )
             if version is None:
-                version = installed or installation.requested or _manual_release()
-                if guided and installation.requested:
-                    version = _retry_release(version)
+                if installed:
+                    version = installed
+                elif installation.requested:
+                    version = installation.requested
+                    if guided:
+                        version = retry_release(record.name, version)
+                elif guided:
+                    version = choose_release(record.name)
+                else:
+                    raise typer.BadParameter(
+                        "For a fresh install, pass --version with latest, beta or "
+                        "an exact release such as 2026.11.12."
+                    )
             while True:
                 try:
                     check = install_openclaw(
@@ -218,6 +254,8 @@ def _install_on(
                         version,
                         completed,
                         lambda stage: progress.step(f"{stage}…"),
+                        lambda detail: progress.output(detail, immediate=True),
+                        verbose=verbose,
                     )
                     break
                 except MachineError as error:
@@ -236,62 +274,17 @@ def _install_on(
                         ) from error
                     if not guided or installation.requested != version:
                         raise MachineError(f"{error}\nRetry: {retry()}") from error
-                    version = _retry_release(
-                        version, failure=f"Error: {error}\nRetry: {retry()}"
+                    version = retry_release(
+                        record.name,
+                        version,
+                        failure=f"Error: {error}\nRetry: {retry()}",
                     )
     except (KeyboardInterrupt, typer.Abort) as error:
-        typer.echo(
+        raise _Interrupted(
             f"Interrupted. Last verified: {last_verified}.\n"
-            f"Remote work may continue. Wait for it to finish.\nRetry: {retry()}",
-            err=True,
-        )
-        raise typer.Exit(130) from error
-    typer.echo(f"{record.name} OpenClaw gateway is ready. {check.detail}")
-
-
-def _retry_release(version: str, *, failure: str = "") -> str:
-    if current_screen_fd() is not None:
-        action = choose_menu(
-            "OpenClaw installation incomplete",
-            (f"Retry {version}", "Choose another release", "Finish"),
-            detail=failure.splitlines(),
-            cancel_label="Finish",
-        )
-        if action in (None, 2):
-            raise typer.Exit(1 if failure else 0)
-        return version if action == 0 else _manual_release()
-    if failure:
-        typer.echo(failure, err=True)
-    typer.echo(f"1. Retry {version}   2. Choose another release   3. Finish", err=True)
-    while (choice := typer.prompt("Action", default=1, err=True)) not in (1, 2, 3):
-        typer.echo("Choose 1, 2 or 3.", err=True)
-    if choice == 3:
-        raise typer.Exit(1 if failure else 0)
-    return version if choice == 1 else _manual_release()
-
-
-def _manual_release() -> str:
-    if not machine_cli._terminal():
-        raise typer.BadParameter(
-            "For a fresh install, pass --version with latest, beta or an exact "
-            "release such as 2026.11.12."
-        )
-    if current_screen_fd() is not None:
-
-        def validate(value: str) -> str:
-            if not exact_release(value.strip()):
-                raise typer.BadParameter("Enter an exact release such as 2026.11.12.")
-            return value.strip()
-
-        selected = prompt_value("Exact OpenClaw version", validate=validate)
-        if selected is None:
-            raise typer.Exit()
-        return selected
-    while True:
-        version = typer.prompt("Exact OpenClaw version").strip()
-        if exact_release(version):
-            return version
-        typer.echo("Enter an exact release such as 2026.11.12.", err=True)
+            f"Remote work may continue. Wait for it to finish.\nRetry: {retry()}"
+        ) from error
+    return check.detail
 
 
 @openclaw_app.command(cls=HelpCommand)
