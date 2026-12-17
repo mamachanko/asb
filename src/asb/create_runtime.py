@@ -58,8 +58,13 @@ def choose_menu(
     detail: Sequence[str | Text] = (),
     cancel_label: str = "Back",
     require_detail: bool = False,
+    cancel_on_row: bool = False,
 ) -> int | None:
     console = Console(force_terminal=True)
+    if cancel_on_row:
+        choices = [
+            f"[Esc] {label}" if label == cancel_label else label for label in choices
+        ]
     try:
         with interactive_screen() as fd:
             while True:
@@ -97,11 +102,10 @@ def choose_menu(
                     line = Text(f"  {marker} {label}", tone)
                     line.pad_right(max(0, row_width - line.cell_len))
                     lines.append(line)
-                footer = hints(
-                    ("↑↓", "Move"), ("Enter", "Select"), ("Esc", cancel_label)
-                )
+                cancel = () if cancel_on_row else (("Esc", cancel_label),)
+                footer = hints(("↑↓", "Move"), ("Enter", "Select"), *cancel)
                 if footer.cell_len > size.columns:
-                    footer = hints(("Enter", "Select"), ("Esc", cancel_label))
+                    footer = hints(("Enter", "Select"), *cancel)
                 draw_frame(console, [*lines, Text(), footer], size)
                 event = read_frame_event(fd, size)
                 if event == "cancel":

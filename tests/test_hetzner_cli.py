@@ -4109,7 +4109,7 @@ def test_redirected_install_result_is_separate_from_plain_progress(docker_instal
 
 def test_short_ready_menu_waits_for_visible_target_before_handoff(docker_install):
     with docker_install(width=80, height=8) as terminal:
-        terminal.wait_for("Resize", "[Esc] Finish", frame=True, timeout=3)
+        terminal.wait_for("Resize", "[Esc] Finish", frame=True)
         position = len(terminal.output)
         terminal.send(b"\r")
         terminal.wait_for("Resize", from_byte=position, frame=True)
@@ -4139,6 +4139,7 @@ def test_guided_docker_result_waits_for_fresh_input_and_finishes(
             "[Esc] Finish",
             frame=True,
         )
+        assert frame.count("Finish") == 1
         assert "stopped is ready" not in frame
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (44, 152))
@@ -4284,7 +4285,7 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         assert b"Choose a machine" not in terminal.output
         terminal.wait_for("▸ Open agent shell", frame=True)
         terminal.send(b"\x1b[B\x1b[B")
-        terminal.wait_for("▸ Finish", frame=True)
+        terminal.wait_for("▸ [Esc] Finish", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("stopped OpenClaw gateway is ready.")
         assert terminal.process.wait(timeout=5) == 0

@@ -24,6 +24,7 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
             detail,
         ],
         cancel_label="Finish",
+        cancel_on_row=True,
         require_detail=True,
     )
     return {0: "shell", 1: "logs"}.get(choice, "finish")
@@ -54,7 +55,11 @@ def _menu(
 ) -> int | None:
     if current_screen_fd() is not None:
         return choose_menu(
-            title, choices, detail=detail.splitlines(), cancel_label=cancel
+            title,
+            choices,
+            detail=detail.splitlines(),
+            cancel_label=cancel,
+            cancel_on_row=cancel in choices,
         )
     typer.echo(title, err=True)
     if detail:
