@@ -826,6 +826,21 @@ def _state(info: dict) -> str:
     return status
 
 
+def operation_running(record: MachineRecord, operation: str) -> bool:
+    """Check the current lock holder without creating or changing inventory files."""
+    try:
+        import fcntl
+
+        with record.path.with_suffix(".lock").open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return stream.read().startswith(f"{operation} {record.name} (".encode())
+    except (ImportError, OSError):
+        pass
+    return False
+
+
 def _machine_lock(record: MachineRecord, operation: str):
     return _lock(record.path.with_suffix(".lock"), f"{operation} {record.name}")
 

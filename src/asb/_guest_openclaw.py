@@ -45,6 +45,21 @@ class InstallState(NamedTuple):
     version: str | None = None
     requested: str | None = None
 
+    @staticmethod
+    def requested_release(marker: str) -> str | None:
+        if not marker.startswith("requested "):
+            return None
+        version = marker.removeprefix("requested ")
+        if not exact_release(version):
+            raise WorkloadError("Cannot verify the requested OpenClaw version.")
+        return version
+
+    def running_detail(self) -> str:
+        release = f" (requested {self.requested})" if self.requested else ""
+        return (
+            f"OpenClaw installation is still running{release}. Wait for it to finish."
+        )
+
 
 class WorkloadError(Exception):
     pass
@@ -291,14 +306,10 @@ class Workload:
     def install_state(self) -> InstallState:
         marker = self.marker.read_text() if self.marker.exists() else ""
         service = self.unit.exists() or self.receipt.exists() or self.pending.exists()
-        if not marker or marker.startswith("requested "):
+        requested = InstallState.requested_release(marker)
+        if not marker or requested:
             if service or self.config.exists():
                 raise WorkloadError("Cannot verify OpenClaw installation state.")
-            if not marker:
-                return InstallState()
-            requested = marker.removeprefix("requested ")
-            if not exact_release(requested):
-                raise WorkloadError("Cannot verify the requested OpenClaw version.")
             return InstallState(requested=requested)
         if not self.wrapper.is_file():
             raise WorkloadError("Cannot verify the installed OpenClaw executable.")
@@ -476,17 +487,8 @@ class Workload:
             self.preflight()
             if self._installing():
                 marker = self.marker.read_text() if self.marker.is_file() else ""
-                target = marker.removeprefix("requested ")
-                release = (
-                    f" (requested {target})"
-                    if marker.startswith("requested ") and exact_release(target)
-                    else ""
-                )
-                return {
-                    **unknown,
-                    "detail": f"OpenClaw installation is still running{release}. "
-                    "Wait for it to finish.",
-                }
+                state = InstallState(requested=InstallState.requested_release(marker))
+                return {**unknown, "detail": state.running_detail()}
             version, requested = self.install_state()
             if version is None:
                 self._gateway_listening()

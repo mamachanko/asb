@@ -210,7 +210,10 @@ else:
         assert role == "admin"
         (fixture / "linger").touch()
         if state.get("fail_linger"):
-            time.sleep(1.3)
+            for _ in range(200):
+                if not (fixture / "hold-linger").exists():
+                    break
+                time.sleep(0.05)
             print("token=private-credential", file=sys.stderr)
             sys.exit(1)
     elif command.endswith((" observe", " status")):

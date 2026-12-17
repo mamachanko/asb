@@ -173,7 +173,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
                 allocation.reboot_pending = True
                 visit = replace(visit, save_error=str(error))
         visit = replace(visit, agent=observe_agent(ssh.run, baseline=record.baseline))
-        runtime = probe_gateway(ssh)
+        runtime = probe_gateway(ssh, record)
     except GuestSSHError as error:
         identity_conflict = isinstance(error, GuestSSHIdentityError)
         detail = str(error) if identity_conflict else f"Unreachable · {error}"

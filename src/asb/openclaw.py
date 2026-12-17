@@ -23,10 +23,11 @@ from asb.hetzner_provision import (
     owned_guest_session,
     running_guest_session,
 )
-from asb.machine import MachineError, MachineRecord, ReadinessCheck
+from asb.machine import MachineError, MachineRecord, ReadinessCheck, operation_running
 from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
+INSTALL_OPERATION = "install OpenClaw on"
 
 
 def openclaw_session(record: MachineRecord) -> GuestSSH | DockerGuest | None:
@@ -239,7 +240,9 @@ def _unknown(detail: str) -> OpenClawStatus:
     return OpenClawStatus(None, None, "unknown", detail)
 
 
-def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
+def probe_gateway(
+    session: GuestSSH | DockerGuest, record: MachineRecord | None = None
+) -> OpenClawStatus:
     command = _guest_command("status", docker=isinstance(session, DockerGuest))
     try:
         result = session.run("agent", command, timeout=80)
@@ -273,13 +276,11 @@ def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
                 and (not isinstance(requested, str) or not exact_release(requested))
             ):
                 raise ValueError
-            return OpenClawStatus(
-                None,
-                None,
-                "unknown",
-                detail,
-                interrupted=InstallState(requested=requested),
-            )
+            state = InstallState(requested=requested)
+            # Boot setup runs as admin between two locked guest commands.
+            if record and operation_running(record, INSTALL_OPERATION):
+                return _unknown(state.running_detail())
+            return OpenClawStatus(None, None, "unknown", detail, interrupted=state)
     except (KeyError, TypeError, ValueError):
         return _unknown("Invalid gateway check response.")
     health = {True: "healthy", False: "unhealthy", None: "unknown"}[passed]
@@ -297,7 +298,7 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
             return OpenClawStatus(
                 None, None, "unknown", "Guest access is unavailable.", "access"
             )
-        return probe_gateway(session)
+        return probe_gateway(session, record)
     except GuestSSHIdentityError as error:
         return OpenClawStatus(None, None, "unknown", str(error), "identity")
     except GuestSSHError as error:

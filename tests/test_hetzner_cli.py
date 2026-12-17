@@ -4056,20 +4056,35 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
 
 
 def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(
-    ready_hetzner,
+    ready_hetzner, tmp_path
 ):
     asb, _, guest, _ = ready_hetzner
     asb.environment.pop("CI", None)
-    guest.write_text(json.dumps({**json.loads(guest.read_text()), "fail_linger": True}))
+    state = json.loads(guest.read_text())
+    state.update(fail_linger=True, fresh_openclaw=True)
+    guest.write_text(json.dumps(state))
+    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    shutil.copyfile(simulation, tmp_path / "openclaw.py")
+    gate = tmp_path / "hold-linger"
+    gate.touch()
     with asb.dashboard(
         "install", "sandbox", "--version", "2026.11.12", group="openclaw"
     ) as terminal:
         terminal.wait_for("✓ Checking OpenClaw ownership", "at boot", "0:01")
+        code, stdout, stderr = asb("status", "sandbox", "--json")
+        assert code == 0, stderr
+        detail = json.loads(stdout)["openclaw"]["detail"]
+        assert "still running" in detail and "requested 2026.11.12" in detail
+        gate.unlink()
         terminal.wait_for("✗ Enabling the agent user manager", "Retry:")
         assert terminal.process.wait(timeout=5) == 1
         assert b"private-credential" not in terminal.output
         assert b"gateway is ready" not in terminal.output
         assert b"\x1b[?25h" in terminal.output
+
+    code, stdout, stderr = asb("status", "sandbox", "--json")
+    assert code == 0, stderr
+    assert "interrupted" in json.loads(stdout)["openclaw"]["detail"]
 
 
 def test_text_install_has_plain_progress_and_no_screen(docker_install):

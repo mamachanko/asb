@@ -15,6 +15,7 @@ from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
 from asb.machine_cli import _report_error, require_command
 from asb.machine_recovery import asb_command, shell_selector
 from asb.openclaw import (
+    INSTALL_OPERATION,
     inspect_install,
     install_openclaw,
     openclaw_session,
@@ -123,7 +124,7 @@ def install(
                 return
             inventory = Inventory(selected.root)
             with inventory.locked_record(
-                selected.id, "install OpenClaw on", stable_id_only=True
+                selected.id, INSTALL_OPERATION, stable_id_only=True
             ) as record:
                 detail = _install_on(
                     inventory,
