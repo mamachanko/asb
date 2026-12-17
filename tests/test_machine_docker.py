@@ -604,6 +604,19 @@ def disposable_machine(request, installed_asb, tmp_path):
                 if follower.poll() is None:
                     os.killpg(follower.pid, signal.SIGKILL)
 
+    def check_swap():
+        cli(
+            "machine",
+            "shell",
+            name,
+            "--admin",
+            input="""set -eu
+test "$(stat -c '%a:%u:%s' /asb.swap)" = 600:0:2147483648
+grep '^/asb.swap[[:space:]]' /proc/swaps
+test "$(cat /proc/sys/vm/swappiness)" = 10
+""",
+        )
+
     def restart():
         if backend == "docker":
             record = json.loads(
@@ -642,6 +655,8 @@ def disposable_machine(request, installed_asb, tmp_path):
                 lines = probe.stdout.splitlines()
                 if probe.returncode == 0 and lines and lines[0] != old:
                     assert_gateway_listeners(lines[1:])
+                    if cpx02_swap:
+                        check_swap()
                     return
             pytest.fail("Gateway did not start before agent login on a new boot")
 
@@ -677,7 +692,8 @@ def disposable_machine(request, installed_asb, tmp_path):
         if backend == "hetzner":
             create_cloud(installed_asb, project, name, cpx02=cpx02_swap)
             if cpx02_swap:
-                setup = Path(__file__).with_name("cpx02_swap.sh").read_text()
+                check_swap()
+                setup = Path(__file__).with_name("sample_memory.sh").read_text()
                 cli("machine", "shell", name, "--admin", input=setup)
         else:
             cli("machine", "create", "--backend", backend, "--name", name, timeout=1800)

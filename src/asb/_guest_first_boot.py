@@ -111,15 +111,49 @@ def audit_packages():
     return None
 
 
-def update(state_dir):
+def configure_swap(root):
+    if (root / "proc/swaps").read_text().splitlines()[1:]:
+        return
+    fstab = root / "etc/fstab"
+    entries = fstab.read_text()
+    for line in entries.splitlines():
+        fields = line.partition("#")[0].split()
+        if len(fields) >= 3 and fields[2] == "swap":
+            return
+
+    swap = root / "asb.swap"
+    swap.touch(mode=0o600, exist_ok=False)
+    for args in (("fallocate", "-l", "2G", swap), ("mkswap", swap), ("swapon", swap)):
+        result = run_command(*args)
+        if result.returncode:
+            return command_error(args[0], result)
+
+    with fstab.open("a") as stream:
+        if entries and not entries.endswith("\n"):
+            stream.write("\n")
+        stream.write("/asb.swap none swap sw 0 0\n")
+    policy = root / "etc/sysctl.d/99-asb-swap.conf"
+    with policy.open("x") as stream:
+        stream.write("vm.swappiness=10\n")
+    result = run_command("sysctl", "-p", policy)
+    if result.returncode:
+        return command_error("sysctl -p", result)
+
+
+def update(state_dir, root=Path("/")):
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     record = state_dir / "result.json"
     with (state_dir / "update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if record.exists():
             return 0 if json.loads(record.read_text())["state"] == "completed" else 1
-        record_result(record, "active", "Applying initial Ubuntu security updates")
+        record_result(record, "active", "Configuring swap")
         try:
+            error = configure_swap(root)
+            if error:
+                record_result(record, "failed", error)
+                return 1
+            record_result(record, "active", "Applying initial Ubuntu security updates")
             with (state_dir / "packages.log").open("w", buffering=1) as log:
                 error = upgrade_security_packages(log) or audit_packages()
         except OSError as exc:
@@ -166,7 +200,7 @@ def observe(state_dir):
         cloud_detail = reported_errors or extended_status
         detail = f"cloud-init: {cloud_detail}"
         if package_result and package_result["state"] == "failed":
-            detail += f". Initial security updates: {package_result['detail']}"
+            detail += f". First boot: {package_result['detail']}"
         return outcome("failed", detail, reboot_pending)
     if package_result and package_result["state"] == "failed":
         return outcome("failed", package_result["detail"], reboot_pending)
