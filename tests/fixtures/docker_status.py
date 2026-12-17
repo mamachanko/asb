@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
@@ -22,11 +23,21 @@ else:
     elif command == ["container", "ls", "--all", "--no-trunc", "--quiet"]:
         print(container["Id"])
     elif command == ["container", "inspect", container["Id"]]:
+        time.sleep(container.get("delay", 0))
         print(json.dumps([container]))
     elif command[0] == "exec":
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if "logs" in command:
+            program, *args = command[command.index("python3") + 2 :]
+            program = program.replace("/home/agent", str(root))
+            simulation = (root / "openclaw.py").read_text()
+            os.environ["HOME"] = str(root)
+            os.execv(
+                sys.executable,
+                [sys.executable, "-c", simulation + "\n" + program, *args],
+            )
         print(
             json.dumps(
                 {

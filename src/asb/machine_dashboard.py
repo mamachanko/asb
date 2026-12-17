@@ -38,6 +38,7 @@ from asb.theme import (
     heading,
     hints,
 )
+from asb.waiting import waiting
 
 
 @dataclass(frozen=True)
@@ -367,7 +368,10 @@ def show_dashboard(
         action = dashboard.browse(refresh=True)
         while action == "shell":
             try:
-                code = machine_shell(dashboard.record, start=False, terminal=True)
+                with waiting(f"Connecting to {dashboard.record.name}…") as stop:
+                    code = machine_shell(
+                        dashboard.record, start=False, terminal=True, handoff=stop
+                    )
             except MachineError as error:
                 recovery = (
                     f" {SSH_RECOVERY}" if dashboard.record.backend == "hetzner" else ""
