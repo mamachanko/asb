@@ -57,6 +57,7 @@ from asb.machine import (
 )
 from asb.machine_recovery import (
     asb_command,
+    recovery_command,
     resume_command,
     setup_diagnostic,
     shell_command,
@@ -65,6 +66,7 @@ from asb.machine_recovery import (
 from asb.machine_review import machine_location, review_deletion, show_machines
 from asb.openclaw import gateway_status
 from asb.setup_display import setup_display
+from asb.status_report import gateway_command, show_status
 from asb.terminal_ui import (
     Click,
     clear_screen_input,
@@ -76,6 +78,7 @@ from asb.terminal_ui import (
     supports_interactive_screen,
 )
 from asb.theme import GOOD, button, heading
+from asb.waiting import waiting
 
 machine_app = typer.Typer(
     cls=HelpGroup,
@@ -613,19 +616,24 @@ def list_machines(
         return
     visual = supports_interactive_screen()
     rows = []
-    for record in records:
-        try:
-            observed = observe_machine(record)
-        except MachineError as error:
-            observed = "unavailable"
-            typer.echo(f"{record.name}: {error}", err=True)
-        if observed == "missing" and record.step == "intent":
-            observed = "pending"
-        state = _DOCKER_STATES.get(observed, observed.capitalize())
-        checked = _READINESS[record.recorded_readiness]
-        if record.backend == "hetzner" and not record.checked_at:
-            checked = "Not checked"
-        rows.append((record, state, checked))
+    label = "Checking machine power states…"
+    with ExitStack() as waits:
+        waits.enter_context(waiting(label))
+        for record in records:
+            try:
+                observed = observe_machine(record)
+            except MachineError as error:
+                observed = "unavailable"
+                waits.close()
+                typer.echo(f"{record.name}: {error}", err=True)
+                waits.enter_context(waiting(label))
+            if observed == "missing" and record.step == "intent":
+                observed = "pending"
+            state = _DOCKER_STATES.get(observed, observed.capitalize())
+            checked = _READINESS[record.recorded_readiness]
+            if record.backend == "hetzner" and not record.checked_at:
+                checked = "Not checked"
+            rows.append((record, state, checked))
     if visual:
         show_machines(rows, _command(ctx, "ls", "--ids"))
         return
@@ -662,6 +670,7 @@ def _choose_machine(
     candidates: list[MachineRecord],
     *,
     options: tuple[str, ...] = (),
+    visual: bool = True,
     inventory: Inventory | None = None,
 ) -> MachineRecord:
     if len(candidates) == 1:
@@ -678,7 +687,7 @@ def _choose_machine(
             typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
-    if supports_interactive_screen():
+    if visual and supports_interactive_screen():
         title = {
             "shell": "Open admin shell" if "--admin" in options else "Open agent shell",
             "doctor": "Check a machine",
@@ -709,13 +718,14 @@ def _choose_shell(
         return records[0]
     candidates = []
     unavailable = []
-    for record in records:
-        if record.shell_allowed:
-            try:
-                if observe_machine(record) in {"running", "exited"}:
-                    candidates.append(record)
-            except MachineError:
-                unavailable.append(record)
+    with waiting("Checking machines for shell access…"):
+        for record in records:
+            if record.shell_allowed:
+                try:
+                    if observe_machine(record) in {"running", "exited"}:
+                        candidates.append(record)
+                except MachineError:
+                    unavailable.append(record)
     if unavailable and candidates:
         names = ", ".join(record.name for record in unavailable)
         raise MachineError(f"Could not check {names}. Specify the machine to open.")
@@ -990,6 +1000,10 @@ def status(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print machine status as JSON.")
     ] = False,
+    details: Annotated[
+        bool,
+        typer.Option("--details", help="Include IDs, local times and infrastructure."),
+    ] = False,
 ) -> None:
     """Show provider state, setup progress, last readiness and live OpenClaw health.
 
@@ -1019,12 +1033,24 @@ def status(
                     record = inventory.resolve(record.id, stable_id_only=True)
         else:
             record = inventory.resolve(selector)
+        if not json_output and (sys.stdout.isatty() or details):
+            show_status(
+                record,
+                details=details,
+                selector=shell_selector(inventory, record),
+                explicit_project=ctx.obj is not None,
+            )
+            return
         result = observe_status(record)
         runtime = gateway_status(record, result.state)
     if json_output:
-        typer.echo(
-            json.dumps({**asdict(result), "openclaw": asdict(runtime)}, indent=2)
-        )
+        gateway = {
+            "installed": runtime.installed,
+            "version": runtime.version,
+            "gateway": runtime.gateway,
+            "detail": runtime.detail,
+        }
+        typer.echo(json.dumps({**asdict(result), "openclaw": gateway}, indent=2))
         return
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (
@@ -1070,11 +1096,9 @@ def status(
     target = shell_selector(inventory, record, stable_id_only=True) or shell_selector(
         inventory, record
     )
-    args = (target,) if target else ()
-    if runtime.installed is False:
-        typer.echo(asb_command("openclaw", *project, "install", *args))
-    elif runtime.gateway == "unhealthy":
-        typer.echo(asb_command("openclaw", *project, "logs", *args))
+    action = gateway_command(record, runtime, target, project)
+    if action:
+        typer.echo(action)
     if result.setup_detail is not None:
         typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
         with _report_error():
@@ -1085,7 +1109,10 @@ def _open_machine_shell(
     record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
 ) -> int:
     try:
-        return machine_shell(record, start=start, terminal=terminal, admin=admin)
+        with waiting(f"Connecting to {record.name}…") as stop:
+            return machine_shell(
+                record, start=start, terminal=terminal, admin=admin, handoff=stop
+            )
     except GuestSSHIdentityError as error:
         raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
     except GuestSSHError as error:
@@ -1123,11 +1150,11 @@ def shell(
                 f"{record.name} needs setup. {record.setup_detail}\n{action}"
             )
         terminal = _terminal()
-        if (
-            record.backend == "docker"
-            and observe_machine(record) == "exited"
-            and not start
-        ):
+        needs_start = False
+        if record.backend == "docker" and not start:
+            with waiting(f"Checking power for {record.name}…"):
+                needs_start = observe_machine(record) == "exited"
+        if needs_start:
             if not terminal:
                 retry_selector = shell_selector(
                     inventory, record, stable_id_only=admin or selector == record.id
@@ -1206,7 +1233,8 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             record = _choose_machine(ctx, "doctor", records)
         else:
             record = inventory.resolve(selector)
-        diagnosis = doctor_machine(inventory, record.id)
+        with waiting(f"Checking readiness for {record.name}…"):
+            diagnosis = doctor_machine(inventory, record.id, stable_id_only=True)
         if record.backend == "hetzner" and "setup" in diagnosis.recovery:
             record = inventory.resolve(record.id, stable_id_only=True)
     typer.echo(f"Readiness checks for {record.name}")
@@ -1224,13 +1252,16 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             typer.echo(f"{record.name} needs setup. {action}", err=True)
         else:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
-        if "openclaw" in diagnosis.recovery:
+        runtime = diagnosis.openclaw
+        if runtime and (runtime.interrupted or runtime.gateway == "unhealthy"):
             project = ("--project", str(inventory.root)) if ctx.obj is not None else ()
             target = shell_selector(inventory, record)
-            args = (target,) if target else ()
-            logs = asb_command("openclaw", *project, "logs", *args)
-            typer.echo(f"Inspect OpenClaw logs with: {logs}", err=True)
-            command = asb_command("openclaw", *project, "install", *args)
+            command = gateway_command(record, runtime, target, project)
+            if runtime.gateway == "unhealthy":
+                typer.echo(f"Inspect OpenClaw logs with: {command}", err=True)
+                command = recovery_command(
+                    record, target, "openclaw", project, "install"
+                )
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")

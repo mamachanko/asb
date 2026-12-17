@@ -9,7 +9,7 @@ from asb.machine import Inventory, MachineRecord
 
 
 @pytest.fixture
-def container(tmp_path, monkeypatch):
+def container(tmp_path, monkeypatch, openclaw_guest):
     def make_record(machine_id, inventory_id):
         return MachineRecord(
             id=machine_id,
@@ -39,7 +39,7 @@ def container(tmp_path, monkeypatch):
             },
         }
 
-    def docker(args, **kwargs):
+    def docker(args, output=None, **kwargs):
         if args[1:3] == ["context", "inspect"]:
             out = json.dumps([{"Endpoints": {"docker": {"Host": record.endpoint}}}])
         elif args[3] == "info":
@@ -49,11 +49,19 @@ def container(tmp_path, monkeypatch):
         elif args[3:5] == ["container", "start"]:
             assert args[5:] == [record.provider_id]
             assert info["State"]["Status"] == "exited"
-            info["State"]["Status"] = "running"
+            if "ExitCode" not in info["State"]:
+                info["State"]["Status"] = "running"
             out = record.provider_id
         elif args[3] == "exec":
             assert info["State"]["Status"] == "running"
+            if not gateway and args[-1].startswith("/usr/bin/python3 -c "):
+                assert args[5] == "agent"
+                return openclaw_guest(args[-1], output)
             out = json.dumps({"passed": True, "detail": "Ready."})
+            if args[-1].endswith(" preflight docker"):
+                out = json.dumps(
+                    {"version": gateway.get("preflight", gateway["version"])}
+                )
             if args[-1].endswith(" status docker"):
                 assert args[5] == "agent"
                 out = json.dumps(gateway)
@@ -63,6 +71,7 @@ def container(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr("asb.docker_guest.stream_command", docker)
     gateway = dict(installed=True, version="2026.11.12", passed=True, detail="Ready.")
     return info, gateway
 
@@ -73,6 +82,18 @@ def test_legacy_container_needs_runit_before_install(tmp_path, container):
     )
     assert result.exit_code == 1, result.exception
     assert "runit" in result.stderr
+
+
+def test_status_explains_legacy_container_without_suggesting_doctor(
+    tmp_path, container
+):
+    result = CliRunner().invoke(
+        app, ["machine", "--project", str(tmp_path), "status", "sandbox", "--details"]
+    )
+    assert result.exit_code == 0
+    assert "runit" in result.stdout and "Create a new machine" in result.stdout
+    assert "Guest unreachable" not in result.stdout
+    assert "doctor" not in result.stdout
 
 
 def test_terminal_start_of_stopped_docker_machine(tmp_path, container, monkeypatch):
@@ -89,6 +110,224 @@ def test_terminal_start_of_stopped_docker_machine(tmp_path, container, monkeypat
     assert "Start sandbox" in result.stdout
     assert "gateway is ready" in result.stdout
     assert info["State"]["Status"] == "running"
+
+
+@pytest.fixture
+def guest_commands(tmp_path, container):
+    info, gateway = container
+    gateway.clear()
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+
+    def invoke(command, *args):
+        return CliRunner().invoke(
+            app, ["machine", "--project", str(tmp_path), command, "sandbox", *args]
+        )
+
+    return invoke
+
+
+@pytest.fixture
+def colliding_machine(tmp_path, container):
+    info, _ = container
+    record = Inventory(tmp_path).records()[0]
+    state = json.loads(record.path.read_text())
+    record.path.unlink()
+    record.id = "a" * 32
+    state.update(id=record.id)
+    info["Config"]["Labels"]["dev.asb.machine"] = record.id
+    shadow = record.path.with_name("b" * 32 + ".json")
+    shadow.write_text(json.dumps({**state, "id": shadow.stem, "name": record.id}))
+    record.path.write_text(json.dumps(state))
+    return record
+
+
+def test_ambiguous_retry_requires_fresh_selection_and_start_consent(
+    tmp_path, container, colliding_machine, monkeypatch
+):
+    monkeypatch.setattr("asb.machine_cli._terminal", lambda: True)
+    record = colliding_machine
+    state = json.loads(record.path.read_text())
+    state.update(name="b" * 32)
+    record.path.write_text(json.dumps(state))
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    info["State"]["Status"] = "exited"
+    gateway.update(passed=False, detail="Failed gateway check")
+    project = ["--project", str(tmp_path)]
+    report = CliRunner().invoke(
+        app, ["machine", *project, "status", "--details"], input="1\n"
+    )
+    assert report.exit_code == 0, report.output
+    assert f"select {state['name']}" in report.stdout
+    assert "--start" not in report.stdout
+    retry = CliRunner().invoke(
+        app,
+        ["openclaw", *project, "install", "--start", "--version", "2026.11.12"],
+        input="1\n",
+    )
+    assert retry.exit_code == 1, retry.output
+    assert f"select {state['name']}" in retry.stderr
+    assert record.id in retry.stderr
+    assert "install --version" not in retry.stderr
+    assert "--start" not in retry.stderr
+
+
+def test_suggested_doctor_resolves_a_name_when_id_is_ambiguous(
+    guest_commands, colliding_machine
+):
+    state = json.loads(colliding_machine.path.read_text())
+    state.update(readiness="failed", checked_at="2025-01-02T03:04:05+00:00")
+    colliding_machine.path.write_text(json.dumps(state))
+    report = guest_commands("status", "--details")
+    assert "doctor sandbox" in report.stdout
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 0, doctor.output
+    assert "sandbox is ready" in doctor.stdout
+
+
+def test_docker_baseline_needs_final_readiness_before_optional_install(
+    tmp_path, guest_commands
+):
+    record = Inventory(tmp_path).records()[0]
+    state = json.loads(record.path.read_text())
+    state.update(step="baseline", readiness="unknown", checked_at=None)
+    record.path.write_text(json.dumps(state))
+    report = guest_commands("status", "--details")
+    assert report.exit_code == 0
+    assert "Incomplete (baseline)" in report.stdout
+    assert "create --resume sandbox" in report.stdout
+    assert "install sandbox" not in report.stdout
+    assert json.loads(guest_commands("status", "--json").stdout)["setup_detail"] is None
+
+
+def test_status_and_doctor_wait_for_guest_installer_lock(tmp_path, guest_commands):
+    import fcntl
+
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.8.2-beta.4")
+    lock = tmp_path / ".local/share/asb/openclaw/install.lock"
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as busy:
+        fcntl.flock(busy, fcntl.LOCK_EX)
+        status = guest_commands("status", "--json")
+        doctor = guest_commands("doctor")
+    assert status.exit_code == 0 and not status.stderr
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["installed"] is None and gateway["version"] is None
+    assert gateway["gateway"] == "unknown"
+    assert "still running" in gateway["detail"]
+    assert "requested 2026.8.2-beta.4" in gateway["detail"]
+    assert doctor.exit_code == 1
+    assert "Wait" in doctor.stdout
+    assert "openclaw --project" not in doctor.stderr
+
+
+def test_interrupted_download_offers_exact_retry(tmp_path, guest_commands):
+    version = "2026.8.2-beta.4"
+    (tmp_path / "interrupt-runtime").touch()
+    install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
+    failed = CliRunner().invoke(app, [*install, "--version", version])
+    assert failed.exit_code == 1
+    status = guest_commands("status", "--json")
+    assert status.exit_code == 0 and not status.stderr
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert set(gateway) == {"installed", "version", "gateway", "detail"}
+    assert gateway["installed"] is None and gateway["version"] is None
+    assert gateway["gateway"] == "unknown"
+    assert "interrupted" in gateway["detail"]
+    assert f"requested {version}" in gateway["detail"]
+    retry = f"openclaw --project {tmp_path} install sandbox --version {version}"
+    assert retry in guest_commands("status", "--details").stdout
+    assert f"--version {version}" in guest_commands("status").stdout
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert retry in doctor.stderr
+    assert "logs" not in doctor.stderr
+    assert "PASS  Operator shell" in doctor.stdout
+    assert not (tmp_path / ".local/bin/openclaw").exists()
+
+
+def test_legacy_partial_offers_release_selection(tmp_path, guest_commands):
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").touch()
+    report = guest_commands("status", "--details")
+    assert report.exit_code == 0
+    assert "Choose a release" in report.stdout
+    assert f"openclaw --project {tmp_path} install sandbox" in report.stdout
+    assert "--version None" not in report.stdout
+    assert not (tmp_path / ".local").exists()
+
+
+@pytest.mark.parametrize("damage", ["version", "ownership", "marker"])
+def test_damaged_install_never_offers_a_new_release(tmp_path, guest_commands, damage):
+    runtime = tmp_path / ".openclaw"
+    wrapper = runtime / "bin/openclaw"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("unreadable" if damage == "version" else "2026.8.2")
+    if damage != "ownership":
+        (runtime / ".asb-managed").write_text(
+            "installed" if damage == "version" else "requested invalid"
+        )
+    status = guest_commands("status", "--json")
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["version"] is None and gateway["gateway"] == "unknown"
+    assert "interrupted" not in gateway["detail"]
+    assert "openclaw --project" not in guest_commands("status", "--details").stdout
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "openclaw --project" not in doctor.stderr
+
+
+def test_doctor_waits_for_local_install_without_changing_readiness(tmp_path, container):
+    inventory = Inventory(tmp_path)
+    with inventory.locked_record("sandbox", "install OpenClaw on") as record:
+        before = record.path.read_bytes()
+        result = CliRunner().invoke(
+            app, ["machine", "--project", str(tmp_path), "doctor", "sandbox"]
+        )
+        assert result.exit_code == 1
+        assert "Wait" in result.stderr and "install OpenClaw" in result.stderr
+        assert record.path.read_bytes() == before
+
+
+def test_listener_conflict_blocks_interrupted_recovery(tmp_path, guest_commands):
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.8.2")
+    (tmp_path / "starts").touch()
+    report = guest_commands("status", "--details")
+    assert "independent" in report.stdout
+    assert "openclaw --project" not in report.stdout
+
+
+@pytest.mark.parametrize(
+    "issue", ["not listening", "launcher is missing", "service is missing"]
+)
+def test_failed_start_and_missing_launcher_keep_installed_release(
+    tmp_path, guest_commands, issue
+):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "interrupt-runit").touch()
+    install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
+    failed = CliRunner().invoke(app, [*install, "--version", "2026.8.2"])
+    assert failed.exit_code == 1
+    launcher = tmp_path / ".local/bin/openclaw"
+    if issue == "launcher is missing":
+        launcher.unlink()
+    elif issue == "service is missing":
+        (tmp_path / "services/openclaw").rename(tmp_path / "disabled")
+    status = guest_commands("status", "--json")
+    gateway = json.loads(status.stdout)["openclaw"]
+    assert gateway["gateway"] == "unhealthy"
+    assert gateway["installed"] is True and gateway["version"] == "2026.8.2"
+    assert issue in gateway["detail"]
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "2026.8.2" in doctor.stdout and "interrupted" not in doctor.stdout
+    assert "logs sandbox" in doctor.stderr
+    assert launcher.exists() == (issue != "launcher is missing")
 
 
 def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, container):
@@ -125,38 +364,27 @@ def test_doctor_does_not_prescribe_install_for_unverified_access(tmp_path, conta
     assert "Recover OpenClaw" not in result.stderr
 
 
-def test_runit_retry_after_publication_keeps_manual_native_service_safe(tmp_path):
-    import os
-    import sys
-    from pathlib import Path
-
-    root = Path(__file__).parent
-    fixture = (root / "fixtures/hetzner/openclaw.py").read_text()
-    program = (root.parent / "src/asb/_guest_openclaw.py").read_text()
-    program = program.replace("/home/agent", str(tmp_path)).replace(
-        "/proc", str(tmp_path / "proc")
-    )
+def test_runit_retry_after_publication_keeps_manual_native_service_safe(
+    tmp_path, container
+):
+    info, gateway = container
+    gateway.clear()  # Run guest commands instead of returning a canned gateway report.
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
     (tmp_path / "services").mkdir()
     unit = tmp_path / ".config/systemd/user/openclaw-gateway.service"
     unit.parent.mkdir(parents=True)
     unit.touch()
 
-    def install():
-        return subprocess.run(
-            [sys.executable, "-c", fixture + "\n" + program, "install", "docker"],
-            env={**os.environ, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
-
-    conflict = install()
-    assert conflict.returncode == 1 and "independent" in conflict.stderr
+    install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
+    requested = [*install, "--version", "2026.8.2-beta.4"]
+    runner = CliRunner()
+    conflict = runner.invoke(app, requested)
+    assert conflict.exit_code == 1 and "independent" in conflict.stderr
     assert not (tmp_path / ".openclaw").exists()
     unit.unlink()
     interrupt = tmp_path / "interrupt-runit"
     interrupt.touch()
-    assert install().returncode == 9
+    assert runner.invoke(app, requested).exit_code == 1
     service = tmp_path / "services/openclaw"
     original = (service / "run").stat().st_ino
     interrupt.unlink()
@@ -164,6 +392,111 @@ def test_runit_retry_after_publication_keeps_manual_native_service_safe(tmp_path
     (service / "supervise/ok").touch()
     (tmp_path / "proc/123").mkdir(parents=True)
     (tmp_path / "starts").touch()
-    retry = install()
-    assert retry.returncode == 0, retry.stderr
+    retry = runner.invoke(app, install)
+    assert retry.exit_code == 0, retry.output
+    assert "2026.8.2-beta.4" in retry.stdout
+    config = tmp_path / ".openclaw/openclaw.json"
+    original_config = config.read_bytes()
+    (tmp_path / "unhealthy").touch()
+    assert runner.invoke(app, requested).exit_code == 0
+    assert config.read_bytes() == original_config
+    refused = runner.invoke(app, [*install, "--version", "2026.11.12"])
+    assert refused.exit_code == 1 and "2026.8.2-beta.4" in refused.stderr
     assert (service / "run").stat().st_ino == original
+
+
+def test_script_reports_verified_steps_without_confirming_a_failed_gateway(
+    tmp_path, container
+):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(passed=False, detail="Gateway rejected the connection.")
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+        ],
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "agent access" in result.stderr
+    assert "Completed: Checking OpenClaw ownership" in result.stderr
+    assert "Verifying the OpenClaw gateway" in result.stderr
+    assert "Completed: Verifying the OpenClaw gateway" not in result.stderr
+    assert "Gateway rejected the connection" in result.stderr
+    assert "\x1b" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        '{"gateway":{"auth":{"token":"gateway-private"}}}',
+        '{"token":\n  "gateway-private"}',
+        'apiKey="provider-private"',
+        "--password account-private",
+    ],
+)
+def test_verbose_gateway_failure_keeps_credentials_out_of_diagnostics(
+    tmp_path, container, detail
+):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(passed=False, detail=detail)
+    result = CliRunner().invoke(
+        app, ["openclaw", "--project", str(tmp_path), "install", "sandbox", "--verbose"]
+    )
+    assert result.exit_code == 1
+    assert "Verifying the OpenClaw gateway" in result.stderr
+    assert "-private" not in result.output
+
+
+def test_independent_gateway_check_must_confirm_the_chosen_runtime(tmp_path, container):
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    gateway.update(preflight="2026.11.12", version="2026.11.1")
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+        ],
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Completed: Verifying the OpenClaw gateway" not in result.stderr
+    assert "2026.11.12" in result.stderr
+
+
+def test_container_exiting_on_start_never_counts_as_verified(tmp_path, container):
+    info, _ = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    info["State"].update(Status="exited", ExitCode=1)
+    result = CliRunner().invoke(
+        app,
+        [
+            "openclaw",
+            "--project",
+            str(tmp_path),
+            "install",
+            "sandbox",
+            "--version",
+            "2026.11.12",
+            "--start",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "Starting sandbox" in result.stderr
+    assert "Completed: Starting sandbox" not in result.stderr
+    assert "Checking OpenClaw ownership" not in result.stderr
+    assert result.stdout == ""

@@ -530,7 +530,7 @@ def test_shell_picks_and_confirms_restart(
     opened = []
 
     def open_shell(
-        record: SimpleNamespace, *, start: bool, terminal: bool, admin: bool
+        record: SimpleNamespace, *, start: bool, terminal: bool, admin: bool, handoff
     ) -> int:
         opened.append((record.name, start, terminal, admin))
         return 7
@@ -589,17 +589,17 @@ def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
     shell_inventory[:] = [record]
     checked = []
 
-    def check(_inventory, selector):
+    def check(_inventory, selector, *, stable_id_only):
         checked.append(selector)
-        return SimpleNamespace(
-            checks=[
-                SimpleNamespace(
+        return machine.MachineDiagnosis(
+            checks=(
+                machine.ReadinessCheck(
                     name="Package setup", passed=False, detail="Mirror timed out"
                 ),
-                SimpleNamespace(
+                machine.ReadinessCheck(
                     name="Operator shell, Codex, Vim", passed=None, detail=""
                 ),
-            ],
+            ),
             passed=False,
             recovery=("setup",),
         )
@@ -646,14 +646,14 @@ def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
     shell_inventory[1].shell_allowed = False
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
 
-    def check(_inventory, selector):
+    def check(_inventory, selector, *, stable_id_only):
         assert selector == "m-two"
-        return SimpleNamespace(
-            checks=[
-                SimpleNamespace(
+        return machine.MachineDiagnosis(
+            checks=(
+                machine.ReadinessCheck(
                     name="Package setup", passed=False, detail="Mirror timed out"
-                )
-            ],
+                ),
+            ),
             passed=False,
             recovery=(),
         )

@@ -67,8 +67,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.reuse != 'true'
     name: Verify (Python ${{ matrix.python }})
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

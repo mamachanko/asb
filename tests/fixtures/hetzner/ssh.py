@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+from simulated_guest import exec_guest
+
 HOST_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHpj4ghnVu6aNHGpnGO2WFo7SCEM2p0kVUVV7ZuuirII"
 )
@@ -188,6 +190,26 @@ else:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
+    elif (
+        state.get("fresh_openclaw")
+        and role == "agent"
+        and command.startswith("/usr/bin/python3 -c ")
+    ):
+        _, _, program, *args = shlex.split(command)
+        exec_guest(fixture, program, *args)
+    elif command.endswith(" preflight"):
+        assert role == "agent"
+        print(json.dumps({"version": "2026.11.12"}))
+    elif command.endswith("loginctl enable-linger agent"):
+        assert role == "admin"
+        (fixture / "linger").touch()
+        if state.get("fail_linger"):
+            for _ in range(200):
+                if not (fixture / "hold-linger").exists():
+                    break
+                time.sleep(0.05)
+            print("token=private-credential", file=sys.stderr)
+            sys.exit(1)
     elif command.endswith((" observe", " status")):
         assert role == "agent"
         record("gateway")
@@ -202,7 +224,8 @@ else:
                     "version": "2026.11.12" if passed is not None else None,
                     "passed": passed,
                     "detail": {
-                        True: "Gateway passed",
+                        True: "OpenClaw 2026.11.12 · agent · loopback port 18789"
+                        " · enabled at boot",
                         False: "Gateway failed",
                         None: "OpenClaw has not been installed.",
                     }[passed],

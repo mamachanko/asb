@@ -57,16 +57,35 @@ def choose_menu(
     selected: int = 0,
     detail: Sequence[str | Text] = (),
     cancel_label: str = "Back",
+    require_detail: bool = False,
+    cancel_on_row: bool = False,
 ) -> int | None:
     console = Console(force_terminal=True)
+    if cancel_on_row:
+        choices = [
+            f"[Esc] {label}" if label == cancel_label else label for label in choices
+        ]
     try:
         with interactive_screen() as fd:
             while True:
                 size = output_size()
                 minimum_choices = min(len(choices), 3)
                 detail_height = max(0, size.lines - 5 - minimum_choices)
-                notes = _wrapped_detail(console, detail, size)[:detail_height]
-                lines = [heading(title), *notes, Text()]
+                notes = _wrapped_detail(console, detail, size)
+                if require_detail and len(notes) > detail_height:
+                    notes = [note for note in notes if note]
+                if require_detail and (
+                    len(notes) > detail_height or heading(title).cell_len > size.columns
+                ):
+                    prompt = [
+                        Text("Resize the terminal to continue."),
+                        hints(("Esc", cancel_label)),
+                    ]
+                    draw_frame(console, prompt[: max(1, size.lines - 1)], size)
+                    if read_frame_event(fd, size) == "cancel":
+                        return None
+                    continue
+                lines = [heading(title), *notes[:detail_height], Text()]
                 first_row = len(lines) + 1
                 visible = max(1, size.lines - len(lines) - 3)
                 first = min(
@@ -83,11 +102,10 @@ def choose_menu(
                     line = Text(f"  {marker} {label}", tone)
                     line.pad_right(max(0, row_width - line.cell_len))
                     lines.append(line)
-                footer = hints(
-                    ("↑↓", "Move"), ("Enter", "Select"), ("Esc", cancel_label)
-                )
+                cancel = () if cancel_on_row else (("Esc", cancel_label),)
+                footer = hints(("↑↓", "Move"), ("Enter", "Select"), *cancel)
                 if footer.cell_len > size.columns:
-                    footer = hints(("Enter", "Select"), ("Esc", cancel_label))
+                    footer = hints(("Enter", "Select"), *cancel)
                 draw_frame(console, [*lines, Text(), footer], size)
                 event = read_frame_event(fd, size)
                 if event == "cancel":

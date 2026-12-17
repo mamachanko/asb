@@ -17,7 +17,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from asb.command_stream import stream_command
-from asb.machine import ID_PATTERN, NAME_PATTERN, MachineError
+from asb.machine import ID_PATTERN, NAME_PATTERN, CommandRunner, MachineError
 from asb.setup_output import scrub_setup_detail, ssh_identity_conflict
 from asb.ssh_identity import OPERATOR_KEY_TYPES, AgentIdentity
 
@@ -380,7 +380,7 @@ class GuestSSH:
         argv: tuple[str, ...],
         *,
         terminal: bool,
-        stdin: int | None = None,
+        run: CommandRunner,
     ) -> int:
         """Stream a command as the selected user on the pinned endpoint."""
         command = "exec " + shlex.join(argv)
@@ -389,7 +389,7 @@ class GuestSSH:
             env,
         ):
             try:
-                return subprocess.call(ssh_argv, env=env, stdin=stdin)
+                return run(ssh_argv, env)
             except OSError as exc:
                 raise GuestSSHError(f"Could not open {user} shell: {exc}") from exc
 
