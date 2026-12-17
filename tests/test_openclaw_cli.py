@@ -2,6 +2,7 @@ import json
 import shlex
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -474,7 +475,7 @@ def test_legacy_partial_requires_a_choice_and_refuses_external_runtime(
     (runtime / ".asb-managed").touch()
     missing = runner.invoke(app, command)
     assert missing.exit_code == 2, missing.output
-    assert "--version" in missing.stderr
+    assert "--version" in Text.from_ansi(missing.stderr).plain
 
     external = simulated_agent / "manual"
     external.mkdir()
@@ -819,7 +820,7 @@ def test_fresh_script_requires_release(verified_machine, simulated_agent):
     args = ["openclaw", "--project", str(record.root), "install", record.name]
     result = runner.invoke(app, args, input="2026.11.12\n")
     assert result.exit_code == 2, result.output
-    assert "--version" in result.stderr
+    assert "--version" in Text.from_ansi(result.stderr).plain
     assert result.stdout == ""
     assert not (simulated_agent / ".openclaw").exists()
     assert not (simulated_agent / "linger").exists()
@@ -895,7 +896,7 @@ def test_invalid_release_rejected_before_start(
     ]
     result = runner.invoke(app, args)
     assert result.exit_code == 2, result.output
-    assert "--version" in result.stderr
+    assert "--version" in Text.from_ansi(result.stderr).plain
     assert "exact" in result.stderr
     assert not stopped_server
 
