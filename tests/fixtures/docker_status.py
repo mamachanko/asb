@@ -44,7 +44,8 @@ else:
                     "installed": True,
                     "version": "2026.11.12",
                     "passed": True,
-                    "detail": "Gateway is ready.",
+                    "detail": "OpenClaw 2026.11.12 · agent · loopback port 18789"
+                    " · enabled at boot",
                 }
             )
         )

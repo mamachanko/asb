@@ -7,10 +7,17 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
+from typing import Literal
 
+from asb._guest_openclaw import exact_release
 from asb.docker_guest import DockerGuest, check_guest
 from asb.hetzner import cloud_token, get_owned_server, power_on_server
-from asb.hetzner_guest import GuestSSH, GuestSSHError, GuestSSHTransientConnectError
+from asb.hetzner_guest import (
+    GuestSSH,
+    GuestSSHError,
+    GuestSSHIdentityError,
+    GuestSSHTransientConnectError,
+)
 from asb.hetzner_provision import (
     GuestAccessUnavailable,
     owned_guest_session,
@@ -58,49 +65,78 @@ def start_for_install(record: MachineRecord) -> None:
     raise MachineError("Timed out waiting for the agent account after startup.")
 
 
-def _guest_command(action: str, *, docker: bool = False) -> str:
+def _guest_command(action: str, *args: str, docker: bool = False) -> str:
     program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
     return shlex.join(
-        ("/usr/bin/python3", "-c", program, action, *(("docker",) if docker else ()))
+        (
+            "/usr/bin/python3",
+            "-c",
+            program,
+            action,
+            *(("docker",) if docker else ()),
+            *args,
+        )
     )
+
+
+def _run_stage(
+    session: GuestSSH | DockerGuest,
+    user: str,
+    command: str,
+    timeout: int,
+    stage: str,
+) -> str:
+    try:
+        result = session.run(user, command, timeout=timeout)
+    except MachineError as error:
+        raise MachineError(f"{stage}: {error}") from error
+    if result.returncode:
+        detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
+        reason = detail[-1] if detail else f"exit status {result.returncode}"
+        raise MachineError(f"{stage}: {reason}")
+    return result.stdout
+
+
+def inspect_install(session: GuestSSH | DockerGuest) -> str | None:
+    command = _guest_command("preflight", docker=isinstance(session, DockerGuest))
+    raw = _run_stage(session, "agent", command, 60, "Checking OpenClaw ownership")
+    try:
+        version = json.loads(raw)["version"]
+        if version is not None and (
+            not isinstance(version, str) or not exact_release(version)
+        ):
+            raise ValueError
+        return version
+    except (ValueError, KeyError, TypeError) as error:
+        raise MachineError(
+            "Could not verify the OpenClaw installation state."
+        ) from error
 
 
 def install_openclaw(
     session: GuestSSH | DockerGuest,
+    version: str,
     completed: Callable[[str], None],
     starting: Callable[[str], None],
 ) -> ReadinessCheck:
     docker = isinstance(session, DockerGuest)
-    commands = [
-        (
-            "agent",
-            _guest_command("install", docker=docker),
-            1300,
-            "Installing and starting OpenClaw",
-        )
-    ]
     if not docker:
-        commands = [
-            ("agent", _guest_command("preflight"), 30, "Checking OpenClaw ownership"),
-            (
-                "admin",
-                "/usr/bin/sudo -n /usr/bin/loginctl enable-linger agent",
-                30,
-                "Enabling the agent user manager at boot",
-            ),
-            *commands,
-        ]
-    for user, command, timeout, stage in commands:
+        stage = "Enabling the agent user manager at boot"
         starting(stage)
-        try:
-            result = session.run(user, command, timeout=timeout)
-        except MachineError as error:
-            raise MachineError(f"{stage}: {error}") from error
-        if result.returncode:
-            detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
-            reason = detail[-1] if detail else f"exit status {result.returncode}"
-            raise MachineError(f"{stage}: {reason}")
+        _run_stage(
+            session,
+            "admin",
+            "/usr/bin/sudo -n /usr/bin/loginctl enable-linger agent",
+            30,
+            stage,
+        )
         completed(stage)
+    stage = "Installing and starting OpenClaw"
+    starting(stage)
+    _run_stage(
+        session, "agent", _guest_command("install", version, docker=docker), 1300, stage
+    )
+    completed(stage)
     stage = "Verifying the OpenClaw gateway"
     starting(stage)
     try:
@@ -119,6 +155,7 @@ class OpenClawStatus:
     version: str | None
     gateway: str
     detail: str
+    access_issue: Literal["identity", "ssh", "access"] | None = None
 
     def check(self) -> ReadinessCheck:
         if self.installed is False:
@@ -137,7 +174,7 @@ def probe_gateway(session: GuestSSH | DockerGuest) -> OpenClawStatus:
     except GuestSSHError as error:
         if not isinstance(error.__cause__, subprocess.TimeoutExpired):
             raise
-        return _unknown(str(error))
+        return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     if result.returncode:
         return _unknown("Could not run the gateway check as agent.")
     try:
@@ -170,7 +207,13 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
             return _unknown("Guest access is not verified.")
         session = openclaw_session(record)
         if session is None:
-            return _unknown("Guest access is unavailable.")
+            return OpenClawStatus(
+                None, None, "unknown", "Guest access is unavailable.", "access"
+            )
         return probe_gateway(session)
+    except GuestSSHIdentityError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "identity")
+    except GuestSSHError as error:
+        return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     except MachineError as error:
-        return _unknown(str(error))
+        return OpenClawStatus(None, None, "unknown", str(error), "access")

@@ -22,6 +22,32 @@ def pytest_configure(config):
 
 
 @pytest.fixture
+def openclaw_guest(tmp_path):
+    """Run ASB's guest command in a temporary agent home with simulated system tools."""
+    import shlex
+    import sys
+    from pathlib import Path
+    from subprocess import run
+
+    simulation = (Path(__file__).parent / "fixtures/hetzner/openclaw.py").read_text()
+
+    def guest(command):
+        _, _, program, *args = shlex.split(command)
+        program = program.replace("/home/agent", str(tmp_path)).replace(
+            "/proc", str(tmp_path / "proc")
+        )
+        return run(
+            [sys.executable, "-c", simulation + "\n" + program, *args],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            env={**os.environ, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        )
+
+    return guest
+
+
+@pytest.fixture
 def docker_log_launcher(tmp_path):
     import hashlib
 

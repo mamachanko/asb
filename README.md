@@ -56,14 +56,16 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
 ```sh
-asb openclaw install sandbox
+asb openclaw install sandbox --version 2026.11.12
 asb machine status sandbox
 asb openclaw logs sandbox --follow
 ```
 
 Look for a healthy gateway in the status report. Press Ctrl+C to stop following the logs. Omit `--follow` to read recent entries or diagnose a startup failure.
 
-If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. ASB preserves the configuration and leaves a healthy gateway running.
+For a fresh scripted install, supply both the machine and `--version`. Choose an exact npm release, including a prerelease if desired. ASB passes the release to the checksum-verified installer on the machine and checks the executable’s reported version. Your workstation does not need to reach npm. In a terminal, omit the version to enter it interactively.
+
+If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. If installation fails, run the same command again. Once the runtime is installed, you can recover with `asb openclaw install sandbox` even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
@@ -97,11 +99,13 @@ When SSH is unreachable, the dashboard keeps the last successful check and shows
 
 In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal. When using `--json` without a selector in a terminal, the picker for multiple machines requires stderr to be attached to a terminal. The result is written to stdout.
 
+The terminal report shows relative check times. Use `asb machine status sandbox --details` for the full machine and provider IDs, recorded infrastructure and local timestamps with a time zone. Redirecting the default report keeps the full IDs and original timestamps.
+
 Use `asb machine ls --ids` for names and stable IDs without contacting either provider.
 
 `asb machine ls` shows saved Hetzner setup progress without opening an SSH connection. On a running machine, `asb machine status` checks the gateway over verified SSH or Docker exec. Gateway health is independent of machine readiness. If the machine is stopped or unreachable, status reports unknown gateway health and explains why. Status never starts a machine.
 
-A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The time of the last successful guest check is shown separately.
+A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 

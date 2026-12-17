@@ -1,6 +1,5 @@
 """Install and inspect the OpenClaw workload on an Ubuntu ASB guest."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -17,8 +16,6 @@ import time
 from pathlib import Path
 from urllib import request
 
-# renovate: datasource=npm depName=openclaw
-OPENCLAW_VERSION = "2026.11.12"
 _INSTALLER_REVISION = "d8f98b6c6bcc6296fef81a2347bf6121138738d6"
 _INSTALLER_CHECKSUMS = {
     "install-cli.sh": (
@@ -33,6 +30,14 @@ _UNIT = "openclaw-gateway.service"
 _PORT = 18789
 _READY_URL = f"http://127.0.0.1:{_PORT}/readyz"
 _SYSTEMCTL = ("/usr/bin/systemctl", "--user")
+
+
+def exact_release(version: str) -> bool:
+    # npm versions are three numbers with optional prerelease identifiers.
+    number = r"(?:0|[1-9][0-9]*)"
+    part = rf"(?:{number}|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
+    pattern = rf"{number}\.{number}\.{number}(?:-{part}(?:\.{part})*)?"
+    return len(version) <= 256 and re.fullmatch(pattern, version) is not None
 
 
 class WorkloadError(Exception):
@@ -73,8 +78,15 @@ class Workload:
         path = _run("/bin/bash", "--login", "-ic", "command -v openclaw", timeout=15)
         if path != str(self.launcher) or not self.launcher.samefile(self.wrapper):
             raise WorkloadError("Unexpected OpenClaw launcher.")
-        version = _run(self.launcher, "--version", timeout=15).split()
-        if len(version) < 2 or version[0] != "OpenClaw":
+        return self._reported_version(self.launcher)
+
+    def _reported_version(self, executable: Path) -> str:
+        version = _run(executable, "--version", timeout=15).split()
+        if (
+            len(version) < 2
+            or version[0] != "OpenClaw"
+            or not exact_release(version[1])
+        ):
             raise WorkloadError("Invalid OpenClaw version.")
         return version[1]
 
@@ -159,7 +171,11 @@ class Workload:
         if launcher and Path(launcher) != self.launcher:
             raise WorkloadError(f"Found independent OpenClaw launcher at {launcher}.")
 
-    def install(self, *, check_only: bool = False) -> None:
+    def install(
+        self, version: str | None = None, *, check_only: bool = False
+    ) -> str | None:
+        import fcntl
+
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.directory / "install.lock").open("a") as lock:
             try:
@@ -169,45 +185,74 @@ class Workload:
                     "An OpenClaw installation is still running. Retry after it exits."
                 ) from error
             self.preflight()
-            if not check_only and self.pending.exists() and self.unit.is_file():
+            listening = _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}")
+            if listening and not self.unit.exists():
+                raise WorkloadError(f"An independent service is using port {_PORT}.")
+            installed = self.completed_version()
+            if check_only:
+                return installed
+            if version is None or not exact_release(version):
+                raise WorkloadError("Provide --version for a fresh installation.")
+            if installed and installed != version:
+                raise WorkloadError(
+                    f"OpenClaw {installed} is installed. Cannot change to {version}."
+                )
+            if self.pending.exists() and self.unit.is_file():
                 self._record_service(self.unit)
                 self.pending.unlink()
-            if _run("/usr/bin/ss", "-H", "-ltnp", f"sport = :{_PORT}"):
-                if not self.unit.exists():
-                    raise WorkloadError(
-                        f"An independent service is using port {_PORT}."
-                    )
-                if not check_only:
-                    if not self.launcher.exists() and self.wrapper.is_file():
-                        self._verify_listener(self.service_group())
-                        self._link_launcher()
-                    self._version()
-                    self.verify_gateway(self.service_group())
-                return
-            if check_only:
-                return
+            if listening:
+                group = self.service_group()
+                if not self.launcher.exists():
+                    self._verify_listener(group)
+                    self._link_launcher()
+                self.verify_gateway(group)
+                return installed
             if not self.runtime.exists():
                 self.runtime.mkdir(mode=0o700)
                 self.marker.touch()
-            self._install(lock.fileno())
+            if installed is None:
+                self._install_runtime(lock.fileno(), version)
+            self._link_launcher()
+            reported = self._version()
+            if reported != version:
+                raise WorkloadError(f"Expected OpenClaw {version}, got {reported}.")
+            if installed is None:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", dir=self.runtime, delete=False
+                ) as marker:
+                    marker.write(f"installed {reported}")
+                os.replace(marker.name, self.marker)
+            self._configure()
             self.activate()
+            return reported
+
+    def completed_version(self) -> str | None:
+        marker = self.marker.read_text() if self.marker.exists() else ""
+        service = self.unit.exists() or self.receipt.exists() or self.pending.exists()
+        if not marker:
+            if service or self.config.exists():
+                raise WorkloadError("Cannot verify OpenClaw installation state.")
+            return None
+        if not self.wrapper.is_file():
+            raise WorkloadError("Cannot verify the installed OpenClaw executable.")
+        if service and not self.config.is_file():
+            raise WorkloadError("Cannot verify the existing OpenClaw configuration.")
+        version = (
+            self._version()
+            if self.launcher.exists()
+            else self._reported_version(self.wrapper)
+        )
+        # Legacy ASB recorded completion without recording the release.
+        if marker not in ("installed", f"installed {version}"):
+            raise WorkloadError("Cannot verify the installed OpenClaw version.")
+        return version
 
     def _link_launcher(self) -> None:
         self.launcher.parent.mkdir(parents=True, exist_ok=True)
         if not self.launcher.is_symlink():
             self.launcher.symlink_to(self.wrapper)
 
-    def _install(self, lock_fd: int) -> None:
-        installing = (
-            not self.wrapper.is_file() or self.marker.read_text() != "installed"
-        )
-        if installing:
-            self._install_runtime(lock_fd)
-        self._link_launcher()
-        if self._version() != OPENCLAW_VERSION and installing:
-            raise WorkloadError(f"Expected OpenClaw {OPENCLAW_VERSION}.")
-        if installing:
-            self.marker.write_text("installed")
+    def _configure(self) -> None:
         if self.config.is_file():
             return
         config = {
@@ -223,7 +268,7 @@ class Workload:
             file.flush()
             os.link(file.name, self.config)
 
-    def _install_runtime(self, lock_fd: int) -> None:
+    def _install_runtime(self, lock_fd: int, version: str) -> None:
         # Keep the official versioned installer and its shared policy together.
         with tempfile.TemporaryDirectory(prefix="asb-openclaw-") as directory:
             for filename, expected in _INSTALLER_CHECKSUMS.items():
@@ -268,7 +313,7 @@ class Workload:
                     "--prefix",
                     self.runtime,
                     "--version",
-                    OPENCLAW_VERSION,
+                    version,
                 ],
                 cwd=directory,
                 env={
@@ -355,7 +400,16 @@ class Workload:
             }
         version = None
         try:
-            version = self._version()
+            version = self.completed_version()
+            if version is None:
+                return {
+                    "installed": None,
+                    "version": None,
+                    "passed": None,
+                    "detail": "OpenClaw installation is incomplete.",
+                }
+            if not self.launcher.exists():
+                raise WorkloadError("OpenClaw launcher is missing.")
             if not self.unit.is_file():
                 raise WorkloadError("Gateway service is missing.")
             self.verify_gateway(self.service_group())
@@ -602,9 +656,9 @@ def main(action: str) -> int:
         if action == "status":
             print(json.dumps(workload.status()))
         elif action == "install":
-            workload.install()
+            workload.install(sys.argv[-1])
         elif action == "preflight":
-            workload.install(check_only=True)
+            print(json.dumps({"version": workload.install(check_only=True)}))
         else:
             raise WorkloadError("Unknown workload action.")
     except (OSError, subprocess.TimeoutExpired, WorkloadError) as error:
