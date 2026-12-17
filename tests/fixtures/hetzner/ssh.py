@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+from simulated_guest import exec_guest
+
 HOST_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHpj4ghnVu6aNHGpnGO2WFo7SCEM2p0kVUVV7ZuuirII"
 )
@@ -194,15 +196,7 @@ else:
         and command.startswith("/usr/bin/python3 -c ")
     ):
         _, _, program, *args = shlex.split(command)
-        program = program.replace("/home/agent", str(fixture)).replace(
-            "/proc", str(fixture / "proc")
-        )
-        os.environ["HOME"] = str(fixture)
-        simulation = (fixture / "openclaw.py").read_text()
-        os.execv(
-            sys.executable,
-            [sys.executable, "-c", simulation + "\n" + program, *args],
-        )
+        exec_guest(fixture, program, *args)
     elif command.endswith(" preflight"):
         assert role == "agent"
         print(json.dumps({"version": "2026.11.12"}))

@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+from simulated_guest import exec_guest
+
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 container = json.loads((root / "docker-status.json").read_text())
 
@@ -48,13 +50,7 @@ else:
             sys.exit(0)
         if "logs" in command:
             program, *args = command[command.index("python3") + 2 :]
-            program = program.replace("/home/agent", str(root))
-            simulation = (root / "openclaw.py").read_text()
-            os.environ["HOME"] = str(root)
-            os.execv(
-                sys.executable,
-                [sys.executable, "-c", simulation + "\n" + program, *args],
-            )
+            exec_guest(root, program, *args)
         failed = container.get("failed_gateway") and command[-1].endswith(
             " status docker"
         )

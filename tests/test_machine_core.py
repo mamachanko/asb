@@ -1171,12 +1171,9 @@ def test_interrupted_docker_setup_resumes_same_container(
 
 
 def simulated_log_command(args, home):
-    import sys
+    from simulated_guest import guest_command
 
-    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
-    program, *options = args[args.index("python3") + 2 :]
-    program = program.replace("/home/agent", str(home))
-    return [sys.executable, "-c", simulation.read_text() + "\n" + program, *options]
+    return guest_command(home, *args[args.index("python3") + 2 :])
 
 
 @pytest.fixture

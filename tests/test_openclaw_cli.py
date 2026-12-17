@@ -638,7 +638,7 @@ def logs_guest(tmp_path, monkeypatch, verified_machine):
     import hashlib
     from pathlib import Path
 
-    simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
+    simulation = Path(__file__).parent / "simulated_guest.py"
     executable(
         "ssh",
         rf"""
@@ -646,15 +646,7 @@ while [ "$1" != -l ]; do shift; done
 test "$2" = agent
 case "$4" in
     *hostname*) exit 0 ;;
-    *) exec "{sys.executable}" -c '
-import shlex, sys
-from pathlib import Path
-command = shlex.split(sys.argv[1])
-program, *args = command[command.index("-c")+1:]
-sys.argv = ["guest", *args]
-program = program.replace("/home/agent", str(Path.home()))
-exec(Path("{simulation}").read_text() + "\n" + program)
-' "$4" ;;
+    *) exec "{sys.executable}" "{simulation}" "$4" ;;
 esac
 """,
     )
