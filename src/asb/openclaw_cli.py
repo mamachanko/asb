@@ -13,7 +13,7 @@ from asb._guest_openclaw import exact_release
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
 from asb.machine_cli import _report_error, require_command
-from asb.machine_recovery import asb_command, shell_selector
+from asb.machine_recovery import asb_command, recovery_command, shell_selector
 from asb.openclaw import (
     INSTALL_OPERATION,
     inspect_install,
@@ -176,7 +176,6 @@ def _install_on(
         inventory, record
     )
     project = ("--project", str(record.root)) if explicit_project else ()
-    args = (target,) if target else ()
     last_verified = f"Selected {record.name}"
 
     def completed(stage: str) -> None:
@@ -185,9 +184,9 @@ def _install_on(
         progress.complete(stage)
 
     def retry() -> str:
-        release = ("--version", version) if version else ()
-        power = ("--start",) if start else ()
-        return asb_command("openclaw", *project, "install", *args, *release, *power)
+        return recovery_command(
+            record, target, "openclaw", project, "install", version=version, start=start
+        )
 
     try:
         with waiting(f"Checking power for {record.name}…"):
@@ -286,7 +285,9 @@ def _install_on(
                             f"{error}\n{inspection}\nRetry: {retry()}"
                         ) from error
                     if installation.version:
-                        logs = asb_command("openclaw", *project, "logs", *args)
+                        logs = recovery_command(
+                            record, target, "openclaw", project, "logs"
+                        )
                         raise MachineError(
                             f"{error}\nInspect logs: {logs}\nRetry: {retry()}"
                         ) from error

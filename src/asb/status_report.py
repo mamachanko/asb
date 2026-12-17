@@ -11,7 +11,7 @@ from rich.text import Text
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
 from asb.machine import MachineRecord, MachineStatus, observe_status, recorded_status
-from asb.machine_recovery import asb_command, setup_diagnostic
+from asb.machine_recovery import asb_command, recovery_command, setup_diagnostic
 from asb.machine_review import machine_location
 from asb.openclaw import OpenClawStatus, gateway_status
 from asb.terminal_ui import output_size
@@ -199,12 +199,11 @@ def _next_step(
     selector: str | None,
     project: tuple[str, ...],
 ) -> str | None:
-    args = (selector,) if selector else ()
     if runtime.access_issue == "identity" or (
         record.hetzner and record.hetzner_setup_issue == "identity"
     ):
         return SSH_IDENTITY_RECOVERY
-    doctor = asb_command("machine", *project, "doctor", *args)
+    doctor = recovery_command(record, selector, "machine", project, "doctor")
     if runtime.access_issue:
         return doctor
     if record.hetzner:
@@ -217,20 +216,25 @@ def _next_step(
     if result.state == "off":
         return "Start the server in Hetzner Console when needed."
     if result.state == "exited":
-        return asb_command("machine", *project, "shell", *args, "--start")
+        return recovery_command(
+            record, selector, "machine", project, "shell", start=True
+        )
     if result.readiness == "failed":
         return doctor
-    return gateway_command(runtime, selector, project)
+    return gateway_command(record, runtime, selector, project)
 
 
 def gateway_command(
-    runtime: OpenClawStatus, selector: str | None, project: tuple[str, ...]
+    record: MachineRecord,
+    runtime: OpenClawStatus,
+    selector: str | None,
+    project: tuple[str, ...],
 ) -> str | None:
-    args = (selector,) if selector else ()
     if runtime.interrupted or runtime.installed is False:
         requested = runtime.interrupted.requested if runtime.interrupted else None
-        release = ("--version", requested) if requested else ()
-        return asb_command("openclaw", *project, "install", *args, *release)
+        return recovery_command(
+            record, selector, "openclaw", project, "install", version=requested
+        )
     if runtime.gateway == "unhealthy":
-        return asb_command("openclaw", *project, "logs", *args)
+        return recovery_command(record, selector, "openclaw", project, "logs")
     return None

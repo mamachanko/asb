@@ -57,6 +57,7 @@ from asb.machine import (
 )
 from asb.machine_recovery import (
     asb_command,
+    recovery_command,
     resume_command,
     setup_diagnostic,
     shell_command,
@@ -1095,7 +1096,7 @@ def status(
     target = shell_selector(inventory, record, stable_id_only=True) or shell_selector(
         inventory, record
     )
-    action = gateway_command(runtime, target, project)
+    action = gateway_command(record, runtime, target, project)
     if action:
         typer.echo(action)
     if result.setup_detail is not None:
@@ -1255,11 +1256,12 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
         if runtime and (runtime.interrupted or runtime.gateway == "unhealthy"):
             project = ("--project", str(inventory.root)) if ctx.obj is not None else ()
             target = shell_selector(inventory, record)
-            command = gateway_command(runtime, target, project)
+            command = gateway_command(record, runtime, target, project)
             if runtime.gateway == "unhealthy":
                 typer.echo(f"Inspect OpenClaw logs with: {command}", err=True)
-                args = (target,) if target else ()
-                command = asb_command("openclaw", *project, "install", *args)
+                command = recovery_command(
+                    record, target, "openclaw", project, "install"
+                )
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")

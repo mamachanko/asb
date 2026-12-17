@@ -141,6 +141,37 @@ def colliding_machine(tmp_path, container):
     return record
 
 
+def test_ambiguous_retry_requires_fresh_selection_and_start_consent(
+    tmp_path, container, colliding_machine, monkeypatch
+):
+    monkeypatch.setattr("asb.machine_cli._terminal", lambda: True)
+    record = colliding_machine
+    state = json.loads(record.path.read_text())
+    state.update(name="b" * 32)
+    record.path.write_text(json.dumps(state))
+    info, gateway = container
+    info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    info["State"]["Status"] = "exited"
+    gateway.update(passed=False, detail="Failed gateway check")
+    project = ["--project", str(tmp_path)]
+    report = CliRunner().invoke(
+        app, ["machine", *project, "status", "--details"], input="1\n"
+    )
+    assert report.exit_code == 0, report.output
+    assert f"select {state['name']}" in report.stdout
+    assert "--start" not in report.stdout
+    retry = CliRunner().invoke(
+        app,
+        ["openclaw", *project, "install", "--start", "--version", "2026.11.12"],
+        input="1\n",
+    )
+    assert retry.exit_code == 1, retry.output
+    assert f"select {state['name']}" in retry.stderr
+    assert record.id in retry.stderr
+    assert "install --version" not in retry.stderr
+    assert "--start" not in retry.stderr
+
+
 def test_suggested_doctor_resolves_a_name_when_id_is_ambiguous(
     guest_commands, colliding_machine
 ):

@@ -28,6 +28,31 @@ def asb_command(*args: str) -> str:
     return shlex.join((*prefix, *args))
 
 
+def recovery_command(
+    record: MachineRecord,
+    selector: str | None,
+    group: str,
+    project: tuple[str, ...],
+    action: str,
+    *,
+    version: str | None = None,
+    start: bool = False,
+) -> str:
+    if selector is None:
+        # Never carry a release choice or startup consent into another selection.
+        command = asb_command(group, *project, action)
+        guidance = (
+            f"Run {command} in a terminal and select {record.name} "
+            f"(machine ID {record.id})."
+        )
+        if version:
+            guidance += f" Retry release {version}."
+        return guidance
+    release = ("--version", version) if version else ()
+    power = ("--start",) if start else ()
+    return asb_command(group, *project, action, selector, *release, *power)
+
+
 def _available_selectors(
     inventory: Inventory, record: MachineRecord
 ) -> tuple[str | None, str | None]:
