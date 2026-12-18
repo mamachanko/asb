@@ -87,3 +87,11 @@ The browser interface for a **Machine**’s OpenClaw gateway. Operators can chat
 **OpenClaw TUI**
 
 OpenClaw’s terminal interface for chatting with agents on a **Machine**.
+
+**Local model**
+
+A model that generates replies on the same **Machine** as the OpenClaw gateway. On a Hetzner **Machine**, inference runs on that server.
+
+**Starter model**
+
+An optional **Local model** that ASB manages for a first conversation with OpenClaw before the operator signs in to a model provider.

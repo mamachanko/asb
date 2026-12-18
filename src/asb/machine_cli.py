@@ -166,7 +166,10 @@ def _setup_action(record: MachineRecord) -> str:
 
 
 def _completion_records(ctx: typer.Context) -> list[MachineRecord]:
-    project = ctx.parent.params.get("project") if ctx.parent is not None else None
+    group = ctx.parent
+    while group is not None and "project" not in group.params:
+        group = group.parent
+    project = group.params["project"] if group else None
     try:
         return Inventory.discover(project).records()
     except (MachineError, OSError):

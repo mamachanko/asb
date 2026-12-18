@@ -11,6 +11,10 @@ def guest_command(home, program, *args):
     program = program.replace("/home/agent", str(home)).replace(
         "/proc", str(home / "proc")
     )
+    program = program.replace("/sys/fs/cgroup", str(home / "cgroup"))
+    program = program.replace(
+        "/usr/lib/{arch}-linux-gnu/libgomp.so.1", str(home / "libgomp.so.1")
+    )
     return [sys.executable, "-c", simulation.read_text() + "\n" + program, *args]
 
 

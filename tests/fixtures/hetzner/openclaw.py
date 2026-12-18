@@ -14,6 +14,44 @@ def simulate(args, **options):
     command, *args = map(str, args)
     if command == "/usr/bin/id":
         return "agent"
+    if command == "/usr/bin/dpkg-deb":
+        library = Path(args[-1]) / "usr/lib/x86_64-linux-gnu/libgomp.so.1"
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"OpenMP")
+        return ""
+    if command == "/usr/bin/uname":
+        return "mips" if (home / "unsupported").exists() else "x86_64"
+    if Path(command).name == "llama-server":
+        return "version: 13435"
+    if command == "/usr/bin/curl" and "stdout" in options:
+        import os
+        import tarfile
+
+        with (home / "downloads").open("a") as log:
+            print(args[-1], file=log)
+        output = options["stdout"]
+        if args[-1].endswith(".deb"):
+            output.write(b"package")
+        elif args[-1].endswith(".gguf"):
+            if (home / "interrupted").exists():
+                os._exit(9)
+            output.write(b"bad" if (home / "bad").exists() else b"weights")
+        else:
+            with tarfile.open(fileobj=output, mode="w:gz") as archive:
+                entry = tarfile.TarInfo("llama-b13435/llama-server")
+                entry.mode = 0o755
+                archive.addfile(entry)
+        return ""
+    if command == "/usr/bin/sha256sum" and "local-model" in str(args[0]):
+        data = Path(args[0]).read_bytes()
+        if data.startswith(b"\x1f\x8b"):
+            return "019514439e3397a7c83686c3529132bfe75787e6fd9893214a1416b84763f045"
+        if data == b"package":
+            return "cc2ca1193d2c11d7383bdb03dd333cc621d128237b82dafeb8d7f2bd8302f3dd"
+        if data == b"weights":
+            return "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5"
+        return "0" * 64
+
     if command == "/usr/bin/curl":
         return ""
     if command == "/usr/bin/sha256sum":
@@ -88,6 +126,8 @@ def simulate(args, **options):
     if command == "/usr/bin/loginctl":
         return "yes"
     if command == "/usr/bin/systemctl" and "show" in args:
+        if "asb-local-model.service" in args:
+            return ""
         if (home / "vendor-unit").exists():
             return "FragmentPath=/usr/lib/systemd/user/openclaw-gateway.service"
         if (home / "oom").exists():
@@ -103,6 +143,8 @@ def simulate(args, **options):
     if command == "/usr/bin/sv" and args[0] == "status":
         return "run: openclaw: (pid 123) 30s"
     if command == "/usr/bin/ss":
+        if args[-1] == "sport = :8081":
+            return "LISTEN 0 128 127.0.0.1:8081" if (home / "occupied").exists() else ""
         if not (home / "starts").exists():
             return ""
         if (home / "shared").exists():
@@ -165,3 +207,12 @@ if (home / "interrupt-runit").exists():
             os._exit(9)
 
     Path.rename = interrupt_after_publication
+
+
+if (home / "space").exists():
+    import shutil
+    from types import SimpleNamespace
+
+    shutil.disk_usage = lambda path: SimpleNamespace(
+        free=int((home / "space").read_text()) * 1024**2
+    )

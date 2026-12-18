@@ -119,6 +119,16 @@ Once the runtime is verified, use the same recovery command even if the gateway 
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
+### Prepare the optional local model
+
+Run `asb openclaw local-model install sandbox` after installing the gateway. Use `asb oc -p PATH local-model install` in a terminal to choose a machine. In scripts supply a name or ID and pass `--start` to allow starting a stopped machine. Gateway installation, recovery and opening either interface skip this download.
+
+The experimental starter model is LFM2.5 1.2B Instruct Q4_K_M (731 MB) with the llama.cpp b13435 CPU runtime for Ubuntu x86-64 or ARM64. On a 4 GB server with two shared CPUs, first replies took over ten minutes and follow-ups took 34–58 seconds. The model sometimes forgot corrections or tried unnecessary tools.
+
+ASB checks gateway health, the default agent’s model choice and free space before downloading. It reports guest memory and swap, including container limits. Allow 4 GB of RAM and 2 GiB of swap on small machines. ASB leaves swap and machine size unchanged. If you already chose a model, ASB keeps it and skips the download.
+
+Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB checks SHA-256 digests before using downloads and includes a private OpenMP library when needed. After an interruption wait for remote work to finish, then repeat the command to reuse verified files. Preparing the files alone leaves inference inactive and the agent configuration unchanged.
+
 ### Chat in the terminal
 
 Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive terminal. Use a recorded name or machine ID. To choose a machine in another project, run `asb oc -p PATH tui`. ASB uses the gateway logs picker and skips it when all checks succeed and just one machine is eligible.

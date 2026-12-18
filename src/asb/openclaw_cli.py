@@ -15,6 +15,7 @@ from asb import machine_cli
 from asb._guest_openclaw import InstallState, exact_release
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.hetzner_provision import GuestAccessUnavailable
+from asb.local_model import install_model
 from asb.machine import (
     ContainerStopped,
     Inventory,
@@ -26,7 +27,7 @@ from asb.machine import (
 )
 from asb.machine_cli import _report_error, require_command
 from asb.machine_picker import MachineChoice, MachinePicker
-from asb.machine_recovery import asb_command, recovery_command
+from asb.machine_recovery import asb_command, local_model_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
     GatewayAvailability,
@@ -885,3 +886,85 @@ def _launch_ui(record: MachineRecord) -> int:
     finally:
         tty.tcsetattr(fd, tty.TCSANOW, saved)
         tty.tcflush(fd, tty.TCIFLUSH)
+
+
+local_model_app = typer.Typer(
+    cls=HelpGroup,
+    help="Manage the optional local starter model.",
+    no_args_is_help=True,
+)
+openclaw_app.add_typer(local_model_app, name="local-model")
+
+
+@local_model_app.command("install", cls=HelpCommand)
+def install_local_model(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Prepare verified starter model files on a machine with a healthy gateway.
+
+    Downloads experimental LFM2.5 1.2B Instruct (731 MB) plus a CPU runtime.
+    First replies can take over ten minutes. Omit the target in a terminal to pick.
+    """
+    picker = MachinePicker("Set up a local model", "Set up")
+    try:
+        _with_machine(ctx, picker, selector, start, setup_local_model)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
+    inventory = Inventory(record.root)
+    with inventory.locked_record(record, "install a local model on") as current:
+        power = observe_machine(current)
+        stopped = power in ("exited", "created", "off")
+        if stopped:
+            if not start and not machine_cli._terminal():
+                retry = local_model_command(current, "install", "--start")
+                raise MachineError(
+                    f"{record.name} is stopped. To start it, run: {retry}"
+                )
+            if not _start_for_inspection(inventory, current, start):
+                return None
+            power = observe_machine(current)
+        with waiting(f"Checking OpenClaw on {current.name}…"):
+            status = check_gateway(current, power, started=stopped)
+            state = gateway_availability(current, power, status)
+        if state == "absent":
+            fresh = recovery_command(current, "install")
+            raise MachineError(
+                f"OpenClaw is not installed. Choose a release with: {fresh}"
+            )
+        if state in ("interrupted", "unhealthy"):
+            recovery = recovery_command(current, "install", "--resume")
+            raise MachineError(f"Recover OpenClaw before local model setup: {recovery}")
+        if state != "healthy":
+            raise MachineError(
+                f"Cannot verify a healthy gateway ({state}). {status.detail}"
+            )
+        typer.echo(
+            f"Target: {current.name} · experimental LFM2.5 1.2B Instruct "
+            "(731 MB plus CPU runtime). First replies can take over ten minutes.",
+            err=True,
+        )
+        retry = local_model_command(current, "install")
+        try:
+            with setup_display(
+                False, screen_title=f"Set up a local model on {current.name}"
+            ) as progress:
+                install_model(current, progress)
+        except SelectionChanged:
+            raise
+        except MachineError as error:
+            raise MachineError(f"{error}\nRetry: {retry}") from error
+        except (KeyboardInterrupt, typer.Abort) as error:
+            typer.echo(
+                f"Interrupted. Guest work may continue. Wait, then retry: {retry}",
+                err=True,
+            )
+            raise typer.Exit(130) from error
+    typer.echo(f"{record.name} starter model files prepared. Inference is not active.")
+    return 0
