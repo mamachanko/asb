@@ -80,6 +80,41 @@ def test_pending_purchase_needs_review_and_finished_setups_are_hidden(status_inv
     assert not (cloud.parent / "provider-requests").read_text()
 
 
+def test_resume_explains_pending_reboot_without_offering_setup(
+    ready_hetzner, status_inventory
+):
+    asb, cloud, guest, machine_id = ready_hetzner
+    _, _, docker, _ = status_inventory
+    machines = cloud.parent / ".asb" / "machines"
+    path = machines / f"{machine_id}.json"
+    saved = json.loads(path.read_text())
+    saved["hetzner"]["reboot_pending"] = True
+    path.write_text(json.dumps(saved))
+    before = guest.read_bytes()
+    target = f"{saved['inventory_id']}:{machine_id}"
+
+    with asb.dashboard("create", "--resume", term="dumb") as terminal:
+        terminal.wait_for("No unfinished setup", "Reboot pending", f"doctor {target}")
+        assert terminal.process.wait(timeout=5) == 0
+
+    unfinished = json.loads(docker.path.read_text())
+    unfinished.update(step="packages", inventory_id=saved["inventory_id"])
+    (machines / docker.path.name).write_text(json.dumps(unfinished))
+    with asb.dashboard("create", "-r") as terminal:
+        frame = terminal.wait_for(
+            "Last verified: Ubuntu packages", "[A] All", frame=True
+        )
+        assert "sandbox" not in frame
+        terminal.send(b"A")
+        terminal.wait_for("sandbox", "Reboot pending", frame=True)
+        terminal.click("sandbox")
+        terminal.send(b"\r\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert guest.read_bytes() == before
+    assert json.loads(path.read_text()) == saved
+
+
 def test_resume_refreshes_when_another_terminal_finishes_setup(status_inventory):
     asb, cloud, docker, _ = status_inventory
     ready = docker.path.read_text()
