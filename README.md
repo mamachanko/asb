@@ -13,6 +13,7 @@ Home uses the nearest inventory. Opening or leaving Home creates no files. Delet
 | Continue unfinished machine setup | `asb resume` |
 | Recover an interrupted OpenClaw installation or unhealthy gateway | `asb oc install -r` |
 | Chat through a machine’s OpenClaw gateway | `asb oc tui` |
+| Open the OpenClaw Control UI in your browser | `asb oc ui` |
 | Review a machine before deleting it | `asb rm` |
 | Choose a machine and authorize deletion in one step | `asb rm -y` |
 
@@ -116,6 +117,14 @@ Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive termi
 Confirm startup for a stopped machine or pass `--start`. If you accept a suggested correction to a name, ASB asks again before starting that machine. Once the gateway is healthy, ASB runs [OpenClaw’s native TUI](https://docs.openclaw.ai/cli/tui) as `agent` on Docker or Hetzner. OpenClaw handles agent selection, sessions and onboarding. You can connect before signing in to a model provider. Exit the TUI to return to your prompt and leave the gateway running.
 
 To check the gateway without a model or provider login, open `asb machine shell sandbox`. Run `openclaw gateway health` and `openclaw logs --limit 3 --plain` as `agent`.
+
+### Open the Control UI
+
+In an interactive terminal, run `asb openclaw ui sandbox` (or `asb oc ui` to choose a machine). Use a name or ID, put `--project PATH` before `ui` to choose another inventory, and confirm startup or pass `--start` for a stopped machine.
+
+ASB opens the Control UI in your default browser. It forwards through the recorded Docker container without publishing a port. The terminal shows the machine and local address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy.
+
+Closing the tab leaves forwarding active. Press **Ctrl+C** in the terminal to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
 
 If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 

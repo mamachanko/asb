@@ -773,6 +773,22 @@ def main(action: str) -> int:
                 return read_logs(workload, *sys.argv[3:])
             except KeyboardInterrupt:
                 return 130
+        if action == "dashboard":
+            command = [workload.launcher, "dashboard", "--json"]
+            result = subprocess.run(
+                [*command, "--browser-only"], capture_output=True, timeout=30
+            )
+            # Older releases include shared credentials in JSON. Only the
+            # one-time browser link may leave the guest.
+            if result.returncode and b"--browser-only" in result.stderr + result.stdout:
+                result = subprocess.run(command, capture_output=True, timeout=30)
+            if result.returncode:
+                return 1
+            try:
+                print(json.loads(result.stdout)["browserUrl"])
+            except (ValueError, KeyError, TypeError):
+                return 1
+            return 0
         if action == "status":
             print(json.dumps(workload.status()))
         elif action in ("preflight", "prepare", "correct", "install", "restore"):

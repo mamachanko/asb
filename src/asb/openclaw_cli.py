@@ -63,7 +63,7 @@ from asb.waiting import waiting
 openclaw_app = typer.Typer(
     cls=HelpGroup,
     help=(
-        "Install or recover OpenClaw, open terminal chat or read gateway logs."
+        "Install or recover OpenClaw, open the TUI or Control UI, or read logs."
         "\n\nRun without a command in a terminal to choose a task."
     ),
 )
@@ -720,3 +720,42 @@ def show_logs(
     ):
         return None
     return stream(True)
+
+
+@openclaw_app.command(cls=HelpCommand)
+def ui(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Open the Control UI in your default browser.
+
+    Run in an interactive terminal. Omit the machine name or ID to choose a target.
+    ASB pairs the browser through a private local tunnel. Press Ctrl+C to stop
+    forwarding. This leaves the gateway running and the browser paired.
+    """
+    if not machine_cli._terminal():
+        raise typer.BadParameter("The Control UI requires an interactive terminal.")
+    picker = MachinePicker("Open web UI", "Open")
+    try:
+        _with_machine(ctx, picker, selector, start, show_ui)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def show_ui(record: MachineRecord, *, start: bool = False) -> int | None:
+    return open_gateway(record, start=start, launch=_launch_ui, title="Control UI")
+
+
+def _launch_ui(record: MachineRecord) -> int:
+    from asb.openclaw_ui import open_ui
+
+    def connected(address: str, opened: bool) -> None:
+        if not opened:
+            typer.echo("Could not open the default browser.", err=True)
+        typer.echo(f"{record.name} · Control UI · {address}")
+        typer.echo("Press Ctrl+C to stop forwarding.")
+
+    return open_ui(record, connected)

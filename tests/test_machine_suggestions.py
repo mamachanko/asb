@@ -34,6 +34,7 @@ def test_status_suggests_one_close_name_on_stderr_and_waits_for_choice(
         ("openclaw", ["install", "-r"], "Start stopped?"),
         ("oc", ["logs"], "Start stopped and read gateway logs?"),
         ("oc", ["tui"], "Start stopped and open the terminal UI?"),
+        ("oc", ["ui"], "Start stopped and open the Control UI?"),
     ],
 )
 def test_correction_discards_start_consent(status_inventory, group, command, question):

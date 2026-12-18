@@ -1,0 +1,274 @@
+"""Drive the foreground Control UI against a disposable loopback gateway."""
+
+import json
+import re
+import shlex
+import signal
+import socket
+import sys
+import termios
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+
+@pytest.fixture
+def gateway():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Upgrade") == "websocket":
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(101)
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.send_header("Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+                self.end_headers()
+                assert self.rfile.read(8) == b"\x81\x82\x01\x02\x03\x04ik"
+                self.wfile.write(b"\x81\x02hi")
+                if not self.rfile.read(1):
+                    self.server.disconnected.set()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                b'{"ready":true}' if self.path == "/readyz" else b"Control UI"
+            )
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.disconnected = threading.Event()
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def web_ui(tmp_path, status_inventory, docker_log_launcher, gateway):
+    asb, cloud, docker, _ = status_inventory
+    state = cloud.parent / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    data["State"]["Status"] = "running"
+    data["gateway_port"] = gateway.server_port
+    state.write_text(json.dumps(data))
+    docker_log_launcher.write_text("""#!/bin/sh
+echo guest-only-secret >&2
+test "$*" = "dashboard --json --browser-only" || exit 1
+echo '{"ok":true,"browserUrl":"http://127.0.0.1:18789/#bootstrapToken=pair-secret&bootstrapProfile=owner&gatewayUrl=ws%3A%2F%2F127.0.0.1%3A18789"}'
+""")
+    browser = Path(__file__).parent / "fixtures/ui_browser.py"
+    asb.environment["BROWSER"] = shlex.join(
+        (sys.executable, str(browser), "%s", "--simulated")
+    )
+    return asb, docker
+
+
+@pytest.fixture(params=[False, True])
+def occupied(request):
+    if not request.param:
+        yield False
+        return
+    try:
+        listener = socket.create_server(("127.0.0.1", 18789))
+    except OSError:
+        # A local OpenClaw gateway may already own the port.
+        yield True
+    else:
+        with listener:
+            yield True
+
+
+def test_browser_connects_through_displayed_address(web_ui, tmp_path, occupied):
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        mode = termios.tcgetattr(tty.master)
+        output = tty.wait_for(docker.name, "http://127.0.0.1:", "Ctrl+C")
+        base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
+        if occupied:
+            assert urlsplit(base).port != 18789
+        url = (tmp_path / "opened").read_text()
+        assert url.startswith(base + "#")
+        assert parse_qs(urlsplit(url).fragment) == {
+            "bootstrapToken": ["pair-secret"],
+            "bootstrapProfile": ["owner"],
+            "gatewayUrl": [base.replace("http:", "ws:").rstrip("/")],
+        }
+        assert "secret" not in output and "bootstrap" not in output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+        assert termios.tcgetattr(tty.master) == mode
+
+
+def test_preserves_owner_handoff_on_older_releases(
+    web_ui, docker_log_launcher, tmp_path
+):
+    asb, docker = web_ui
+    docker_log_launcher.write_text("""#!/bin/sh
+if test "$*" = "dashboard --json --browser-only"; then
+    echo "error: unknown option '--browser-only'" >&2
+    exit 1
+fi
+test "$*" = "dashboard --json" || exit 1
+echo '{"ok":true,"url":"http://127.0.0.1:18789/#token=shared-secret",
+"browserUrl":"http://127.0.0.1:18789/#bootstrapToken=pair-secret&bootstrapProfile=owner&gatewayUrl=ws%3A%2F%2F127.0.0.1%3A18789"}'
+""")
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.qualified_id, group="openclaw"
+    ) as tty:
+        output = tty.wait_for("Ctrl+C", timeout=4)
+        handoff = (tmp_path / "opened").read_text()
+        assert "bootstrapToken=pair-secret" in handoff
+        assert "shared-secret" not in handoff
+        assert "secret" not in output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+
+
+def test_unreachable_forwarding_target_never_opens_browser(web_ui, gateway, tmp_path):
+    asb, docker = web_ui
+    gateway.shutdown()
+    gateway.server_close()
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Could not reach the OpenClaw gateway", timeout=4)
+        assert tty.process.wait(timeout=4) == 1
+        assert not (tmp_path / "attempted").exists()
+
+
+def test_shutdown_closes_active_websocket_and_allows_repeat_run(web_ui, gateway):
+    asb, docker = web_ui
+    for _ in range(2):
+        gateway.disconnected.clear()
+        with asb.dashboard(
+            "-p", str(docker.root), "ui", docker.name, group="oc"
+        ) as tty:
+            output = tty.wait_for("Ctrl+C")
+            port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+            address = ("127.0.0.1", port)
+            with socket.create_connection(address, timeout=3) as client:
+                client.sendall(
+                    b"GET / HTTP/1.1\r\n"
+                    + f"Host: 127.0.0.1:{port}\r\n".encode()
+                    + b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    b"Sec-WebSocket-Version: 13\r\n\r\n"
+                )
+                with client.makefile("rb") as stream:
+                    assert stream.readline().startswith(b"HTTP/1.1 101")
+                    for line in stream:
+                        if line == b"\r\n":
+                            break
+                    client.sendall(b"\x81\x82\x01\x02\x03\x04ik")
+                    assert stream.read(4) == b"\x81\x02hi"
+                    tty.process.send_signal(signal.SIGINT)
+                    assert tty.process.wait(timeout=4) == 130
+                    assert not stream.read(1)
+                    assert gateway.disconnected.wait(timeout=2)
+            with pytest.raises(OSError):
+                socket.create_connection(address, timeout=1)
+
+
+def test_relay_failure_stops_forwarding(web_ui, gateway):
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        address = ("127.0.0.1", port)
+        gateway.shutdown()
+        gateway.server_close()
+        with socket.create_connection(address, timeout=3) as client:
+            assert not client.recv(1)
+        tty.wait_for("Control UI forwarding failed", timeout=3)
+        assert tty.process.wait(timeout=4) == 1
+        with pytest.raises(OSError):
+            socket.create_connection(address, timeout=1)
+
+
+def test_start_requires_consent_before_opening_browser(web_ui, tmp_path):
+    asb, docker = web_ui
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data.update(State={"Status": "exited"})
+    state.write_text(json.dumps(data))
+    args = ("-p", str(docker.root), "ui", docker.name)
+    with asb.dashboard(*args, group="oc", term="dumb") as tty:
+        tty.wait_for("Start stopped and open the Control UI?", timeout=3)
+        tty.send(b"n\r")
+        assert tty.process.wait(timeout=3) == 0
+        assert json.loads(state.read_text())["State"]["Status"] == "exited"
+    assert not (tmp_path / "attempted").exists()
+    with asb.dashboard(*args, "--start", group="oc") as tty:
+        tty.wait_for("Ctrl+C")
+        assert (tmp_path / "opened").exists()
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+        assert json.loads(state.read_text())["State"]["Status"] == "running"
+
+
+def test_failed_gateway_check_blocks_browser(web_ui, tmp_path):
+    asb, docker = web_ui
+    state = tmp_path / "docker-status.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+    )
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Gateway health check failed", timeout=4)
+        assert tty.process.wait(timeout=3) == 1
+    assert not (tmp_path / "attempted").exists()
+
+
+def test_termination_releases_browser_handoff(web_ui, tmp_path):
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Ctrl+C")
+        assert (tmp_path / "handoff").is_symlink()
+        tty.process.terminate()
+        tty.process.wait(timeout=4)
+        assert not (tmp_path / "handoff").resolve().exists()
+
+
+def test_unattended_command_does_not_pair_a_browser(web_ui, tmp_path):
+    asb, docker = web_ui
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, group="oc", capture_stdout=True
+    ) as tty:
+        tty.wait_for("requires an interactive terminal", timeout=3)
+        assert tty.process.wait(timeout=3) != 0
+        assert not (tmp_path / "attempted").exists()
+
+
+def test_replaced_inventory_during_handoff_blocks_browser(
+    web_ui, tmp_path, docker_log_launcher
+):
+    asb, docker = web_ui
+    inventory = docker.root / ".asb/inventory.json"
+    replacement = json.dumps({"id": "e" * 32, "version": 1})
+    script = docker_log_launcher.read_text()
+    docker_log_launcher.write_text(
+        script + f"echo '{replacement}' > {shlex.quote(str(inventory))}\n"
+    )
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        assert tty.process.wait(timeout=8) == 1
+        assert not (tmp_path / "attempted").exists()
+
+
+def test_never_passes_shared_credentials_to_browser(
+    web_ui, tmp_path, docker_log_launcher
+):
+    asb, docker = web_ui
+    docker_log_launcher.write_text(
+        docker_log_launcher.read_text().replace(
+            "#bootstrapToken", "#token=shared-secret&bootstrapToken"
+        )
+    )
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        assert "shared-secret" not in (tmp_path / "opened").read_text()
+        assert "secret" not in output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130

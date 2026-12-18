@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -69,6 +70,15 @@ else:
                     break
                 time.sleep(0.05)
             sys.exit(0)
+        if command[-1].endswith(" dashboard docker"):
+            _, _, program, *args = shlex.split(command[-1])
+            exec_guest(root, program, *args)
+        if "gateway_port" in container and "python3" in command:
+            program = command[command.index("python3") + 2]
+            os.execv(
+                sys.executable,
+                [sys.executable, "-c", program, str(container["gateway_port"])],
+            )
         if "logs" in command:
             program, *args = command[command.index("python3") + 2 :]
             exec_guest(root, program, *args)
