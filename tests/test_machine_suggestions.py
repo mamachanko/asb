@@ -55,6 +55,9 @@ def test_correcting_delete_requires_review_or_preview(status_inventory, flag):
     with asb.dashboard("-p", str(docker.root), "rm", "stoped", flag) as terminal:
         terminal.wait_for("Did you mean", "stopped", frame=True, timeout=2)
         assert not (cloud.parent / "provider-requests").read_text()
+        saved = json.loads(docker.path.read_text())
+        saved.update(readiness="failed", checked_at="2026-01-01T10:00:00+00:00")
+        docker.path.write_text(json.dumps(saved))
         terminal.send(b"\r")
         if flag == "--plan":
             terminal.wait_for("Preview only.", docker.id)

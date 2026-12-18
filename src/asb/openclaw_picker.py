@@ -285,7 +285,7 @@ class RecoveryPicker:
         record = self.picker.pick(
             self.inventory,
             self.load,
-            require_unchanged=True,
+            recheck=self.inventory.require_unchanged,
             changed=changed,
             visual=visual,
         )

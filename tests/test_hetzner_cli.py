@@ -3481,6 +3481,23 @@ def test_hetzner_delete_rechecks_power_before_cleanup(ready_hetzner, before, aft
             assert json.loads(cloud_file.read_text())["servers"] == []
 
 
+def test_hetzner_delete_refuses_restart_during_destroy_plan(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    with asb.dashboard("delete", machine_id, term="dumb") as terminal:
+        terminal.wait_for("914 · running", "Permanently delete sandbox")
+        cloud = json.loads(cloud_file.read_text())
+        cloud["servers"][0]["status"] = "off"
+        cloud["mode"] = "start-during-destroy-plan"
+        cloud_file.write_text(json.dumps(cloud))
+        terminal.send(b"y\n")
+        terminal.wait_for("confirm deletion again", "Record preserved")
+        assert terminal.process.wait(timeout=5) == 1
+    cloud["servers"][0]["status"] = "running"
+    assert json.loads(cloud_file.read_text()) == cloud
+    assert record.exists()
+
+
 def test_hetzner_delete_rechecks_firewall_after_interactive_confirmation(ready_hetzner):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, _ = _deletion_paths(cloud_file, machine_id)

@@ -104,6 +104,9 @@ if operation == "plan" and "-destroy" in args:
         arg.removeprefix("-out=") for arg in args if arg.startswith("-out=")
     )
     Path(plan_path).write_text(json.dumps({"resource_changes": changes}))
+    if cloud["mode"] == "start-during-destroy-plan":
+        cloud["servers"][0]["status"] = "running"
+        cloud_file.write_text(json.dumps(cloud))
 elif operation == "plan":
     addresses = {resource["address"] for resource in resources}
     plan = {

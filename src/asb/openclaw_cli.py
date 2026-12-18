@@ -144,7 +144,7 @@ def select_machine(
         inventory,
         load,
         allow_sole=picker.selected_id is None,
-        require_unchanged=True,
+        recheck=inventory.require_unchanged,
         visual=visual,
         initial=choices,
         changed=changed,

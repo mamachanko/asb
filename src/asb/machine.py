@@ -545,6 +545,23 @@ class Inventory:
             f"Selection changed for {chosen.id}. Choose a machine again."
         )
 
+    def require_unchanged(self, record: MachineRecord) -> MachineRecord:
+        return self.recheck(record, require_unchanged=True)
+
+    @contextmanager
+    def locked_target(self, target: QualifiedMachineID, operation: str):
+        """Lock an identified record even if another machine is unreadable."""
+        _verify_inventory(self, target.inventory_id)
+        initial = next(
+            (r for r in self.records(errors=[]) if r.id == target.machine_id), None
+        )
+        if initial is None:
+            raise MachineError("Machine record disappeared. Choose a machine again.")
+        if initial.inventory_id != target.inventory_id:
+            raise MachineError("Machine belongs to a different inventory.")
+        with _machine_lock(initial, operation):
+            yield self.recheck(initial)
+
     @contextmanager
     def reserve(self, name: str, make_record: Callable[[str, str], MachineRecord]):
         with ExitStack() as machine_locks:
@@ -578,11 +595,6 @@ class Inventory:
         with _machine_lock(initial, operation):
             record = self.resolve(initial.qualified_id)
             yield record
-
-    def require_unchanged(self, record: MachineRecord) -> None:
-        _verify_inventory(self, record.inventory_id)
-        if self.resolve(record.id, stable_id_only=True) != record:
-            raise MachineError("Machine record changed. Select the machine again.")
 
     def matches(self, selector: str, *, stable_id_only: bool) -> list[MachineRecord]:
         if ":" in selector:
