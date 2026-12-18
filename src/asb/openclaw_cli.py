@@ -103,12 +103,12 @@ def openclaw_tasks(ctx: typer.Context) -> tuple[Task, ...]:
         Task(
             install_picker.title,
             f"{command} install",
-            lambda: _install(ctx, install_picker),
+            lambda: _install(ctx, install_picker, from_menu=True),
         ),
         Task(
             recover_picker.title,
             f"{command} install -r",
-            lambda: _install(ctx, recover_picker, resume=True),
+            lambda: _install(ctx, recover_picker, resume=True, from_menu=True),
         ),
         Task("View gateway logs", f"{command} logs", lambda: _logs(ctx, log_picker)),
     )
@@ -227,6 +227,7 @@ def _install(
     version: str | None = None,
     verbose: bool = False,
     start: bool = False,
+    from_menu: bool = False,
 ) -> None:
     if version is not None and version not in TAGS and not exact_release(version):
         raise typer.BadParameter(
@@ -329,7 +330,9 @@ def _install(
             )
         if handoff := {"tui": open_tui, "ui": show_ui, "logs": show_logs}.get(action):
             code = handoff(record)
-            if code is None:
+            if code is None or (
+                from_menu and action in ("tui", "ui") and code in (0, 130)
+            ):
                 raise BackToMenu
             raise typer.Exit(code)
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")

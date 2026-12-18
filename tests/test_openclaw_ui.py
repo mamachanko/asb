@@ -221,18 +221,29 @@ def test_ui_does_not_open_after_install_verification_fails(fresh_web_ui, tmp_pat
     assert not (tmp_path / "attempted").exists()
 
 
-def test_guided_install_can_open_the_browser_instead_of_chat(web_ui, tmp_path):
+@pytest.mark.parametrize("from_menu", [False, True])
+def test_guided_install_can_open_the_browser_instead_of_chat(
+    web_ui, tmp_path, from_menu
+):
     asb, docker = web_ui
     asb.environment.pop("CI", None)
-    with asb.dashboard(
-        "-p", str(docker.root), "install", docker.name, group="oc"
-    ) as tty:
+    args = () if from_menu else ("install", docker.name)
+    with asb.dashboard("-p", str(docker.root), *args, group="oc") as tty:
+        if from_menu:
+            tty.wait_for("▸ Install OpenClaw", frame=True)
+            tty.send(b"\r")
         tty.wait_for("▸ Open terminal UI", "Open web UI", frame=True)
         tty.click("Open web UI")
         tty.wait_for("http://127.0.0.1:", "Ctrl+C", timeout=4)
         assert (tmp_path / "opened").exists()
+        position = len(tty.output)
         tty.process.send_signal(signal.SIGINT)
-        assert tty.process.wait(timeout=4) == 130
+        if from_menu:
+            tty.wait_for(
+                "▸ Install OpenClaw", frame=True, from_byte=position, timeout=3
+            )
+            tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == (0 if from_menu else 130)
 
 
 def test_browser_connects_through_displayed_address(web_ui, tmp_path, occupied):
