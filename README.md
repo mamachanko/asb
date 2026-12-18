@@ -12,6 +12,7 @@ Home uses the nearest inventory. Opening or leaving Home creates no files. Delet
 | --- | --- |
 | Continue unfinished machine setup | `asb resume` |
 | Recover an interrupted OpenClaw installation or unhealthy gateway | `asb oc install -r` |
+| Chat through a machine’s OpenClaw gateway | `asb oc tui` |
 | Review a machine before deleting it | `asb rm` |
 | Choose a machine and authorize deletion in one step | `asb rm -y` |
 
@@ -107,6 +108,12 @@ ASB retries the saved release directly. Passing a tag during an incomplete insta
 Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, reports success without changes for a healthy gateway and declines version changes.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
+
+### Chat in the terminal
+
+Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive terminal. Use a recorded name or machine ID. To choose a machine in another project, run `asb oc -p PATH tui`. ASB uses the gateway logs picker and skips it when all checks succeed and just one machine is eligible.
+
+Confirm startup for a stopped machine or pass `--start`. If you accept a suggested correction to a name, ASB asks again before starting that machine. Once the gateway is healthy, ASB runs [OpenClaw’s native TUI](https://docs.openclaw.ai/cli/tui) as `agent` on Docker or Hetzner. OpenClaw handles agent selection, sessions and onboarding. You can connect before signing in to a model provider. Exit the TUI to return to your prompt and leave the gateway running.
 
 To check the gateway without a model or provider login, open `asb machine shell sandbox`. Run `openclaw gateway health` and `openclaw logs --limit 3 --plain` as `agent`.
 

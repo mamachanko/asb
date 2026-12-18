@@ -1,6 +1,7 @@
 """Native OpenClaw terminal handoff through the ASB CLI."""
 
 import json
+import re
 import termios
 
 import pytest
@@ -38,7 +39,7 @@ def test_tui_requires_a_live_gateway_before_handoff(docker_tui):
         json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
     )
     with tui(docker.qualified_id) as terminal:
-        terminal.wait_for("Gateway health check failed", timeout=3)
+        terminal.wait_for("Gateway health check failed")
         assert terminal.process.wait(timeout=5) == 1
         assert b"OpenClaw chat" not in terminal.output
     assert json.loads(state.read_text())["failed_gateway"]
@@ -54,11 +55,11 @@ def test_tui_asks_before_start_and_checks_the_started_gateway(docker_tui):
     tui, docker, state = docker_tui
     stop_machine(state)
     with tui(docker.name, term="dumb") as terminal:
-        terminal.wait_for("Start stopped and open the terminal UI?", timeout=3)
+        terminal.wait_for("Start stopped and open the terminal UI?")
         terminal.send(b"y\r")
         terminal.wait_for("OpenClaw chat as agent")
         terminal.send(b"/fail\r")
-        terminal.wait_for("Guest received /fail", timeout=3)
+        terminal.wait_for("Guest received /fail")
         assert terminal.process.wait(timeout=5) == 7
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
     assert json.loads(state.read_text())["State"]["Status"] == "running"
@@ -68,7 +69,108 @@ def test_tui_requires_a_terminal_even_with_start(docker_tui):
     tui, docker, state = docker_tui
     stop_machine(state)
     with tui(docker.name, "--start", capture_stdout=True) as terminal:
-        terminal.wait_for("requires an interactive terminal", timeout=3)
+        terminal.wait_for("requires an interactive terminal")
         assert terminal.process.wait(timeout=5) != 0
         assert terminal.process.stdout.read() == b""
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"
+
+
+def test_tui_selects_the_only_eligible_hetzner_guest(ready_hetzner):
+    asb, _, _, _ = ready_hetzner
+    with asb.dashboard("tui", group="openclaw") as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("OpenClaw chat as agent")
+        terminal.send(b"hi cloud\r")
+        terminal.wait_for("Guest received hi cloud")
+        assert terminal.process.wait(timeout=5) == 0
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+@pytest.mark.parametrize("change", ["machine", "inventory"])
+def test_tui_does_not_start_a_replacement_after_consent(docker_tui, change):
+    tui, docker, state = docker_tui
+    stop_machine(state)
+    with tui(docker.name) as terminal:
+        terminal.wait_for("Start stopped", "▸ Cancel", frame=True)
+        record = json.loads(docker.path.read_text())
+        replacement_id = "f" * 32
+        if change == "machine":
+            docker.path.unlink()
+            record["id"] = replacement_id
+            path = docker.path.with_name(f"{replacement_id}.json")
+            path.write_text(json.dumps(record))
+        else:
+            (docker.root / ".asb/inventory.json").write_text(
+                json.dumps({"id": replacement_id, "version": 1})
+            )
+        terminal.click("Start and connect")
+        terminal.wait_for("changed")
+        assert terminal.process.wait(timeout=5) == 1
+        assert b"OpenClaw chat" not in terminal.output
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"
+
+
+def test_tui_waits_for_the_gateway_to_come_up_after_start(docker_tui):
+    tui, docker, state = docker_tui
+    stop_machine(state)
+    data = json.loads(state.read_text())
+    state.write_text(json.dumps({**data, "warming_up": True}))
+    with tui(docker.name, "--start") as terminal:
+        terminal.wait_for("OpenClaw chat as agent")
+        terminal.send(b"hi\r")
+        terminal.wait_for("Guest received hi")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+def test_tui_requires_a_choice_after_a_failed_check(docker_tui, status_inventory):
+    tui, _, _ = docker_tui
+    _, _, _, hetzner = status_inventory
+    hetzner.path.write_text("invalid")
+    with tui() as terminal:
+        terminal.wait_for("Could not check 1", "stopped", "Retry", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw chat as agent")
+        assert (
+            b"Opening OpenClaw on stopped" in terminal.output.split(b"\x1b[?1049l")[-1]
+        )
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+def test_tui_text_picker_opens_only_the_chosen_guest(ready_hetzner, status_inventory):
+    asb, cloud, _, _ = ready_hetzner
+    _, _, docker, _ = status_inventory
+    inventory = cloud.parent / ".asb"
+    identity = json.loads((inventory / "inventory.json").read_text())["id"]
+    record = json.loads(docker.path.read_text())
+    (inventory / "machines" / docker.path.name).write_text(
+        json.dumps({**record, "inventory_id": identity})
+    )
+    state = cloud.parent / "docker-status.json"
+    container = json.loads(state.read_text())
+    container["Config"]["Labels"]["dev.asb.inventory"] = identity
+    state.write_text(json.dumps(container))
+
+    with asb.dashboard("tui", group="oc", term="dumb") as terminal:
+        choices = terminal.wait_for("sandbox", "stopped", "Machine:")
+        option = re.search(r"(\d+)\. sandbox", choices)
+        assert option
+        terminal.send(f"{option[1]}\n".encode())
+        terminal.wait_for("Opening OpenClaw on sandbox", "OpenClaw chat as agent")
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"
+
+
+def test_tui_cannot_open_an_agent_session_on_an_operator_only_machine(docker_tui):
+    tui, docker, state = docker_tui
+    stop_machine(state)
+    data = json.loads(docker.path.read_text())
+    data["baseline"] = "ubuntu24-operator-v1"
+    docker.path.write_text(json.dumps(data))
+    with tui(docker.name, "--start") as terminal:
+        terminal.wait_for("requires an agent account")
+        assert terminal.process.wait(timeout=5) == 1
     assert json.loads(state.read_text())["State"]["Status"] == "exited"

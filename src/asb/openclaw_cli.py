@@ -1,4 +1,4 @@
-"""Install OpenClaw and read gateway logs."""
+"""Manage and connect to OpenClaw on a recorded machine."""
 
 import os
 import shlex
@@ -30,8 +30,8 @@ from asb.machine_recovery import asb_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
     OpenClawStatus,
+    check_gateway,
     gateway_availability,
-    gateway_status,
     inspect_install,
     inspect_recovery,
     install_openclaw,
@@ -63,7 +63,7 @@ from asb.waiting import waiting
 openclaw_app = typer.Typer(
     cls=HelpGroup,
     help=(
-        "Install or recover OpenClaw, or read gateway logs."
+        "Install or recover OpenClaw, open terminal chat or read gateway logs."
         "\n\nRun without a command in a terminal to choose a task."
     ),
 )
@@ -574,7 +574,11 @@ def tui(
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
-    """Open OpenClaw terminal chat through the machine's running gateway."""
+    """Chat through the machine's running gateway in the native OpenClaw TUI.
+
+    Run in an interactive terminal. Omit the machine name or ID to choose a target.
+    ASB checks gateway health before connecting as agent. Exit chat to return here.
+    """
     if not machine_cli._terminal():
         raise typer.BadParameter("OpenClaw chat requires an interactive terminal.")
     picker = MachinePicker("Open terminal UI", "Open")
@@ -595,11 +599,14 @@ def open_gateway(
     launch: Callable[[MachineRecord], int],
     title: str,
 ) -> int | None:
+    if record.shell_user != "agent":
+        raise MachineError(f"OpenClaw requires an agent account on {record.name}.")
     inventory = Inventory(record.root)
     with waiting(f"Checking power for {record.name}…"):
         inventory.recheck(record, require_unchanged=True)
         power = observe_machine(record)
-    if power in ("exited", "created", "off"):
+    stopped = power in ("exited", "created", "off")
+    if stopped:
         if not start and not machine_cli.confirm_machine_start(
             f"Start {record.name} and open the {title}?", "Start and connect"
         ):
@@ -608,9 +615,7 @@ def open_gateway(
             _start_for_inspection(inventory, current, True)
             power = observe_machine(current)
     with waiting(f"Checking OpenClaw on {record.name}…"):
-        inventory.recheck(record, require_unchanged=True)
-        status = gateway_status(record, power)
-        inventory.recheck(record, require_unchanged=True)
+        status = check_gateway(record, power, started=stopped)
         if gateway_availability(record, power, status) != "healthy":
             raise MachineError(
                 f"Cannot open the {title} on {record.name}. "
@@ -621,7 +626,14 @@ def open_gateway(
 
 def _launch_tui(record: MachineRecord) -> int:
     with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
-        return run_tui(record, handoff=stop)
+
+        def handoff() -> None:
+            if stop:
+                stop()
+            Inventory(record.root).recheck(record, require_unchanged=True)
+            typer.echo(f"Opening OpenClaw on {MachineChoice(record).label}", err=True)
+
+        return run_tui(record, handoff=handoff)
 
 
 @openclaw_app.command(cls=HelpCommand)

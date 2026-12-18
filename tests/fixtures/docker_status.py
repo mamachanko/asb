@@ -75,6 +75,11 @@ else:
         failed = container.get("failed_gateway") and command[-1].endswith(
             " status docker"
         )
+        if command[-1].endswith(" status docker") and container.pop(
+            "warming_up", False
+        ):
+            failed = True
+            (root / "docker-status.json").write_text(json.dumps(container))
         print(
             json.dumps(
                 {
