@@ -220,6 +220,36 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     assert "Machine:" not in transcript
 
 
+def test_dashboard_prints_incomplete_docker_resume_after_close(status_inventory):
+    asb, cloud, docker, hetzner = status_inventory
+    hetzner.path.unlink()
+    state = json.loads(docker.path.read_text())
+    docker.path.write_text(json.dumps({**state, "step": "allocated"}))
+    provider = cloud.parent / "docker-status.json"
+    info = json.loads(provider.read_text())
+    info["State"]["Status"] = "running"
+    provider.write_text(json.dumps(info))
+
+    root = docker.root.rename(docker.root.with_name("agent  :rocket:"))
+    with asb.dashboard("--project", str(root), width=80, height=18) as terminal:
+        frame = terminal.wait_for("Saved setup", "Check again", frame=True)
+        assert "Open shell" not in frame
+        terminal.click("Resume setup")
+        terminal.wait_for(f"create --resume {docker.inventory_id}:{docker.id}")
+        assert terminal.process.wait(timeout=5) == 0
+        _, closed, output = terminal.output.partition(b"\x1b[?1049l")
+        assert closed
+        command = output.decode().split("Resume with: ")[1].splitlines()[0]
+        assert shlex.split(command)[-6:] == [
+            "machine",
+            "--project",
+            str(root),
+            "create",
+            "--resume",
+            f"{docker.inventory_id}:{docker.id}",
+        ]
+
+
 def test_status_erases_saved_facts_on_fatal_provider_error(status_inventory):
     asb, cloud, docker, _ = status_inventory
     asb.environment.pop("CI", None)
@@ -402,7 +432,7 @@ def test_terminal_status_prioritizes_machine_recovery(
         and action.replace("sandbox", recovery_id(cloud.parent)) in report
     )
     assert report.count(" -m asb ") <= 1
-    assert "openclaw logs" not in report and "openclaw install" not in report
+    assert "openclaw --project" not in report
     assert json.loads(path.read_text()) == saved
 
 
