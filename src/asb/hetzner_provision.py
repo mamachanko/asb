@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from asb.hetzner import (
     get_owned_server,
     load_catalog,
     ownership_labels,
+    power_on_server,
 )
 from asb.hetzner_first_boot import first_boot_cloud_config
 from asb.hetzner_guest import (
@@ -30,6 +32,7 @@ from asb.hetzner_guest import (
     GuestSSH,
     GuestSSHError,
     GuestSSHIdentityError,
+    GuestSSHTransientConnectError,
     render_guest_cloud_config,
 )
 from asb.hetzner_map import location_name
@@ -449,6 +452,32 @@ def running_guest_session(record: MachineRecord) -> GuestSSH:
     return owned_guest_session(record, server, token)
 
 
+def start_guest(record: MachineRecord) -> None:
+    """Start an owned, stopped guest and wait for its pinned SSH session."""
+    token = cloud_token()
+    server = get_owned_server(record, token)
+    if server is None or server["status"] != "off":
+        raise MachineError(
+            "The recorded server is no longer off. Check machine status."
+        )
+    owned_guest_session(record, server, token)
+    power_on_server(server["id"], token)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        server = get_owned_server(record, token)
+        if server is None:
+            raise MachineError("The recorded server disappeared during startup.")
+        if server["status"] == "running":
+            ssh = owned_guest_session(record, server, token)
+            try:
+                if ssh.run("agent", "true", timeout=10).returncode == 0:
+                    return
+            except GuestSSHTransientConnectError:
+                pass
+        time.sleep(2)
+    raise MachineError("Timed out waiting for the agent account after startup.")
+
+
 def _token_digest(machine_id: str, token: str) -> str:
     return hashlib.sha256(f"{machine_id}:{token}".encode()).hexdigest()
 
@@ -651,12 +680,12 @@ def purchase_hetzner(
 
 def resume_hetzner(
     inventory: Inventory,
-    selector: str,
+    selected: MachineRecord,
     token: str,
     progress: SetupProgress | None = None,
     host_key_console: Path | str | None = None,
 ) -> MachineRecord:
-    with inventory.locked_record(selector, "resume", stable_id_only=True) as record:
+    with inventory.locked_record(selected, "resume") as record:
         try:
             if progress:
                 progress.step(f"Checking {record.name} on Hetzner")

@@ -123,6 +123,7 @@ class OfferPicker:
         offers: list[Offer],
         *,
         reload_catalog: Callable[[], list[Offer]],
+        can_go_back: bool = False,
     ) -> None:
         self.expanded = False
         self.sort = 0
@@ -132,6 +133,7 @@ class OfferPicker:
         self.reload_catalog = reload_catalog
         self.notice = ""
         self.selected_row: int | None = None
+        self.cancel_label = "Back" if can_go_back else "Cancel"
         self._set_offers(offers, None)
 
     def _set_offers(self, offers: list[Offer], anchor: Offer | None) -> None:
@@ -207,7 +209,7 @@ class OfferPicker:
             ("toggle", f"[A] {expansion}"),
             ("sort", f"[S] {sort_label}"),
             ("refresh", "[R] Refresh"),
-            ("cancel", "[Esc] Cancel"),
+            ("cancel", f"[Esc] {self.cancel_label}"),
         ]
         if self.selected is not None:
             actions.insert(
@@ -389,7 +391,7 @@ class OfferPicker:
 
     def _help(self, width: int, height: int) -> Text:
         if width < 35 and height < 14:
-            return theme.hints(("L", "Locate"), ("Esc", "Cancel"))
+            return theme.hints(("L", "Locate"), ("Esc", self.cancel_label))
         line = theme.hints(("↑↓", "Browse"), ("Tab", "Move"), ("L", "Locate"))
         if line.cell_len > width:
             return theme.hints(("↑↓", "Browse"), ("L", "Locate"))
@@ -499,31 +501,26 @@ class OfferPicker:
     def pick(self) -> Offer | None:
         """Choose one available offer or cancel in a mouse-enabled POSIX terminal."""
         console = Console(highlight=False, force_terminal=True)
-        try:
-            with interactive_screen() as fd:
-                while True:
-                    self.overlay.update()
-                    size = output_size()
-                    draw_frame(console, self.frame(size.columns, size.lines), size)
-                    while size == output_size() and not self.overlay.update():
-                        timeout = 0.1 if self.overlay.pending else 0.25
-                        if not select.select([fd], [], [], timeout)[0]:
-                            continue
-                        result = self.handle(read_event(fd))
-                        if result == "cancel":
-                            return None
-                        if isinstance(result, Offer):
-                            self.notice = ""
-                            return result
-                        if result == "refresh":
-                            self.notice = "Refreshing prices and availability…"
-                            draw_frame(
-                                console, self.frame(size.columns, size.lines), size
-                            )
-                            try:
-                                self.refresh(self.reload_catalog())
-                            except MachineError as error:
-                                self.notice = str(error)
-                        break
-        except KeyboardInterrupt:
-            return None
+        with interactive_screen() as fd:
+            while True:
+                self.overlay.update()
+                size = output_size()
+                draw_frame(console, self.frame(size.columns, size.lines), size)
+                while size == output_size() and not self.overlay.update():
+                    timeout = 0.1 if self.overlay.pending else 0.25
+                    if not select.select([fd], [], [], timeout)[0]:
+                        continue
+                    result = self.handle(read_event(fd))
+                    if result == "cancel":
+                        return None
+                    if isinstance(result, Offer):
+                        self.notice = ""
+                        return result
+                    if result == "refresh":
+                        self.notice = "Refreshing prices and availability…"
+                        draw_frame(console, self.frame(size.columns, size.lines), size)
+                        try:
+                            self.refresh(self.reload_catalog())
+                        except MachineError as error:
+                            self.notice = str(error)
+                    break

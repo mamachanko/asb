@@ -24,7 +24,7 @@ Use dark text on a bright active button and light text on the inactive surface. 
 
 ### Command help
 
-Use the same unboxed layout in root help and public subcommand help. Accent `Usage:` in yellow and show the syntax with `asb`. Root help offers the two ways in. Subcommand help lists the available commands, arguments and options. Keep each command example on one output line. Use the launcher from the current invocation.
+Use the same unboxed layout in root help and public subcommand help. Accent `Usage:` in yellow and show the syntax with `asb`. Root help explains how to open Home and lists direct commands and aliases. Subcommand help lists the available commands, arguments and options. Keep each command example on one output line. Use the launcher from the current invocation.
 
 ### Navigation
 

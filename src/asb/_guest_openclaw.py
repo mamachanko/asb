@@ -230,12 +230,19 @@ class Workload:
                 raise WorkloadError(
                     f"OpenClaw {installed} is installed. Cannot change to {version}."
                 )
-            if action == "prepare":
+            if action == "restore" and not installed:
+                raise WorkloadError("The OpenClaw installation changed. Retry.")
+            if action in ("prepare", "correct"):
+                if action == "correct" and (installed or not self.marker.is_file()):
+                    raise WorkloadError("The OpenClaw installation changed. Retry.")
                 if installed:
                     return state
                 if state.requested != (previous or None):
                     raise WorkloadError("The requested release changed. Retry.")
-                self._record_install(f"requested {version}")
+                if action == "correct":
+                    self._write_marker(self.runtime, f"requested {version}")
+                else:
+                    self._record_install(f"requested {version}")
                 return InstallState(requested=version)
             if not installed and state.requested != version:
                 raise WorkloadError("The requested release changed. Retry.")
@@ -488,7 +495,7 @@ class Workload:
             if self._installing():
                 marker = self.marker.read_text() if self.marker.is_file() else ""
                 state = InstallState(requested=InstallState.requested_release(marker))
-                return {**unknown, "detail": state.running_detail()}
+                return {**unknown, "busy": True, "detail": state.running_detail()}
             version, requested = self.install_state()
             if version is None:
                 self._gateway_listening()
@@ -768,7 +775,7 @@ def main(action: str) -> int:
                 return 130
         if action == "status":
             print(json.dumps(workload.status()))
-        elif action in ("preflight", "prepare", "install"):
+        elif action in ("preflight", "prepare", "correct", "install", "restore"):
             args = sys.argv[3:] if isinstance(workload, RunitWorkload) else sys.argv[2:]
             state = workload.install(action, *args)
             if action == "preflight":

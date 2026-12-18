@@ -1,6 +1,7 @@
 """Install OpenClaw and read gateway logs."""
 
 import os
+import shlex
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -9,20 +10,34 @@ from typing import Annotated
 import typer
 
 from asb import machine_cli
-from asb._guest_openclaw import exact_release
+from asb._guest_openclaw import InstallState, exact_release
 from asb.cli_help import HelpCommand, HelpGroup
-from asb.machine import Inventory, MachineError, MachineRecord, observe_machine
+from asb.hetzner_provision import GuestAccessUnavailable
+from asb.machine import (
+    ContainerStopped,
+    Inventory,
+    MachineBusy,
+    MachineError,
+    MachineRecord,
+    SelectionChanged,
+    observe_machine,
+)
 from asb.machine_cli import _report_error, require_command
+from asb.machine_picker import MachineChoice, MachinePicker
 from asb.machine_recovery import asb_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
+    OpenClawStatus,
     inspect_install,
+    inspect_recovery,
     install_openclaw,
     openclaw_session,
+    probe_gateway,
     start_for_install,
 )
 from asb.openclaw_logs import read_logs
 from asb.openclaw_picker import (
+    RecoveryPicker,
     choose_release,
     confirm_start,
     gateway_ready,
@@ -30,6 +45,7 @@ from asb.openclaw_picker import (
 )
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
+from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     current_screen_fd,
     interactive_screen,
@@ -39,9 +55,17 @@ from asb.waiting import waiting
 
 openclaw_app = typer.Typer(
     cls=HelpGroup,
-    help="Install OpenClaw or read gateway logs on a Docker or Hetzner machine.",
+    help=(
+        "Install or recover OpenClaw, or read gateway logs."
+        "\n\nRun without a command in a terminal to choose a task."
+    ),
 )
-Selector = Annotated[str | None, typer.Argument(help="Recorded machine name or ID.")]
+Selector = Annotated[
+    str | None,
+    typer.Argument(
+        help="Recorded machine name or ID.", autocompletion=machine_cli.name_choices
+    ),
+]
 
 
 @openclaw_app.callback(invoke_without_command=True)
@@ -49,36 +73,83 @@ def openclaw(
     ctx: typer.Context,
     project: Annotated[
         Path | None,
-        typer.Option(
-            "--project", help="Use the local ASB inventory in this directory."
-        ),
+        typer.Option("-p", "--project", help="Use the inventory at this project."),
     ] = None,
 ) -> None:
-    if ctx.invoked_subcommand is None:
-        command = asb_command("openclaw", "install", "--help")
-        require_command(ctx, f"See gateway installation options with: {command}")
     ctx.obj = project
+    if ctx.invoked_subcommand is None and machine_cli._terminal():
+        run_tasks("OpenClaw", openclaw_tasks(ctx))
+    elif ctx.invoked_subcommand is None:
+        options = ("--project", str(project.expanduser().resolve())) if project else ()
+        command = asb_command("openclaw", *options, "install", "--help")
+        require_command(ctx, f"See gateway installation options with: {command}")
+
+
+def openclaw_tasks(ctx: typer.Context) -> tuple[Task, ...]:
+    options = ("-p", str(ctx.obj)) if ctx.obj else ()
+    command = shlex.join(("asb", "oc", *options))
+    install_picker = MachinePicker("Install OpenClaw", "Install")
+    recover_picker = MachinePicker("Recover OpenClaw", "Recover")
+    log_picker = MachinePicker("OpenClaw logs", "View logs")
+    return (
+        Task(
+            install_picker.title,
+            f"{command} install",
+            lambda: _install(ctx, install_picker),
+        ),
+        Task(
+            recover_picker.title,
+            f"{command} install -r",
+            lambda: _install(ctx, recover_picker, resume=True),
+        ),
+        Task("View gateway logs", f"{command} logs", lambda: _logs(ctx, log_picker)),
+    )
 
 
 def select_machine(
-    ctx: typer.Context, selector: str | None, *, visual: bool = True
-) -> MachineRecord | None:
+    ctx: typer.Context,
+    selector: str | None,
+    picker: MachinePicker,
+    *,
+    visual: bool = True,
+    changed: bool = False,
+    installing: bool = False,
+) -> tuple[MachineRecord | None, bool]:
     if selector is None and not machine_cli._terminal():
         raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
+
+    def eligible(record: MachineRecord) -> bool:
+        return record.openclaw_install_allowed if installing else record.shell_allowed
+
     inventory = Inventory.discover(ctx.obj)
     if selector is not None:
-        record = inventory.resolve(selector)
-        if not record.shell_allowed:
-            raise MachineError(f"{record.name} needs setup. {record.setup_detail}")
-        return record
-    candidates = [record for record in inventory.records() if record.shell_allowed]
-    if not candidates:
+        record, corrected = machine_cli.resolve_target(
+            inventory, selector, picker.title
+        )
+        machine_cli._check_reboot(record)
+        if not eligible(record):
+            action = machine_cli._setup_action(record)
+            raise MachineError(
+                f"{record.name} needs setup. {record.setup_detail} {action}"
+            )
+        return record, corrected
+
+    def load():
+        return machine_cli.access_choices(inventory, terminal=True, eligible=eligible)
+
+    choices = load()
+    if not choices:
         raise MachineError("No machine in this project has verified guest access.")
-    try:
-        return machine_cli._choose_machine(ctx, "openclaw", candidates, visual=visual)
-    except (typer.Abort, KeyboardInterrupt):
-        typer.echo("Cancelled.")
-        return None
+    record = picker.pick(
+        inventory,
+        load,
+        allow_sole=picker.selected_id is None,
+        require_unchanged=True,
+        visual=visual,
+        initial=choices,
+        changed=changed,
+    )
+    return record, False
 
 
 class _Interrupted(Exception):
@@ -89,9 +160,16 @@ class _Interrupted(Exception):
 def install(
     ctx: typer.Context,
     selector: Selector = None,
+    resume: Annotated[
+        bool,
+        typer.Option(
+            "-r", "--resume", help="Recover an interrupted install or gateway."
+        ),
+    ] = False,
     version: Annotated[
         str | None,
         typer.Option(
+            "-V",
             "--version",
             help="Exact release, latest or beta. Required for fresh scripted installs.",
         ),
@@ -99,14 +177,42 @@ def install(
     verbose: Annotated[
         bool,
         typer.Option(
-            "--verbose", help="Show additional installer and service activity."
+            "-v", "--verbose", help="Show additional installer and service activity."
         ),
     ] = False,
     start: Annotated[
-        bool, typer.Option("--start", help="Start a stopped machine.")
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
     """Install or recover the OpenClaw gateway as agent."""
+    title = "Recover OpenClaw" if resume else "Install OpenClaw"
+    if version and selector is not None:
+        title += f" {version}"
+    picker = MachinePicker(title, "Recover" if resume else "Install")
+    try:
+        _install(
+            ctx,
+            picker,
+            selector,
+            resume=resume,
+            version=version,
+            verbose=verbose,
+            start=start,
+        )
+    except BackToMenu:
+        typer.echo("Cancelled.")
+
+
+def _install(
+    ctx: typer.Context,
+    picker: MachinePicker,
+    selector: str | None = None,
+    *,
+    resume: bool = False,
+    version: str | None = None,
+    verbose: bool = False,
+    start: bool = False,
+) -> None:
     if version is not None and version not in TAGS and not exact_release(version):
         raise typer.BadParameter(
             "Choose latest, beta or an exact release such as 2026.11.12.",
@@ -121,23 +227,76 @@ def install(
     )
     try:
         with _report_error(), interactive_screen() if visual else nullcontext() as fd:
-            selected = select_machine(ctx, selector, visual=visual)
-            if selected is None:
-                return
-            inventory = Inventory(selected.root)
-            with inventory.locked_record(
-                selected.qualified_id, INSTALL_OPERATION
-            ) as record:
-                detail = _install_on(
-                    inventory,
-                    record,
-                    version,
-                    start,
-                    guided,
-                    verbose,
-                )
+            recovery = None
+            if resume and selector is None and guided:
+                inventory = Inventory.discover(ctx.obj)
+                errors = []
+                if not inventory.records(errors=errors) and not errors:
+                    create = machine_cli._command(ctx, "create")
+                    raise MachineError(
+                        f"No machines in this project. Create one with: {create}"
+                    )
+                recovery = RecoveryPicker(inventory, picker)
+            changed = False
+            while True:
+                expected = None
+                if recovery:
+                    selected, expected = recovery.pick(
+                        changed=changed, visual=visual, version=version
+                    )
+                else:
+                    selected, corrected = select_machine(
+                        ctx,
+                        selector,
+                        picker,
+                        visual=visual,
+                        changed=changed,
+                        installing=True,
+                    )
+                    if corrected:
+                        start = False
+                if selected is None:
+                    raise typer.Exit()
+                inventory = Inventory(selected.root)
+                try:
+                    choice = (
+                        recovery.choose_version(selected, expected)
+                        if recovery and expected
+                        else version
+                    )
+                    with inventory.locked_record(selected, INSTALL_OPERATION) as record:
+                        if recovery and expected is None:
+                            _start_for_inspection(inventory, record, start)
+                            changed = False
+                            start = False
+                            continue
+                        detail = _install_on(
+                            inventory,
+                            record,
+                            choice,
+                            start=start,
+                            guided=guided,
+                            verbose=verbose,
+                            resume=resume,
+                            back=picker.selected_id is not None,
+                            expected=expected,
+                        )
+                    break
+                except (SelectionChanged, MachineBusy) as error:
+                    if selector is not None or (
+                        isinstance(error, MachineBusy) and not recovery
+                    ):
+                        raise
+                    changed = True
+                    start = False
+                    version = None
+                except typer.Exit as exit:
+                    if exit.exit_code or picker.selected_id is None:
+                        raise
+                    changed = False
+                    start = False
             action = (
-                gateway_ready(fd, machine_cli._machine_choice_label(record), detail)
+                gateway_ready(fd, MachineChoice(record).label, detail)
                 if fd is not None
                 else "finish"
             )
@@ -147,29 +306,91 @@ def install(
     except typer.Exit as exit:
         if exit.exit_code:
             raise
-        typer.echo("Cancelled.")
-        return
+        raise BackToMenu from exit
     with _report_error():
         if action == "shell":
             raise typer.Exit(
                 machine_cli._open_machine_shell(record, start=False, terminal=True)
             )
         if action == "logs":
-            raise typer.Exit(show_logs(record))
+            code = show_logs(record)
+            if code is None:
+                raise BackToMenu
+            raise typer.Exit(code)
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
+
+
+def dashboard_gateway(
+    record: MachineRecord,
+    action: str,
+    runtime: OpenClawStatus | None,
+) -> str | None:
+    if action == "logs":
+        code = show_logs(record)
+        return "Cancelled." if code is None else None
+    inventory = Inventory(record.root)
+    try:
+        with interactive_screen() if supports_interactive_screen() else nullcontext():
+            if action == "inspect":
+                with inventory.locked_record(record, INSTALL_OPERATION) as current:
+                    if not _start_for_inspection(inventory, current, False):
+                        return "Cancelled."
+                return f"Started {record.name}."
+            assert runtime is not None
+            expected = runtime.recovery
+            resume = action != "install"
+            if resume and expected is None:
+                raise SelectionChanged("OpenClaw recovery changed.")
+            version = None
+            if action in ("install", "change") or expected == InstallState():
+                version = choose_release(record.name, back=True)
+            with inventory.locked_record(record, INSTALL_OPERATION) as current:
+                detail = _install_on(
+                    inventory,
+                    current,
+                    version,
+                    start=False,
+                    guided=True,
+                    verbose=False,
+                    resume=resume,
+                    expect_absent=not resume,
+                    expected=expected,
+                )
+    except _Interrupted as error:
+        raise MachineError(str(error)) from error
+    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
+    return None
+
+
+def _start_for_inspection(
+    inventory: Inventory, record: MachineRecord, start: bool
+) -> bool:
+    if not start and not confirm_start(record.name):
+        return False
+    with waiting(f"Starting {record.name}…"):
+        inventory.recheck(record, require_unchanged=True)
+        if observe_machine(record) not in ("exited", "created", "off"):
+            raise SelectionChanged("Machine power changed.")
+        start_for_install(record)
+    return True
 
 
 def _install_on(
     inventory: Inventory,
     record: MachineRecord,
     version: str | None,
+    *,
     start: bool,
     guided: bool,
     verbose: bool,
+    resume: bool,
+    back: bool = False,
+    expected: InstallState | None = None,
+    expect_absent: bool = False,
 ) -> str:
     visual = current_screen_fd() is not None
     if machine_cli._terminal():
-        label = machine_cli._machine_choice_label(record)
+        label = MachineChoice(record).label
         if inventory.display_selector(record) != record.name:
             label += f" · {record.id}"
     else:
@@ -180,12 +401,15 @@ def _install_on(
     def retry() -> str:
         release = ("--version", version) if version else ()
         power = ("--start",) if start else ()
-        return recovery_command(record, "install", *release, *power)
+        mode = ("--resume",) if resume else ()
+        return recovery_command(record, "install", *mode, *release, *power)
 
     try:
         with waiting(f"Checking power for {record.name}…"):
             state = observe_machine(record)
-        stopped = state in ("exited", "off")
+        if (expected or expect_absent) and state != "running":
+            raise SelectionChanged("Machine power changed.")
+        stopped = state in ("exited", "created", "off")
         if stopped:
             if not start and not machine_cli._terminal():
                 raise MachineError(
@@ -201,7 +425,10 @@ def _install_on(
                 stage = f"Starting {record.name}"
                 progress.step(stage)
                 try:
+                    inventory.recheck(record, require_unchanged=True)
                     start_for_install(record)
+                except SelectionChanged:
+                    raise
                 except MachineError as error:
                     raise MachineError(
                         f"Starting {record.name}: {error}\nRetry: {retry()}"
@@ -214,7 +441,30 @@ def _install_on(
                 raise MachineError(
                     "The recorded guest must be running to install OpenClaw."
                 )
-            installation = inspect_install(session)
+            if expected:
+                status = probe_gateway(session)
+                if status.recovery != expected:
+                    raise SelectionChanged("OpenClaw recovery changed.")
+            else:
+                status = inspect_recovery(session) if resume else None
+            if status:
+                if status.installed is False:
+                    fresh = recovery_command(
+                        record, "install", *(("--version", version) if version else ())
+                    )
+                    raise MachineError(
+                        f"OpenClaw is not installed. For a fresh install, run: {fresh}"
+                    )
+                installation = status.interrupted or InstallState(
+                    version=status.version
+                )
+            else:
+                installation = inspect_install(session)
+                if expect_absent and (
+                    installation != InstallState()
+                    or probe_gateway(session).installed is not False
+                ):
+                    raise SelectionChanged("OpenClaw installation changed.")
             installed = installation.version
             progress.complete(stage)
             if version in TAGS:
@@ -243,23 +493,35 @@ def _install_on(
                 raise MachineError(
                     f"OpenClaw {installed} is installed. Cannot change to {version}."
                 )
+            if status and status.gateway == "healthy":
+                return f"OpenClaw {installed} is already healthy. No changes made."
             if version is None:
                 if installed:
                     version = installed
                 elif installation.requested:
                     version = installation.requested
-                    if guided:
-                        version = retry_release(record.name, version)
+                    if guided and not resume:
+                        version = retry_release(
+                            record.name, version, back=back, started=stopped
+                        )
                 elif guided:
-                    version = choose_release(record.name)
+                    version = choose_release(record.name, back=back, started=stopped)
+                elif resume:
+                    raise typer.BadParameter(
+                        "There is no saved release. Pass --version with an exact "
+                        "release, latest or beta to resume."
+                    )
                 else:
                     raise typer.BadParameter(
                         "For a fresh install, pass --version with latest, beta or "
                         "an exact release such as 2026.11.12."
                     )
             while True:
+                inventory.recheck(record, require_unchanged=True)
                 try:
-                    check = install_openclaw(session, installation, version, progress)
+                    check = install_openclaw(
+                        session, installation, version, progress, resume=resume
+                    )
                     break
                 except MachineError as error:
                     progress.fail()
@@ -297,18 +559,77 @@ def _install_on(
 def logs(
     ctx: typer.Context,
     selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
     follow: Annotated[
-        bool, typer.Option("--follow", help="Stream new entries until interrupted.")
+        bool,
+        typer.Option("-f", "--follow", help="Stream new entries until interrupted."),
     ] = False,
 ) -> None:
     """Show recent OpenClaw gateway logs."""
+    picker = MachinePicker("OpenClaw logs", "View logs")
+    try:
+        _logs(ctx, picker, selector, start, follow)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def _logs(
+    ctx: typer.Context,
+    picker: MachinePicker,
+    selector: str | None = None,
+    start: bool = False,
+    follow: bool = False,
+) -> None:
     with _report_error():
-        record = select_machine(ctx, selector)
-        if record is None:
-            return
-        raise typer.Exit(show_logs(record, follow=follow))
+        changed = False
+        while True:
+            record, corrected = select_machine(ctx, selector, picker, changed=changed)
+            if corrected:
+                start = False
+            if record is None:
+                raise BackToMenu
+            try:
+                code = show_logs(
+                    record,
+                    follow=follow,
+                    start=start,
+                )
+            except SelectionChanged:
+                if selector is not None:
+                    raise
+                changed = True
+                start = False
+            else:
+                if code is not None:
+                    raise typer.Exit(code)
+                if picker.selected_id is None:
+                    raise BackToMenu
+                changed = False
 
 
-def show_logs(record: MachineRecord, *, follow: bool = False) -> int:
-    with waiting(f"Fetching gateway logs from {record.name}…") as stop:
-        return read_logs(record, follow=follow, connected=stop)
+def show_logs(
+    record: MachineRecord,
+    *,
+    follow: bool = False,
+    start: bool = False,
+) -> int | None:
+    def stream(start: bool) -> int:
+        with waiting(f"Fetching gateway logs from {record.name}…") as stop:
+            return read_logs(record, follow=follow, start=start, connected=stop)
+
+    try:
+        return stream(start)
+    except (ContainerStopped, GuestAccessUnavailable):
+        if start or observe_machine(record) not in ("exited", "created", "off"):
+            raise
+    if not machine_cli._terminal():
+        options = ("--follow",) if follow else ()
+        retry = recovery_command(record, "logs", "--start", *options)
+        raise MachineError(f"{record.name} is stopped. To start it, run: {retry}")
+    if not machine_cli.confirm_machine_start(
+        f"Start {record.name} and read gateway logs?", "Start and read logs"
+    ):
+        return None
+    return stream(True)

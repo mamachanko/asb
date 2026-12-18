@@ -1,9 +1,10 @@
-"""Rich project inventory with current observations and direct shell access."""
+"""Browse a local inventory and run actions on the selected machine."""
 
-import select
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import typer
 from rich.console import Console
 from rich.text import Text
 
@@ -15,17 +16,28 @@ from asb.machine import (
     MachineError,
     MachineRecord,
     ReadinessCheck,
-    machine_shell,
     observe_machine,
 )
 from asb.machine_assessment import assess, docker_state_issue
-from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
+from asb.machine_picker import MachineChoice, MachinePicker
+from asb.machine_recovery import setup_diagnostic
+from asb.openclaw import (
+    GATEWAY,
+    GatewayAvailability,
+    OpenClawStatus,
+    gateway_availability,
+    gateway_status,
+)
 from asb.terminal_ui import (
     Click,
+    TypedText,
+    bracketed_paste,
     draw_frame,
     interactive_screen,
     output_size,
-    read_event,
+    read_frame_event,
+    return_to_menu,
+    supports_interactive_screen,
 )
 from asb.theme import (
     EDGE,
@@ -39,7 +51,6 @@ from asb.theme import (
     heading,
     hints,
 )
-from asb.waiting import waiting
 
 
 @dataclass(frozen=True)
@@ -54,7 +65,7 @@ class _Hit:
 
 
 def _check_line(
-    check: ReadinessCheck, *, provider: bool = False, absent: bool = False
+    check: ReadinessCheck, *, provider: bool = False, labelled: bool = False
 ) -> Text:
     if check.passed is True:
         marker, color = "✓", GOOD
@@ -63,9 +74,11 @@ def _check_line(
     else:
         marker, color = "·", MUTED
     detail = " ".join(check.detail.split())
-    if check.passed is None and not absent and not detail.startswith("Unknown"):
+    if check.passed is None and not labelled and not detail.startswith("Unknown"):
         detail = f"Unknown · {detail}"
-    if check.passed is False and not (provider or detail.startswith("Unreachable")):
+    if check.passed is False and not (
+        provider or labelled or detail.startswith("Unreachable")
+    ):
         detail = f"Failed · {detail}"
     return Text.assemble(
         (f"  {marker}  ", color), (f"{check.name:<18}", INK), (detail, color)
@@ -89,19 +102,58 @@ def _location_panel(location: str, width: int) -> list[Text]:
 
 @dataclass(frozen=True)
 class _DockerVisit:
-    state: str
+    power: str
     provider: ReadinessCheck
     checked_at: str
     last_success_at: str | None
+    openclaw: OpenClawStatus
+
+
+def _gateway_line(
+    view: HetznerVisit | _DockerVisit, availability: GatewayAvailability
+) -> Text:
+    runtime = view.openclaw
+    if availability == "busy":
+        check = ReadinessCheck(GATEWAY, None, "Busy · Installation running")
+    elif availability == "setup":
+        check = ReadinessCheck(GATEWAY, None, "Needs setup")
+    elif availability == "stopped":
+        check = ReadinessCheck(GATEWAY, None, "Stopped · Start to inspect")
+    elif runtime is None:
+        assert isinstance(view, HetznerVisit)
+        return _check_line(view.gateway)
+    elif availability == "interrupted":
+        assert runtime.interrupted
+        saved = runtime.interrupted.requested
+        release = f"requested {saved}" if saved else "Choose release"
+        check = ReadinessCheck(GATEWAY, False, f"Interrupted · {release}")
+    elif availability == "absent":
+        check = ReadinessCheck(GATEWAY, None, "Not installed")
+    elif availability in ("healthy", "unhealthy"):
+        healthy = runtime.gateway == "healthy"
+        detail = (
+            f"Healthy · {runtime.detail}"
+            if healthy
+            else f"Unhealthy · {runtime.version} · {runtime.detail}"
+        )
+        check = ReadinessCheck(GATEWAY, healthy, detail)
+    else:
+        return _check_line(ReadinessCheck(GATEWAY, None, runtime.detail))
+    return _check_line(check, labelled=True)
 
 
 class _Dashboard:
     def __init__(self, inventory: Inventory, records: list[MachineRecord]):
         self.inventory = inventory
-        self.records = sorted(records, key=lambda record: record.name)
+        self.inventory_id = inventory.identity()
+        self.all_records = sorted(records, key=lambda record: record.name)
+        self.records = self.all_records.copy()
+        self.query = ""
         self.selected = 0
+        self.choose_machine = True
         self.focus = 0
         self.view: HetznerVisit | _DockerVisit | None = None
+        self.availability: GatewayAvailability = "unknown"
         self.notice = ""
         self.too_small = False
         self.hits: list[_Hit] = []
@@ -113,6 +165,60 @@ class _Dashboard:
     @property
     def _ssh_unreachable(self) -> bool:
         return isinstance(self.view, HetznerVisit) and self.view.ssh_unreachable
+
+    def _filter(self, query: str) -> bool:
+        previous = self.record.id if self.records else None
+        self.query = query
+        self.records = [
+            record
+            for record in self.all_records
+            if query.casefold() in MachineChoice(record).label.casefold()
+        ]
+        self.focus = 0
+        self.selected = next(
+            (i for i, record in enumerate(self.records) if record.id == previous), 0
+        )
+        if not self.records or self.record.id != previous:
+            self.notice = ""
+            self.choose_machine = True
+            self.view = None
+            return bool(self.records)
+        return False
+
+    def reload(self) -> None:
+        if self.inventory.identity() != self.inventory_id:
+            raise MachineError("Inventory identity changed.")
+        self.all_records = sorted(self.inventory.records(), key=lambda row: row.name)
+        self._filter(self.query)
+        if not self.records:
+            self._filter("")
+
+    @property
+    def openclaw(self) -> OpenClawStatus | None:
+        return self.view.openclaw if self.view else None
+
+    def _gateway_actions(self) -> tuple[tuple[str, str], ...]:
+        runtime = self.openclaw
+        if not self.view or self.availability in ("setup", "busy"):
+            return ()
+        logs = (("logs", "View gateway logs"),)
+        if self.availability == "stopped":
+            return (("inspect", "Start and inspect"), *logs)
+        if not runtime:
+            return ()
+        if self.availability == "interrupted":
+            assert runtime.interrupted
+            resume = (("recover", "Resume installation"),)
+            if runtime.interrupted.requested:
+                return (*resume, ("change", "Change release"))
+            return resume
+        if self.availability == "absent":
+            return (("install", "Install OpenClaw"),)
+        if runtime.installed:
+            if self.availability == "unhealthy":
+                return (("recover", "Restore gateway"), *logs)
+            return logs
+        return ()
 
     @property
     def recovery(self) -> str | None:
@@ -126,41 +232,53 @@ class _Dashboard:
         return None
 
     def _actions(self) -> tuple[tuple[str, str], ...]:
-        if self._ssh_unreachable:
-            return (("check", "Retry SSH"), ("close", "Close"))
-        actions = (("check", "Check again"), ("close", "Close"))
-        if isinstance(self.view, HetznerVisit):
+        if not self.records:
+            return ()
+        actions = (
+            ("check", "Retry SSH" if self._ssh_unreachable else "Check again"),
+            ("status", "Status"),
+            ("doctor", "Check readiness"),
+            *self._gateway_actions(),
+            ("delete", "Review deletion"),
+            ("close", "Close"),
+        )
+        view = self.view
+        if not view or self._ssh_unreachable:
+            return actions
+        if isinstance(view, HetznerVisit):
+            if view.ssh_identity_conflict:
+                return actions
             if (
-                self.view.provider.passed is True
-                and assess(self.record).next_action("running") == "resume"
-                and not self.view.ssh_identity_conflict
+                assess(self.record).next_action("running") == "resume"
+                and view.provider.passed
                 and self.recovery is None
             ):
                 actions = (("resume", "Resume setup"), *actions)
-            if self.view.ssh.passed is True and self.record.shell_allowed:
-                actions = (("shell", "Open agent shell"), *actions)
-            return actions
-        if not isinstance(self.view, _DockerVisit):
-            return actions
-        if self.view.state != "pending" and docker_state_issue(self.view.state):
-            return actions
-        if self.record.shell_allowed and self.view.state == "running":
-            actions = (("shell", "Open shell"), *actions)
-        action = assess(self.record).next_action(self.view.state)
-        if action == "resume":
-            return (("resume", "Resume setup"), *actions)
-        if action == "doctor":
-            return (("doctor", "Check readiness"), *actions)
-        if action == "start":
-            return (("start", "Show start command"), *actions)
+            if not view.ssh.passed and view.power != "off":
+                return actions
+        elif (view.power == "pending" or not docker_state_issue(view.power)) and assess(
+            self.record
+        ).next_action(view.power) == "resume":
+            actions = (("resume", "Resume setup"), *actions)
+        if self.record.shell_allowed and view.power in (
+            "running",
+            "exited",
+            "created",
+            "off",
+        ):
+            if self.record.setup_complete:
+                actions = (("login", "Sign in to Codex"), *actions)
+            return (
+                ("shell", "Open agent shell"),
+                ("admin", "Open admin shell"),
+                *actions,
+            )
         return actions
 
     def _refresh(self) -> None:
         self.view = None
         try:
-            self.records[self.selected] = self.inventory.resolve(
-                self.record.qualified_id
-            )
+            self.inventory.recheck(self.record, require_unchanged=True)
             if self.record.backend == "hetzner":
                 self.view = observe_hetzner_visit(self.record)
             else:
@@ -179,7 +297,11 @@ class _Dashboard:
                     self.record.checked_at
                     if assess(self.record).readiness == "ready"
                     else None,
+                    gateway_status(self.record, state),
                 )
+            self.availability = gateway_availability(
+                self.record, self.view.power, self.openclaw
+            )
         except MachineError as error:
             self.notice = str(error)
 
@@ -219,20 +341,16 @@ class _Dashboard:
             else:
                 title, color = "Agent shell unavailable", WARN
             rows.append(Text(f"  ●  {title}", f"bold {color}"))
-        rows.append(Text(f"     Checked {view.checked_at}", MUTED))
+        if height >= 16:
+            rows.append(Text(f"     Checked {view.checked_at}", MUTED))
         if height > 20:
             rows.append(Text())
-        checks = view.checks if isinstance(view, HetznerVisit) else (view.provider,)
-        rows.extend(
-            _check_line(
-                check,
-                provider=i == 0,
-                absent=isinstance(view, HetznerVisit)
-                and check is view.gateway
-                and view.gateway_absent,
+        rows.append(_check_line(view.provider, provider=True))
+        if isinstance(view, HetznerVisit):
+            rows.extend(
+                _check_line(check) for check in (view.ssh, view.host, view.agent)
             )
-            for i, check in enumerate(checks)
-        )
+        rows.append(_gateway_line(view, self.availability))
         if height > 20:
             rows.append(Text())
         assessment = assess(self.record)
@@ -261,16 +379,15 @@ class _Dashboard:
                 row.append_text(panel)
         return rows
 
-    def _actions_fit(self, width: int) -> bool:
-        return width >= sum(len(label) + 6 for _, label in self._actions()) + 2
-
-    def _action_rows(self, width: int, first_row: int) -> list[Text]:
-        actions = self._actions()
-        packed = self._actions_fit(width)
+    def _action_rows(self, width: int, limit: int) -> tuple[list[Text], list[_Hit]]:
         rows = [Text("  ")]
-        for index, (action, label) in enumerate(actions):
-            if not packed and index:
-                rows.append(Text("  "))
+        buttons = []
+        for index, (action, label) in enumerate(self._actions()):
+            if index:
+                if rows[-1].cell_len + 6 + len(label) > width:
+                    rows.append(Text("  "))
+                else:
+                    rows[-1].append("  ")
             row = rows[-1]
             first = row.cell_len + 1
             row.append_text(
@@ -278,26 +395,17 @@ class _Dashboard:
                     ("▸ " if index == self.focus else "  ") + label, index == self.focus
                 )
             )
-            self.hits.append(
-                _Hit(first, row.cell_len, first_row + len(rows) - 1, action)
-            )
-            row.append("  ")
-        return rows
-
-    def frame(self, width: int, height: int) -> list[Text]:
-        self.hits.clear()
-        count = len(self.records)
-        machine_count = f"{count} {'machine' if count == 1 else 'machines'}"
-        lines = [
-            heading("Machines"),
-            Text(f"  {self.inventory.root.name}  ·  {machine_count}", MUTED),
-            Text(),
-            Text("  MACHINES", MUTED),
+            buttons.append(_Hit(first, row.cell_len, len(rows), action))
+        if len(rows) <= limit:
+            return rows, buttons
+        first = max(0, buttons[self.focus].row - limit)
+        return rows[first : first + limit], [
+            _Hit(hit.left, hit.right, hit.row - first, hit.target)
+            for hit in buttons
+            if first < hit.row <= first + limit
         ]
-        self._machine_rows(width, height, lines)
-        if height > 20:
-            lines.append(Text())
-        details = self._readiness_rows(width, height)
+
+    def _notice(self) -> str | None:
         notice = self.notice
         if isinstance(self.view, HetznerVisit):
             if self._ssh_unreachable:
@@ -306,38 +414,78 @@ class _Dashboard:
                 notice = SSH_IDENTITY_RECOVERY
             elif self.view.save_error:
                 notice = f"Check not saved. {self.view.save_error}"
-            elif self.recovery:
+            elif self.recovery and not notice:
                 notice = "Close for recovery instructions."
-        action_rows = 1 if self._actions_fit(width) else len(self._actions())
-        footer_rows = action_rows + 2 + bool(notice)
+        return notice
+
+    def frame(self, width: int, height: int) -> list[Text]:
+        self.hits.clear()
+        count = len(self.records)
+        machine_count = f"{count} {'machine' if count == 1 else 'machines'}"
+        lines = [
+            heading("Machines"),
+            Text(f"  {self.inventory.root.name}  ·  {machine_count}", MUTED),
+            Text(f"  Filter: {self.query}", MUTED),
+        ]
+        if not self.records:
+            return [*lines, Text("No matching machines."), hints(("Esc", "Clear"))]
+        self._machine_rows(width, height, lines)
+        if height > 20:
+            lines.append(Text())
+        details = self._readiness_rows(width, height)
+        notice = self._notice()
+        limit = max(1, height - len(lines) - 2 - bool(notice) - min(2, len(details)))
+        actions, buttons = self._action_rows(width, limit)
+        footer_rows = len(actions) + 2 + bool(notice)
         self.too_small = width < 28 or height < len(lines) + footer_rows + bool(details)
         if self.too_small:
             self.hits.clear()
             return [
                 heading("Machines"),
                 Text("Enlarge window", WARN),
-                hints(("Esc", "Close")),
+                hints(("Esc", "Clear" if self.query else "Close")),
             ][: max(1, height - 1)]
         lines.extend(details[: max(0, height - len(lines) - footer_rows)])
         if notice:
             lines.append(Text(f"  {' '.join(notice.split())}", INFO))
-        lines.extend(self._action_rows(width, len(lines) + 1))
+        self.hits.extend(
+            _Hit(hit.left, hit.right, len(lines) + hit.row, hit.target)
+            for hit in buttons
+        )
+        lines.extend(actions)
         footer = hints(
-            ("↑↓", "Machine"), ("Tab", "Actions"), ("Enter", "Select"), ("Esc", "Close")
+            ("↑↓", "Machine"),
+            ("Tab", "Actions"),
+            ("Enter", "Select"),
+            ("Esc", "Clear" if self.query else "Close"),
         )
         if footer.cell_len > width:
-            footer = hints(("Tab", "Actions"), ("Esc", "Close"))
+            footer = hints(
+                ("Tab", "Actions"), ("Esc", "Clear" if self.query else "Close")
+            )
         lines.append(footer)
         return lines[: max(1, height - 1)]
 
-    def _handle(self, event: str | Click | None) -> str | None:
+    def _handle(self, event: str | Click | TypedText | None) -> str | None:
         actions = tuple(action for action, _ in self._actions())
-        if event == "cancel":
+        if event == "cancel" and not self.query:
             return "close"
-        if self.too_small:
+        if event == "cancel" or event == "backspace":
+            return (
+                "select"
+                if self._filter("" if event == "cancel" else self.query[:-1])
+                else None
+            )
+        if isinstance(event, TypedText):
+            if event.value == "R" and self.records:
+                return "check"
+            return "select" if self._filter(self.query + event.value) else None
+        if self.too_small or not self.records:
             return None
-        if event in ("next", "previous"):
-            self.focus = (self.focus + (1 if event == "next" else -1)) % len(actions)
+        if event in ("next", "previous", "left", "right"):
+            self.focus = (self.focus + (1 if event in ("next", "right") else -1)) % len(
+                actions
+            )
         elif event in ("up", "down"):
             index = (self.selected + (1 if event == "down" else -1)) % len(self.records)
             if index != self.selected:
@@ -356,9 +504,46 @@ class _Dashboard:
             return hit.target
         return None
 
-    def browse(self, *, refresh: bool) -> str:
+    def _text(self) -> str:
+        while True:
+            if self.notice:
+                typer.echo(self.notice)
+                self.notice = ""
+            if self.choose_machine:
+
+                def load():
+                    self.reload()
+                    return [MachineChoice(record) for record in self.records]
+
+                choice = MachinePicker("Machines", "Select").pick(self.inventory, load)
+                if choice is None:
+                    return "close"
+                self.selected = next(
+                    i for i, record in enumerate(self.records) if record.id == choice.id
+                )
+                self.choose_machine = False
+            self._refresh()
+            typer.echo(MachineChoice(self.record).label)
+            for row in self._readiness_rows(80, 18):
+                typer.echo(row.plain)
+            if notice := self._notice():
+                typer.echo(notice)
+            actions = self._actions()[:-1]
+            for i, (_, label) in enumerate(actions, 1):
+                typer.echo(f"  {i}. {label}")
+            typer.echo("  0. Back")
+            index = typer.prompt("Action", type=int)
+            if index == 0:
+                self.choose_machine = True
+            elif 1 <= index <= len(actions):
+                return actions[index - 1][0]
+
+    def browse(self) -> str:
+        if not supports_interactive_screen():
+            return self._text()
+        refresh = True
         console = Console(highlight=False, force_terminal=True)
-        with interactive_screen() as fd:
+        with bracketed_paste(), interactive_screen() as fd:
             while True:
                 size = output_size()
                 if refresh:
@@ -369,57 +554,49 @@ class _Dashboard:
                     self._refresh()
                     refresh = False
                 draw_frame(console, self.frame(*size), size)
-                while size == output_size():
-                    if select.select([fd], [], [], 0.25)[0]:
-                        action = self._handle(read_event(fd))
-                        if action in ("shell", "resume", "doctor", "start", "close"):
-                            return action
-                        if action in ("check", "select"):
-                            self.focus = 0
-                            self.notice = (
-                                "Checks refreshed." if action == "check" else ""
-                            )
-                            refresh = True
-                        break
+                action = self._handle(read_frame_event(fd, size, text=True))
+                if action == "select":
+                    self.notice = ""
+                    refresh = True
+                elif action:
+                    return action
 
 
 def show_dashboard(
     inventory: Inventory,
     records: list[MachineRecord],
-) -> None:
+    *,
+    selected_id: str | None = None,
+    run_action: Callable[[str, MachineRecord, OpenClawStatus | None], str | None],
+) -> str | None:
     dashboard = _Dashboard(inventory, records)
+    dashboard.selected = next(
+        (i for i, record in enumerate(dashboard.records) if record.id == selected_id), 0
+    )
     try:
-        action = dashboard.browse(refresh=True)
-        while action == "shell":
+        while dashboard.records:
+            action = dashboard.browse()
+            if action == "close":
+                if dashboard.records and dashboard.recovery:
+                    Console().print(Text(dashboard.recovery), soft_wrap=True)
+                return dashboard.record.id if dashboard.records else None
             try:
-                with waiting(f"Connecting to {dashboard.record.name}…") as stop:
-                    code = machine_shell(
-                        dashboard.record, start=False, terminal=True, handoff=stop
-                    )
+                notice = (
+                    "Checks refreshed."
+                    if action == "check"
+                    else run_action(action, dashboard.record, dashboard.openclaw)
+                )
             except MachineError as error:
-                recovery = (
-                    f" {SSH_RECOVERY}" if dashboard.record.backend == "hetzner" else ""
-                )
-                dashboard.notice = f"{error}{recovery}"
-            else:
-                dashboard.notice = (
-                    "Disconnected from agent shell."
-                    if dashboard.record.backend == "hetzner"
-                    else "Disconnected from shell."
-                )
-                if code:
-                    dashboard.notice += f" Shell exited with status {code}."
-            action = dashboard.browse(refresh=True)
-        if action == "resume":
-            recovery = f"Resume with: {resume_command(dashboard.record)}"
-        elif action == "doctor":
-            recovery = f"Check with: {recovery_command(dashboard.record, 'doctor')}"
-        elif action == "start":
-            command = recovery_command(dashboard.record, "shell", "--start")
-            recovery = f"Start and connect with: {command}"
-        else:
-            recovery = dashboard.recovery
-        if recovery:
-            Console().print(Text(recovery), soft_wrap=True)
-    except KeyboardInterrupt:
+                typer.echo(f"Error: {error}", err=True)
+                notice = None
+            except typer.Exit as exit:
+                notice = "Cancelled." if not exit.exit_code else None
+            if notice is None and not return_to_menu("Dashboard"):
+                return dashboard.record.id
+            dashboard.reload()
+            dashboard.notice = notice or ""
+        if dashboard.notice:
+            typer.echo(dashboard.notice)
+        typer.echo("No machines in this project.")
+    except (KeyboardInterrupt, typer.Abort, EOFError):
         return

@@ -1,4 +1,4 @@
-"""Simulate read-only Docker status commands in a separate ASB CLI process."""
+"""Simulate Docker commands in a separate ASB CLI process."""
 
 import json
 import os
@@ -23,8 +23,17 @@ else:
     if command == ["info", "--format", "{{.ID}}"]:
         print("fixture-engine")
     elif command == ["container", "ls", "--all", "--no-trunc", "--quiet"]:
+        if container:
+            print(container["Id"])
+    elif command == ["container", "rm", container["Id"]]:
+        assert container["State"]["Status"] == "exited"
+        (root / "docker-status.json").write_text("null")
         print(container["Id"])
     elif command == ["container", "inspect", container["Id"]]:
+        for _ in range(160):
+            if not (root / "hold-inspect").exists():
+                break
+            time.sleep(0.05)
         time.sleep(container.get("delay", 0))
         print(json.dumps([container]))
     elif command == ["container", "start", container["Id"]]:
@@ -36,8 +45,17 @@ else:
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-3:] == ["codex", "login", "--device-auth"]:
+            assert command[command.index("--workdir") + 1] == "/home/agent"
+            print("Device flow")
+            sys.exit(7)
         if command[-1].endswith(" preflight docker") and container.get("fresh"):
             print(json.dumps({"version": None}))
+            sys.exit(0)
+        if command[-1].endswith(" restore docker 2026.11.12"):
+            assert container["failed_gateway"]
+            container["failed_gateway"] = False
+            (root / "docker-status.json").write_text(json.dumps(container))
             sys.exit(0)
         if command[-1].endswith(" install docker 2026.11.12"):
             print("asb:start-service", flush=True)
@@ -58,7 +76,7 @@ else:
             json.dumps(
                 {
                     "installed": True,
-                    "version": "2026.11.12",
+                    "version": container.get("installed_version", "2026.11.12"),
                     "passed": not failed,
                     "detail": "Gateway health check failed"
                     if failed

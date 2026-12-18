@@ -16,7 +16,9 @@ The CLI shows available commands, provides a next step when a command is missing
 
 Use the executable from Launch. These commands require no engine or sandbox.
 
-- Run `"$ASB_BIN"` with stdin and stdout attached to a terminal. Expect exit 0 and root help on stdout, with `asb machine` and `asb machine create` before the global options.
+- Run `"$ASB_BIN"` with stdin and stdout attached to a terminal in the empty project. At 80 × 18, Home shows nine tasks with shortcuts, from `asb sh` to `asb rm`. Choose **Create a machine**. Press Esc at the backend choice to return to Home. Press Esc again and expect exit 0, restored terminal settings and no `.asb` directory.
+- Repeat with `TERM=dumb "$ASB_BIN"`. Choose **Resume machine setup** by number. Check for the empty setup message, choose 1 to return to Home, then 0 to exit. Expect no terminal control sequences.
+- Run `"$ASB_BIN" -h`. Expect root help on stdout with `asb machine` and `asb machine create` before the global options.
 - Redirect either stdin or stdout and run `"$ASB_BIN"` again. Expect exit 2, empty stdout, and `Usage:` with a create example on stderr.
 - Run `"$ASB_BIN" machine` in a supported terminal to open the dashboard or see guidance for an empty inventory.
 - Run `"$ASB_BIN" --help` and `"$ASB_BIN" machine --help`. Each exits 0 and shows usage on stdout. Machine help lists `create`, `ls`, `shell`, and `doctor`.

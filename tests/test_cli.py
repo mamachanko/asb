@@ -113,6 +113,7 @@ def test_help(entry_point: tuple[str, ...], args: tuple[str, ...]) -> None:
     assert result.returncode == 0, result.stderr
     text = " ".join(result.stdout.split())
     assert "machines for agents" in text
+    assert "choose a task" in text
     assert "Usage: asb [OPTIONS] COMMAND [ARGS]..." in text
     assert result.stdout.index("Commands") < result.stdout.index("Global options")
     assert join((*entry_point, "machine", "create")) in result.stdout.splitlines()
@@ -374,10 +375,10 @@ def test_shell_completion_suggests_machine_doctor() -> None:
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS, ids=["console", "module"])
 @pytest.mark.parametrize("width", [20, 40, 120])
-def test_interactive_root_help_is_a_successful_landing_page(
+def test_explicit_root_help_fits_in_a_terminal(
     tmp_path: Path, entry_point: tuple[str, ...], width: int
 ) -> None:
-    result = run_terminal_cli((), entry_point, width, tmp_path)
+    result = run_terminal_cli(("--help",), entry_point, width, tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     output = result.stdout
@@ -389,13 +390,98 @@ def test_interactive_root_help_is_a_successful_landing_page(
     assert output.index("Commands") < output.index("Global options")
     assert all(
         len(line) <= width
-        or line.endswith(("asb machine", "asb machine create", "asb openclaw"))
+        or line.endswith(
+            ("asb machine", "asb machine create", "asb openclaw", "asb resume")
+        )
         for line in output.splitlines()
     )
     assert not (tmp_path / ".asb").exists()
 
-    for option in ("-h", "--help"):
-        help_result = run_terminal_cli((option,), entry_point, width, tmp_path)
-        assert help_result.returncode == 0, help_result.stderr
-        assert help_result.stdout == output
-        assert help_result.stderr == ""
+    help_result = run_terminal_cli(("-h",), entry_point, width, tmp_path)
+    assert help_result.returncode == 0, help_result.stderr
+    assert help_result.stdout == output
+    assert help_result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("group", "aliases"),
+    [
+        ((), {"m", "oc", "ls", "st", "sh", "rm", "create", "resume"}),
+        (("m",), {"sh", "st", "rm", "login"}),
+    ],
+)
+def test_aliases_are_discoverable_in_help_and_completion(group, aliases):
+    help_result = run_cli((*group, "-h"))
+    assert help_result.returncode == 0, help_result.stderr
+    assert aliases <= set(help_result.stdout.split())
+
+    result = run_cli(
+        (),
+        extra_env={
+            "_ASB_COMPLETE": "complete_bash",
+            "COMP_WORDS": join(("asb", *group)) + " ",
+            "COMP_CWORD": str(len(group) + 1),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert aliases <= set(result.stdout.splitlines())
+
+
+def test_offline_completion_uses_selected_inventory(tmp_path, status_inventory):
+    asb, _, docker, hetzner = status_inventory
+    nested = docker.root / "subdirectory"
+    nested.mkdir()
+    for words in (
+        ("m", "-p", str(docker.root), "login"),
+        ("m", "-p", str(docker.root), "st", "-j"),
+        ("machine", "--project", str(docker.root), "create", "--resume-id"),
+        ("oc", "-p", str(docker.root), "install", "-V", "latest"),
+        ("openclaw", "--project", str(docker.root), "logs", "--follow"),
+        ("sh",),
+        ("resume",),
+        ("create", "-r"),
+    ):
+        result = run_cli(
+            (),
+            cwd=nested if words[0] in ("sh", "resume", "create") else tmp_path,
+            extra_env={
+                **asb.environment,
+                "_ASB_COMPLETE": "complete_bash",
+                "COMP_WORDS": join(("asb", *words)) + " ",
+                "COMP_CWORD": str(len(words) + 1),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        expected = [docker.id, hetzner.id]
+        if "--resume-id" not in words:
+            expected.append(docker.name)
+        assert sorted(result.stdout.splitlines()) == sorted(expected), words
+        assert (tmp_path / "provider-requests").read_text() == ""
+
+
+def test_machine_named_like_an_alias_in_explicit_and_discovered_inventory(
+    tmp_path, status_inventory
+):
+    asb, _, docker, _ = status_inventory
+    record = json.loads(docker.path.read_text())
+    docker.path.write_text(json.dumps({**record, "name": "rm"}))
+    nested = docker.root / "subdirectory"
+    nested.mkdir()
+    for cwd, args in (
+        (tmp_path, ("m", "-p", str(docker.root), "st", "-j", "rm")),
+        (nested, ("st", "rm", "-j")),
+    ):
+        result = run_cli(args, cwd=cwd, extra_env=asb.environment)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        status = json.loads(result.stdout)
+        assert status["name"] == "rm" and status["id"] == docker.id
+
+    deletion = run_cli(("rm", "-y", "rm"), cwd=nested, extra_env=asb.environment)
+    assert deletion.returncode == 2
+    assert deletion.stdout == ""
+    assert "stable ASB ID" in deletion.stderr
+    listed = run_cli(("ls", "-i"), cwd=nested, extra_env=asb.environment)
+    assert listed.returncode == 0, listed.stderr
+    assert f"rm\t{docker.id}" in listed.stdout.splitlines()

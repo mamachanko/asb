@@ -84,6 +84,30 @@ def inspect(container_id: str, *, cwd: Path, context: str) -> dict:
     )[0]
 
 
+def test_installed_home_in_a_text_terminal(installed_asb, status_inventory):
+    asb, cloud, docker, other = status_inventory
+    other.path.unlink()
+    with asb.dashboard(
+        group=None, entry_point=(installed_asb,), cwd=docker.root, term="dumb"
+    ) as terminal:
+        terminal.wait_for("3. Resume machine setup", "9. Review deletion", "0. Exit")
+        terminal.send(b"3\n")
+        terminal.wait_for("No unfinished setup can continue.", "1. Home")
+        terminal.send(b"1\n")
+        terminal.wait_for(
+            "9. Review deletion", "0. Exit", from_byte=len(terminal.output)
+        )
+        terminal.send(b"9\n")
+        terminal.wait_for("Permanently delete stopped", "[y/N]")
+        terminal.send(b"\n")
+        terminal.wait_for("Cancelled.", "0. Exit", from_byte=len(terminal.output))
+        terminal.send(b"0\n")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b" not in terminal.output
+    assert docker.path.exists()
+    assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
 def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None:
     run("docker", "info", "--format", "{{.ServerVersion}}", cwd=tmp_path)
     project = tmp_path / "project"
@@ -751,6 +775,8 @@ def test_installed_openclaw(disposable_machine):
         return json.loads(cli("machine", "status", name, "--json").stdout)["openclaw"]
 
     assert status()["installed"] is False
+    cli("openclaw", "install", "--resume", name, expected=1)
+    assert status()["installed"] is False
     assert "SKIP  OpenClaw gateway" in cli("machine", "doctor", name).stdout
     installed = cli(
         "openclaw", "install", name, "--version", OPENCLAW_TEST_VERSION, timeout=1500
@@ -782,6 +808,9 @@ ss -H -ltnp 'sport = :18789'"""
     before = shell(snapshot)
     assert_gateway_listeners(before.splitlines()[1:])
     cli("openclaw", "install", name, timeout=240)
+    assert shell(snapshot) == before
+    healthy = cli("openclaw", "install", name, "-r", timeout=240)
+    assert "already healthy" in healthy.stdout
     assert shell(snapshot) == before
 
     def wait_healthy():
@@ -821,21 +850,19 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
         [path] = (project / ".asb/machines").glob("*.json")
         record = json.loads(path.read_text())
         target = f"{record['inventory_id']}:{record['id']}"
-        for label, action in (
-            ("Inspect OpenClaw logs with: ", "logs"),
-            ("Recover OpenClaw with: ", "install"),
+        openclaw = ["openclaw", "--project", str(project.resolve())]
+        recover = [*openclaw, "install", target, "--resume"]
+        for label, expected in (
+            ("Inspect OpenClaw logs with: ", [*openclaw, "logs", target]),
+            ("Recover OpenClaw with: ", recover),
         ):
             command = diagnosis.stderr.split(label, 1)[1].splitlines()[0]
-            assert shlex.split(command)[-5:] == [
-                "openclaw",
-                "--project",
-                str(project.resolve()),
-                action,
-                target,
-            ]
+            args = shlex.split(command)
+            assert args[args.index("openclaw") :] == expected
     finally:
         control("stop")
         shell("mv .openclaw/backup.json .openclaw/openclaw.json")
-    cli("openclaw", "install", name, timeout=240)
+    cli(*recover, timeout=240)
     assert status()["gateway"] == "healthy"
+    assert status()["version"] == OPENCLAW_TEST_VERSION
     assert shell(snapshot).splitlines()[0] == before.splitlines()[0]

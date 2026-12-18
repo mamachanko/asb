@@ -1,4 +1,4 @@
-"""Simulate the provider's read API in separate ASB CLI processes."""
+"""Simulate the provider API in separate ASB CLI processes."""
 
 import io
 import json
@@ -16,7 +16,6 @@ root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 
 def simulate_provider(req, *, timeout):
     assert timeout > 0
-    assert req.get_method() == "GET"
     if req.full_url == "https://registry.npmjs.org/openclaw":
         catalogue = root / "npm.json"
         if not catalogue.exists():
@@ -36,6 +35,16 @@ def simulate_provider(req, *, timeout):
         with trace.open("a") as stream:
             print(req.full_url, file=stream)
     path = url.path.removeprefix("/v1/")
+    if req.get_method() == "POST":
+        cloud = root / "cloud.json"
+        data = json.loads(cloud.read_text())
+        [server] = data["servers"]
+        assert path == f"servers/{server['id']}/actions/poweron"
+        assert server["status"] == "off"
+        server["status"] = "running"
+        cloud.write_text(json.dumps(data))
+        return io.BytesIO(b'{"action":{"id":12,"status":"running"}}')
+    assert req.get_method() == "GET"
     resources_path, _, native_id = path.partition("/")
     if resources_path in {"servers", "firewalls", "primary_ips"}:
         data = json.loads((root / "cloud.json").read_text())

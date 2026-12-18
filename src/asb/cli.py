@@ -9,19 +9,28 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from asb import machine_cli
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.diagnostics import RuntimeInfo, probe_runtime
-from asb.machine_cli import machine_app
 from asb.machine_recovery import asb_command
-from asb.openclaw_cli import openclaw_app
+from asb.openclaw_cli import openclaw_app, openclaw_tasks
+from asb.task_menu import Task, run_tasks
 
 
 class _RootGroup(HelpGroup):
-    """Offer the two common entry points before shell integration options."""
+    aliases: ClassVar[dict[str, str]] = {
+        "m": "machine",
+        "oc": "openclaw",
+        "sh": "machine shell",
+        "ls": "machine ls",
+        "st": "machine status",
+        "rm": "machine delete",
+        "create": "machine create",
+    }
 
     options_heading = "Global options"
     option_summaries: ClassVar[dict[str, str]] = {
-        "--version": "Show the installed version",
+        "-V, --version": "Show the installed version",
         "--install-completion": "Install shell completion",
         "--show-completion": "Print the completion script",
     }
@@ -35,11 +44,15 @@ class _RootGroup(HelpGroup):
 
 app = typer.Typer(
     cls=_RootGroup,
-    help="Create and manage machines for agents on Docker or Hetzner Cloud.",
+    help=(
+        "Create and manage machines for agents on Docker or Hetzner Cloud."
+        "\n\nRun asb without arguments in a terminal to choose a task."
+    ),
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 
-app.add_typer(machine_app, name="machine")
+app.command("resume", cls=HelpCommand)(machine_cli.resume_setup)
+app.add_typer(machine_cli.machine_app, name="machine")
 app.add_typer(openclaw_app, name="openclaw")
 
 
@@ -49,7 +62,10 @@ def main(
     show_version: Annotated[
         bool,
         typer.Option(
-            "--version", help="Show the installed version and exit.", is_eager=True
+            "-V",
+            "--version",
+            help="Show the installed version and exit.",
+            is_eager=True,
         ),
     ] = False,
 ) -> None:
@@ -58,18 +74,33 @@ def main(
         typer.echo(f"asb {version('asb')}")
         raise typer.Exit()
     if ctx.invoked_subcommand is None:
-        interactive = sys.stdin.isatty() and sys.stdout.isatty()
-        if not interactive:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
             typer.echo("A command is required.", err=True)
-        typer.echo(ctx.get_help(), err=not interactive)
-        raise typer.Exit(0 if interactive else 2)
+            typer.echo(ctx.get_help(), err=True)
+            raise typer.Exit(2)
+        run_tasks(
+            "Home",
+            (
+                machine_cli.access_task(ctx),
+                Task("Create a machine", "asb create", lambda: machine_cli.create(ctx)),
+                Task(
+                    "Resume machine setup",
+                    "asb resume",
+                    lambda: machine_cli.resume_setup(ctx),
+                ),
+                Task("Manage machines", "asb m", lambda: machine_cli.machines(ctx)),
+                *openclaw_tasks(ctx),
+                machine_cli.access_task(ctx, login=True),
+                machine_cli.deletion_task(ctx),
+            ),
+        )
 
 
 @app.command(cls=HelpCommand, hidden=True)
 def doctor(
     json_output: Annotated[
         bool,
-        typer.Option("--json", help="Print runtime facts as a JSON object."),
+        typer.Option("-j", "--json", help="Print runtime facts as a JSON object."),
     ] = False,
 ) -> None:
     """Show read-only information about asb and the current runtime."""

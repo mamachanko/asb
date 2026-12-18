@@ -159,6 +159,8 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     )
     candidates = []
     inventory.records = lambda: candidates
+    inventory.identity = lambda: plan.inventory_id
+    inventory.recheck = lambda record, *, require_unchanged: record
     resolved = []
     deleted = []
     projects = []
@@ -172,7 +174,7 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         resolved.append(selector)
         return plan
 
-    def execute(selected, confirmed):
+    def execute(selected, confirmed, *, chosen):
         assert selected is inventory
         assert confirmed is plan
         deleted.append(confirmed)
@@ -414,7 +416,7 @@ def test_delete_refuses_plan_with_confirmation_flag(deletion):
     assert not deletion.resolved
 
 
-@pytest.mark.parametrize("flags", [[], ["--plan"], ["--yes"]])
+@pytest.mark.parametrize("flags", [[], ["--plan"], ["--yes"], ["-y"]])
 def test_delete_without_selector_in_scripts(deletion, flags):
     result = runner.invoke(app, ["machine", "delete", *flags])
 
@@ -429,10 +431,16 @@ def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
     deletion.candidates.extend(
         [
             SimpleNamespace(
-                id="b" * 32, name="first", backend="docker", context="other"
+                id="b" * 32,
+                name="first",
+                backend="docker",
+                context="other",
+                inventory_id=deletion.plan.inventory_id,
             ),
             SimpleNamespace(
                 id=deletion.plan.machine_id,
+                qualified_id=f"{deletion.plan.inventory_id}:{deletion.plan.machine_id}",
+                inventory_id=deletion.plan.inventory_id,
                 name="sandbox",
                 backend="docker",
                 context="recorded",
@@ -443,8 +451,8 @@ def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
 
     assert result.exit_code == 0, result.output
     assert "1. first" in result.stdout and "2. sandbox" in result.stdout
-    assert "Choose a number from 1 to 2" in result.stdout
-    assert deletion.resolved == [deletion.plan.machine_id]
+    assert "3. Retry" in result.stdout and "0. Cancel" in result.stdout
+    assert deletion.resolved == [deletion.candidates[1].qualified_id]
     assert ("Preview only." if flags else "Cancelled.") in result.stdout
     assert deletion.deleted == []
 
@@ -454,7 +462,11 @@ def test_delete_picker_empty_and_single(monkeypatch, deletion):
     empty = runner.invoke(app, ["machine", "delete"])
     assert empty.exit_code == 0 and "No machines in this project." in empty.stdout
     assert deletion.resolved == []
-    deletion.candidates.append(SimpleNamespace(id=deletion.plan.machine_id))
+    deletion.candidates.append(
+        SimpleNamespace(
+            qualified_id=f"{deletion.plan.inventory_id}:{deletion.plan.machine_id}"
+        )
+    )
     result = runner.invoke(app, ["machine", "delete"], input="y\n")
     assert result.exit_code == 0, result.output
     assert "[y/N]" in result.stdout
@@ -497,7 +509,10 @@ def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[machine.MachineReco
         )
         for name, digit in (("one", "a"), ("two", "b"))
     ]
-    monkeypatch.setattr(machine_cli.Inventory, "records", lambda _: records)
+    monkeypatch.setattr(
+        machine_cli.Inventory, "records", lambda _, errors=None: records
+    )
+    monkeypatch.setattr(machine_cli.Inventory, "identity", lambda _: "c" * 32)
     monkeypatch.setattr(machine_cli, "observe_machine", lambda record: "running")
     return records
 
@@ -661,29 +676,14 @@ def test_shell_explains_how_to_resume_only_incomplete_sandbox(
     )
 
 
-def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(
-    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[machine.MachineRecord]
-) -> None:
-    shell_inventory[1].step = "allocated"
-    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+def test_doctor_picks_from_all_recorded_sandboxes_in_terminal(status_inventory):
+    asb, _, docker, hetzner = status_inventory
+    code, transcript, _ = asb("--project", str(docker.root), "doctor", answers="1\n")
 
-    def check(_inventory, selector, *, stable_id_only):
-        assert selector == shell_inventory[1].qualified_id
-        return machine.MachineDiagnosis(
-            checks=(
-                machine.ReadinessCheck(
-                    name="Package setup", passed=False, detail="Mirror timed out"
-                ),
-            ),
-            passed=False,
-            recovery=(),
-        )
-
-    monkeypatch.setattr(machine_cli, "doctor_machine", check)
-    result = runner.invoke(app, ["machine", "doctor"], input="2\n")
-
-    assert result.exit_code == 1, result.output
-    assert "Readiness checks for two" in result.stdout
+    assert code == 1, transcript
+    assert "2. stopped" in transcript
+    assert f"Readiness checks for {hetzner.name}" in transcript
+    assert "Pending allocation" in transcript
 
 
 @pytest.mark.parametrize("verbose", [False, True])
@@ -728,3 +728,48 @@ def test_guided_create_accepts_enter_and_reports_failure(
     )
     assert ("Unpacking libc6" in result.stderr) == verbose
     assert "Upgrading Ubuntu packages" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("short", "canonical"),
+    [
+        ("-V", "--version"),
+        ("doctor -j", "doctor --json"),
+        ("m -p chosen ls -i", "machine --project chosen ls --ids"),
+        ("ls -i", "machine ls --ids"),
+        ("m st -j sh", "machine status sh --json"),
+        ("st sh -d", "machine status --details sh"),
+        ("sh -s rm -a", "machine shell rm --admin --start"),
+        ("m sh st", "machine shell st"),
+        ("m login m", "machine codex-login m"),
+        ("rm -y rm", "machine delete rm --yes"),
+        ("m rm oc -y", "machine delete --yes oc"),
+        ("create -n sh -b invalid", "machine create --name sh --backend invalid"),
+        ("resume sh -v", "machine create --resume sh --verbose"),
+        ("m create -v -r st", "machine create --resume st --verbose"),
+        ("oc -p chosen logs -f sh", "openclaw --project chosen logs sh --follow"),
+        (
+            "oc install -s -v sh -V 1.2.3",
+            "openclaw install sh --start --verbose --version 1.2.3",
+        ),
+    ],
+)
+def test_shortcuts_match_canonical_commands(tmp_path, monkeypatch, short, canonical):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "chosen").mkdir()
+    expected = runner.invoke(app, canonical.split())
+    result = runner.invoke(app, short.split())
+    assert result.exit_code == expected.exit_code, result.output
+    assert result.stdout == expected.stdout
+    assert result.stderr == expected.stderr
+
+
+def test_group_alias_next_step_keeps_selected_project_and_launcher(tmp_path):
+    project = tmp_path / "chosen inventory"
+    result = runner.invoke(
+        app, ["oc", "-p", str(project)], env={"UV_RUN_RECURSION_DEPTH": "1"}
+    )
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    command = f"uv run asb openclaw --project {quote(str(project))} install --help"
+    assert command in result.stderr

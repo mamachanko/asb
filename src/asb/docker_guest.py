@@ -29,7 +29,7 @@ def check_guest(record: MachineRecord, *, start: bool = False) -> None:
             "Create a new machine to install OpenClaw. This container is unchanged."
         )
     state = _state(info)
-    if start and state == "exited":
+    if start and state in ("exited", "created"):
         _docker(record, "container", "start", record.provider_id)
     elif state != "running":
         raise MachineError("The recorded Docker machine must be running.")

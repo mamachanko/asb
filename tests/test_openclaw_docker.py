@@ -311,7 +311,9 @@ def test_status_and_doctor_wait_for_guest_installer_lock(tmp_path, guest_command
     assert "openclaw --project" not in doctor.stderr
 
 
-def test_interrupted_download_offers_exact_retry(tmp_path, guest_commands):
+def test_interrupted_download_offers_resume_without_overriding_saved_release(
+    tmp_path, guest_commands
+):
     version = "2026.8.2-beta.4"
     (tmp_path / "interrupt-runtime").touch()
     install = ["openclaw", "--project", str(tmp_path), "install", "sandbox"]
@@ -325,18 +327,25 @@ def test_interrupted_download_offers_exact_retry(tmp_path, guest_commands):
     assert gateway["gateway"] == "unknown"
     assert "interrupted" in gateway["detail"]
     assert f"requested {version}" in gateway["detail"]
-    retry = (
-        f"openclaw --project {tmp_path}"
-        f" install {recovery_id(tmp_path)} --version {version}"
-    )
+    retry = f"openclaw --project {tmp_path} install {recovery_id(tmp_path)} --resume"
     assert retry in guest_commands("status", "--details").stdout
-    assert f"--version {version}" in guest_commands("status").stdout
+    assert retry in guest_commands("status").stdout
+    assert "--version" not in guest_commands("status").stdout
     doctor = guest_commands("doctor")
     assert doctor.exit_code == 1
     assert retry in doctor.stderr
     assert "logs" not in doctor.stderr
     assert "PASS  Operator shell" in doctor.stdout
     assert not (tmp_path / ".local/bin/openclaw").exists()
+
+    (tmp_path / "interrupt-runtime").unlink()
+    (tmp_path / "services").mkdir()
+    (tmp_path / "interrupt-runit").touch()
+    corrected = CliRunner().invoke(app, [*install, "--resume", "--version", "2026.9.1"])
+    assert corrected.exit_code == 1, corrected.output
+    gateway = json.loads(guest_commands("status", "--json").stdout)["openclaw"]
+    assert gateway["version"] == "2026.9.1"
+    assert gateway["gateway"] == "unhealthy"
 
 
 def test_legacy_partial_offers_release_selection(tmp_path, guest_commands):
@@ -347,7 +356,7 @@ def test_legacy_partial_offers_release_selection(tmp_path, guest_commands):
     assert report.exit_code == 0
     assert "Choose a release" in report.stdout
     assert (
-        f"openclaw --project {tmp_path} install {recovery_id(tmp_path)}"
+        f"openclaw --project {tmp_path} install {recovery_id(tmp_path)} --resume"
         in report.stdout
     )
     assert "--version None" not in report.stdout
@@ -441,7 +450,7 @@ def test_doctor_isolates_failed_gateway_from_machine_readiness(
     assert "FAIL  OpenClaw gateway · Stopped" in result.stdout
     assert "failed readiness checks" not in result.stderr
     assert (
-        f"asb openclaw --project {tmp_path} install {recovery_id(tmp_path)}"
+        f"asb openclaw --project {tmp_path} install {recovery_id(tmp_path)} --resume"
         in result.stderr
     )
     assert (

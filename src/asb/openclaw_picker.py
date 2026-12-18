@@ -1,12 +1,24 @@
 """Guided OpenClaw release choices in full-screen and text terminals."""
 
+from dataclasses import dataclass
+from queue import Empty, Queue
+from threading import Thread
+
 import typer
 from rich.text import Text
 
-from asb._guest_openclaw import exact_release
+from asb._guest_openclaw import InstallState, exact_release
 from asb.create_runtime import choose_menu, prompt_value
-from asb.machine import MachineError
+from asb.machine import (
+    Inventory,
+    MachineError,
+    MachineRecord,
+    observe_machine,
+)
+from asb.machine_picker import MachineChoice, MachinePicker
+from asb.openclaw import gateway_availability, gateway_status
 from asb.openclaw_releases import suggested_releases
+from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import clear_screen_input, current_screen_fd
 from asb.theme import GOOD
 from asb.waiting import waiting
@@ -77,22 +89,42 @@ def _menu(
         typer.echo("Choose a listed number.", err=True)
 
 
-def retry_release(machine: str, version: str, *, failure: str = "") -> str:
-    action = _menu(
-        f"OpenClaw installation incomplete on {machine}",
-        [f"Retry {version}", "Choose another release", "Finish"],
-        detail=failure,
-        cancel="Finish",
-    )
-    if action in (None, 2):
-        if failure and current_screen_fd() is not None:
-            # The outer CLI reports this after restoring the calling terminal.
-            raise MachineError(failure)
-        raise typer.Exit(1 if failure else 0)
-    return version if action == 0 else choose_release(machine)
+_STARTED = "The machine started. Cancelling leaves it running."
 
 
-def choose_release(machine: str) -> str:
+def retry_release(
+    machine: str,
+    version: str,
+    *,
+    failure: str = "",
+    back: bool = False,
+    started: bool = False,
+) -> str:
+    cancel = "Back" if back else "Finish"
+    while True:
+        action = _menu(
+            f"OpenClaw installation incomplete on {machine}",
+            [f"Retry {version}", "Choose another release", cancel],
+            detail=failure or (_STARTED if started else ""),
+            cancel=cancel,
+        )
+        if action in (None, 2):
+            if failure and current_screen_fd() is not None:
+                # The outer CLI reports this after restoring the calling terminal.
+                raise MachineError(failure)
+            raise typer.Exit(1 if failure else 0)
+        if action == 0:
+            return version
+        try:
+            return choose_release(machine, back=True, started=started)
+        except typer.Exit as exit:
+            if exit.exit_code:
+                raise
+
+
+def choose_release(machine: str, *, back: bool = False, started: bool = False) -> str:
+    cancel = "Back" if back else "Cancel"
+    notice = _STARTED if started else ""
     title = f"Choose an OpenClaw release for {machine}"
     manual = "Enter an exact version"
     while True:
@@ -102,7 +134,12 @@ def choose_release(machine: str) -> str:
             break
         except MachineError as error:
             while True:
-                choice = _menu(title, ["Retry", manual], detail=str(error))
+                choice = _menu(
+                    title,
+                    ["Retry", manual],
+                    detail=f"{notice}\n{error}".strip(),
+                    cancel=cancel,
+                )
                 if choice is None:
                     raise typer.Exit() from error
                 if choice == 0:
@@ -115,7 +152,7 @@ def choose_release(machine: str) -> str:
         releases.append(beta)
         labels.append(f"{beta} · Latest beta")
     while True:
-        choice = _menu(title, [*labels, manual])
+        choice = _menu(title, [*labels, manual], detail=notice, cancel=cancel)
         if choice is None:
             raise typer.Exit()
         if choice < len(releases):
@@ -140,3 +177,127 @@ def _manual_release() -> str | None:
             return validate(value)
         except typer.BadParameter as error:
             typer.echo(str(error), err=True)
+
+
+@dataclass(frozen=True)
+class RecoveryChoice(MachineChoice):
+    expected: InstallState | None = None
+
+
+def _recovery_row(record: MachineRecord, version: str | None) -> RecoveryChoice:
+    try:
+        state = observe_machine(record)
+        status = gateway_status(record, state)
+    except MachineError as error:
+        return RecoveryChoice(
+            record,
+            unavailable=f"Unknown · {scrub_setup_detail(str(error))}",
+            failed=True,
+        )
+    availability = gateway_availability(record, state, status)
+    if availability == "stopped":
+        return RecoveryChoice(record, "Stopped · Start and inspect")
+    if availability == "busy":
+        return RecoveryChoice(record, unavailable="Busy · Installation running")
+    if availability == "interrupted":
+        assert status.interrupted
+        saved = status.interrupted.requested
+        requested = saved or version or "Choose release"
+        if saved and version and exact_release(version) and version != saved:
+            requested = f"{saved} → {version}"
+        return RecoveryChoice(
+            record,
+            f"Resume installation · {requested}",
+            expected=status.recovery,
+            alternative="Change release" if saved or version else "",
+        )
+    if availability == "unhealthy":
+        return RecoveryChoice(
+            record, f"Restore gateway · {status.version}", expected=status.recovery
+        )
+    if availability == "healthy":
+        return RecoveryChoice(record, unavailable=f"Healthy · {status.version}")
+    if availability == "absent":
+        return RecoveryChoice(record, unavailable="Not installed")
+    return RecoveryChoice(
+        record,
+        unavailable=f"Unknown · {scrub_setup_detail(status.detail)}",
+        failed=True,
+    )
+
+
+class RecoveryPicker:
+    def __init__(self, inventory: Inventory, picker: MachinePicker):
+        self.inventory = inventory
+        self.rows: dict[str, RecoveryChoice] = {}
+        self.results: Queue[RecoveryChoice]
+        self.picker = picker
+        picker.poll = self.poll
+        picker.require_detail = True
+        picker.empty = "No recoverable work. Try machine status or openclaw install."
+
+    def load(self) -> list[MachineChoice]:
+        # Each refresh owns a fresh queue. Late replies cannot overwrite it.
+        self.results = results = Queue()
+        version = self.version
+        pending: Queue[MachineRecord] = Queue()
+        self.rows.clear()
+        errors = []
+        for record in self.inventory.records(errors=errors):
+            if record.inventory_id != self.picker.inventory_id:
+                self.rows[record.id] = RecoveryChoice(
+                    record, unavailable="Inventory identity mismatch", failed=True
+                )
+            elif not record.openclaw_install_allowed:
+                self.rows[record.id] = RecoveryChoice(record, unavailable="Needs setup")
+            else:
+                self.rows[record.id] = RecoveryChoice(
+                    record, unavailable="Pending", pending=True
+                )
+                pending.put(record)
+        for error in errors:
+            self.rows[error] = RecoveryChoice(None, unavailable=error, failed=True)
+
+        def check():
+            while results is self.results:
+                try:
+                    record = pending.get_nowait()
+                except Empty:
+                    return
+                results.put(_recovery_row(record, version))
+
+        for _ in range(min(pending.qsize(), 8)):
+            Thread(target=check, daemon=True).start()
+        return list(self.rows.values())
+
+    def poll(self) -> list[MachineChoice]:
+        while True:
+            try:
+                row = self.results.get_nowait()
+            except Empty:
+                return list(self.rows.values())
+            self.rows[row.key] = row
+
+    def pick(
+        self, *, changed: bool, visual: bool, version: str | None
+    ) -> tuple[MachineRecord, InstallState | None]:
+        self.version = version
+        record = self.picker.pick(
+            self.inventory,
+            self.load,
+            require_unchanged=True,
+            changed=changed,
+            visual=visual,
+        )
+        self.results = Queue()
+        if record is None:
+            raise typer.Exit()
+        return record, self.rows[record.id].expected
+
+    def choose_version(
+        self, record: MachineRecord, expected: InstallState
+    ) -> str | None:
+        legacy = not expected.version and not expected.requested
+        if self.picker.chose_alternative or (legacy and not self.version):
+            return choose_release(record.name, back=True)
+        return self.version

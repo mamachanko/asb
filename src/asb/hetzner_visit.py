@@ -42,6 +42,7 @@ class HetznerVisit:
     gateway: ReadinessCheck
     checked_at: str
     last_success_at: str | None
+    power: str | None = None
     ssh_unreachable: bool = False
     ssh_identity_conflict: bool = False
     save_error: str | None = None
@@ -112,6 +113,7 @@ def _save_visit(
                 current.error = None
                 latest.setup_issue = None
         _save(current)
+        allocation.last_visit_success_at = latest.last_visit_success_at
         allocation.reboot_pending = latest.reboot_pending
         allocation.setup_issue = latest.setup_issue
         record.error = current.error
@@ -146,6 +148,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
     visit = replace(
         visit,
         provider=ReadinessCheck("Hetzner", running, server["status"].capitalize()),
+        power=server["status"],
     )
     if record.reboot_pending and not record.setup_complete:
         return replace(
@@ -253,6 +256,17 @@ def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
     return MachineDiagnosis(checks, passed, tuple(recovery), runtime)
 
 
+def verify_hetzner_login(record: MachineRecord, *, admin: bool):
+    if record.reboot_pending:
+        raise MachineError("Reboot pending. Check machine status before connecting.")
+    ssh = running_guest_session(record)
+    user, verify_login = (
+        ("admin", verify_admin_login) if admin else ("agent", verify_agent_login)
+    )
+    verify_login(ssh, record.name)
+    return ssh, user
+
+
 def run_hetzner_command(
     record: MachineRecord,
     argv: tuple[str, ...],
@@ -261,11 +275,5 @@ def run_hetzner_command(
     admin: bool = False,
     run: CommandRunner,
 ) -> int:
-    if record.reboot_pending:
-        raise MachineError("Reboot pending. Check machine status before connecting.")
-    ssh = running_guest_session(record)
-    user, verify_login = (
-        ("admin", verify_admin_login) if admin else ("agent", verify_agent_login)
-    )
-    verify_login(ssh, record.name)
+    ssh, user = verify_hetzner_login(record, admin=admin)
     return ssh.stream_command(user, argv, terminal=terminal, run=run)

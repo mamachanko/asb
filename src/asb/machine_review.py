@@ -151,7 +151,8 @@ def _details(plan: Plan) -> list[Text]:
     return [Text.assemble((f"{key:<12}", INFO), (value, INK)) for key, value in fields]
 
 
-def review_deletion(plan: Plan, fd: int) -> bool:
+def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
+    escape = "Back" if can_go_back else "Cancel"
     console = Console(force_terminal=True)
     action, target, impact = _impact(plan)
     clear_screen_input(fd)
@@ -180,7 +181,7 @@ def review_deletion(plan: Plan, fd: int) -> bool:
                 [
                     Text(),
                     button("Back", True, INFO),
-                    hints(("↑↓", "Scroll"), ("D", "Back"), ("Esc", "Cancel")),
+                    hints(("↑↓", "Scroll"), ("D", "Back"), ("Esc", escape)),
                 ]
             )
         else:
@@ -207,10 +208,10 @@ def review_deletion(plan: Plan, fd: int) -> bool:
                         ("Tab", "Move"),
                         ("Enter", "Select"),
                         ("D", "Details"),
-                        ("Esc", "Cancel"),
+                        ("Esc", escape),
                     )
                     if size.columns >= 57
-                    else hints(("Tab", "Move"), ("Enter", "Select"), ("Esc", "Cancel")),
+                    else hints(("Tab", "Move"), ("Enter", "Select"), ("Esc", escape)),
                 ]
             )
         small = size.columns < 50 or len(rows) >= size.lines
@@ -219,12 +220,12 @@ def review_deletion(plan: Plan, fd: int) -> bool:
             rows = [
                 heading("Review deletion"),
                 Text("Enlarge window to review.", WARN),
-                hints(("Esc", "Cancel")),
+                hints(("Esc", escape)),
             ]
         draw_frame(console, rows[: max(1, size.lines - 1)], size)
         event = read_frame_event(fd, size, text=True)
         if event == "cancel":
-            return False
+            return None
         if size != output_size() or small:
             continue
         if isinstance(event, TypedText) and event.value.lower() == "d":
