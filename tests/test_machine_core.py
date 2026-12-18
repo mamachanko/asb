@@ -1340,7 +1340,7 @@ def test_gateway_logs_failed_native_shows_safe_runit(docker_logs, tmp_path, capf
     assert "guest-only-secret" not in output.err + output.out + result.output
 
 
-def test_gateway_logs_stopped_machine_stays_stopped(docker_logs, docker):
+def test_gateway_logs_stopped_machine_stays_stopped(docker_logs, docker, inventory):
     args, _ = docker_logs
     container = next(iter(docker.containers.values()))
     container["State"] = {"Status": "exited", "Running": False}
@@ -1349,8 +1349,11 @@ def test_gateway_logs_stopped_machine_stays_stopped(docker_logs, docker):
     result = CliRunner().invoke(app, args)
 
     assert result.exit_code == 1
+    assert result.stdout == ""
     assert "stopped" in result.stderr
-    assert "--start" not in result.stderr
+    target = f"{inventory.identity()}:{args[-1]}"
+    assert shlex.join([*args[:-1], target, "--start"]) in result.stderr
+    assert container["State"] == {"Status": "exited", "Running": False}
     assert not any("start" in call or "exec" in call for call in docker.calls)
 
 

@@ -2,6 +2,7 @@ import fcntl
 import os
 import pty
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -92,6 +93,94 @@ def create_terminal(tmp_path):
     return create, binaries
 
 
+def _docker(binaries):
+    _executable(
+        binaries / "docker",
+        """case "$1 $2" in
+            "context show") echo test-context ;;
+            "context inspect") echo '[{"Endpoints":{"docker":{"Host":"fake"}}}]' ;;
+            "--context test-context") echo test-engine ;;
+            *) exit 99 ;;
+        esac""",
+    )
+
+
+def test_back_from_docker_review_keeps_the_name_and_runtime(tmp_path, create_terminal):
+    create, binaries = create_terminal
+    _docker(binaries)
+    with create() as terminal:
+        terminal.wait_for("Where should this machine run?", frame=True)
+        terminal.click("Docker · container")
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"workbench\r")
+        terminal.wait_for("Review Docker machine", "workbench", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Machine name", "workbench", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ Docker · container", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Machine name", "workbench", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Review Docker machine", "workbench", frame=True)
+        terminal.click("Cancel")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=2) == 0
+        assert terminal.output.count(b"\x1b[?25h") == 1
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_text_review_skips_a_supplied_name_on_back(tmp_path, create_terminal):
+    create, binaries = create_terminal
+    _docker(binaries)
+    with create("--name", "supplied", TERM="dumb") as terminal:
+        terminal.wait_for("Where should this machine run?")
+        terminal.send(b"docker\n")
+        terminal.wait_for("Machine     supplied", "b to go back")
+        start = len(terminal.output)
+        terminal.send(b"b\n")
+        terminal.wait_for("Where should this machine run?", "[docker]", from_byte=start)
+        terminal.send(b"q\n")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=2) == 0
+        assert b"Name [" not in terminal.output
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_text_name_allows_back_without_reserving_machine_names(
+    tmp_path, create_terminal
+):
+    create, binaries = create_terminal
+    _docker(binaries)
+    with create(TERM="dumb") as terminal:
+        terminal.wait_for("Where should this machine run?")
+        terminal.send(b"docker\nback\nb\n")
+        terminal.wait_for("Machine     back", "Name [back]")
+        terminal.send(b":back\n")
+        terminal.wait_for("[docker]")
+        terminal.send(b"\n:cancel\n")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=2) == 0
+        assert terminal.output.count(b"Name [back]") == 2
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_interrupt_at_docker_review_leaves_the_entire_guide(tmp_path, create_terminal):
+    create, binaries = create_terminal
+    _docker(binaries)
+    with create() as terminal:
+        terminal.wait_for("Where should this machine run?", frame=True)
+        terminal.click("Docker · container")
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Review Docker machine", frame=True)
+        terminal.process.send_signal(signal.SIGINT)
+        terminal.wait_for("Cancelled.", timeout=2)
+        assert terminal.process.wait(timeout=2) == 0
+        assert terminal.output.count(b"\x1b[?25h") == 1
+        assert termios.tcgetattr(terminal.master)[3] & termios.ICANON
+    assert not (tmp_path / ".asb").exists()
+
+
 @pytest.mark.parametrize(
     ("keys", "name"),
     [
@@ -106,15 +195,7 @@ def test_default_hetzner_blocks_before_name_and_back_can_choose_docker(
     tmp_path, create_terminal, keys, name
 ):
     create, binaries = create_terminal
-    _executable(
-        binaries / "docker",
-        """case "$1 $2" in
-            "context show") echo test-context ;;
-            "context inspect") echo '[{"Endpoints":{"docker":{"Host":"fake"}}}]' ;;
-            "--context test-context") echo test-engine ;;
-            *) exit 99 ;;
-        esac""",
-    )
+    _docker(binaries)
     with create(HCLOUD_TOKEN="fixture-token") as terminal:
         terminal.wait_for("▸ Hetzner Cloud · billable VPS", "Docker", frame=True)
         terminal.send(b"\r")
@@ -253,6 +334,8 @@ def test_homebrew_requires_explicit_choice_then_rechecks_and_reuses_catalog(
         terminal.send(b"workbench\r")
         terminal.wait_for("No available offers")
         assert b"Hetzner Cloud project" not in terminal.output
+        terminal.send(b"\x1b")
+        terminal.wait_for("Machine name", "workbench", frame=True)
         terminal.send(b"\x1b")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0

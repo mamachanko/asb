@@ -159,8 +159,7 @@ def terminal(tmp_path, request):
             "create",
             "--backend",
             "hetzner",
-            "--name",
-            "sandbox",
+            *([] if settings.get("prompt_name") else ["--name", "sandbox"]),
             "--ssh-key",
             str(public_key),
         ],
@@ -180,6 +179,55 @@ def terminal(tmp_path, request):
         process.wait(timeout=5)
         os.close(master)
         assert not (tmp_path / ".asb").exists()
+
+
+@pytest.mark.parametrize("terminal", [{"prompt_name": True}], indirect=True)
+def test_back_skips_supplied_key_and_keeps_eligible_offer(terminal):
+    terminal.wait_for("Machine name", frame=True)
+    terminal.send(b"workbench\r")
+    terminal.wait_for("Monthly incl. public IPs", frame=True)
+    terminal.send(b"\x1b[A\r")
+    terminal.wait_for("Review machine", "ccx13", "10.00 EUR/month", frame=True)
+    terminal.send(b"\x1b")
+    terminal.wait_for("▸ ccx13", "[Esc] Back", frame=True)
+    terminal.click("[Esc] Back")
+    terminal.wait_for("Machine name", "workbench", frame=True)
+    terminal.send(b"\r")
+    terminal.wait_for("▸ ccx13", frame=True)
+    terminal.click("Review")
+    terminal.wait_for(
+        "Review machine", "workbench", "ccx13", "Release Enter", frame=True
+    )
+    terminal.click("Cancel")
+    terminal.wait_for("Cancelled.")
+    assert terminal.process.wait(timeout=3) == 0
+
+
+@pytest.mark.parametrize("terminal", [{"prompt_name": True}], indirect=True)
+def test_return_to_withdrawn_offer_explains_new_selection(terminal, tmp_path):
+    terminal.wait_for("Machine name", frame=True)
+    terminal.send(b"workbench\r")
+    terminal.wait_for("Monthly incl. public IPs", frame=True)
+    terminal.send(b"a")
+    terminal.wait_for("Show preferred offers", frame=True)
+    terminal.click("cax21")
+    terminal.wait_for("▸ cax21", frame=True)
+    terminal.send(b"\x1b")
+    terminal.wait_for("Machine name", "workbench", frame=True)
+    (tmp_path / "catalog-mode").write_text("sold-out")
+    terminal.send(b"\r")
+    terminal.wait_for(
+        "Previous offer unavailable",
+        "▸ cx33",
+        "Show preferred offers",
+        frame=True,
+        timeout=2,
+    )
+    terminal.send(b"\x1b")
+    terminal.wait_for("Machine name", frame=True)
+    terminal.send(b"\x1b")
+    terminal.wait_for("Cancelled.")
+    assert terminal.process.wait(timeout=3) == 0
 
 
 def test_enter_reviews_the_available_recommendation(terminal):

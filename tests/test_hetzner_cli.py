@@ -107,6 +107,41 @@ def test_purchase_review_gives_billing_guidance_without_labels_or_credentials(
     assert secret not in result.output
 
 
+def test_pasted_text_cannot_authorize_either_quote(subprocess_cloud, tmp_path):
+    asb, cloud = subprocess_cloud
+    cloud.write_text(json.dumps({**json.loads(cloud.read_text()), "mode": "success"}))
+    with asb.dashboard(
+        "create", "--backend", "hetzner", "--name", "sandbox", term="dumb"
+    ) as terminal:
+        terminal.wait_for("Review this offer?")
+        catalog_file = tmp_path / "catalog.json"
+        catalog = json.loads(catalog_file.read_text())
+        selected = catalog["/server_types?per_page=50&page=2"]["server_types"][0]
+        selected["prices"][0]["price_monthly"]["gross"] = "99.40"
+        catalog_file.write_text(json.dumps(catalog))
+
+        for price in ("11.80 USD", "100.00 USD"):
+            start = len(terminal.output)
+            terminal.send(b"y\ny\ny\ny\n")
+            review = terminal.wait_for(
+                price,
+                "Create machine? (y/N, b to go back, n to cancel): ",
+                from_byte=start,
+            )
+            assert "Wait for the prompt" in review
+            assert not select.select([terminal.master], [], [], 0.4)[0]
+            assert json.loads(cloud.read_text())["applies"] == 0
+            if price == "11.80 USD":
+                terminal.send(b"y\n")
+                terminal.wait_for(
+                    "Offer changed", "Review this offer?", from_byte=start
+                )
+        terminal.send(b"y\n")
+        terminal.wait_for("Agent environment ready")
+        assert terminal.process.wait(timeout=5) == 0
+        assert json.loads(cloud.read_text())["applies"] == 1
+
+
 def test_changed_price_reopens_offer_selection_and_requires_new_confirmation(
     monkeypatch, tmp_path, catalog
 ):
@@ -226,10 +261,11 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
         ("allocated", "running", "Resume setup", ["create", "--resume"]),
         ("baseline", "running", "Check readiness", ["doctor"]),
         ("baseline", "exited", "Resume setup", ["create", "--resume"]),
-        ("ready", "exited", "Show start command", ["shell", "--start"]),
+        ("ready", "exited", "Open agent shell", ["shell", "--start"]),
+        ("ready", "created", "Open agent shell", ["shell", "--start"]),
     ],
 )
-def test_dashboard_prints_docker_recovery_after_close(
+def test_dashboard_offers_inline_action_and_copyable_docker_recovery(
     status_inventory, step, power, label, action
 ):
     asb, cloud, docker, hetzner = status_inventory
@@ -244,18 +280,19 @@ def test_dashboard_prints_docker_recovery_after_close(
     root = docker.root.rename(docker.root.with_name("agent  :rocket:"))
     with asb.dashboard("--project", str(root), width=80, height=18) as terminal:
         frame = terminal.wait_for("Saved setup", "Check again", frame=True)
+        assert label in frame
+        assert ("Open agent shell" in frame) == (step != "allocated")
         if step == "baseline" and power == "running":
-            assert "Open shell" in frame
-        else:
-            assert "Open shell" not in frame
-        terminal.click(label)
-        terminal.wait_for(f"{docker.inventory_id}:{docker.id}")
+            assert "Resume setup" not in frame
+        terminal.click("Resume setup" if step == "allocated" else "Status")
+        target = f"{docker.inventory_id}:{docker.id}"
+        terminal.wait_for(target, "[Enter] Dashboard")
+        terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
         _, closed, output = terminal.output.partition(b"\x1b[?1049l")
         assert closed
-        command = output.decode().split("with: ")[1].splitlines()[0]
+        command = next(line for line in output.decode().splitlines() if target in line)
         args = shlex.split(command)
-        target = f"{docker.inventory_id}:{docker.id}"
         expected = [*action, target]
         if action[0] == "shell":
             expected = ["shell", target, "--start"]
@@ -713,6 +750,12 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         )
         assert fingerprint in compact
         assert chosen not in compact and str(socket) not in compact
+        terminal.click("Work key two")
+        terminal.wait_for("Review machine", "Work key two", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Choose an SSH key", "▸ Work key two", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Monthly incl. public IPs", "[Esc] Cancel", frame=True)
         terminal.send(b"\x1b")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
@@ -1155,9 +1198,11 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
     with asb.dashboard(width=118, height=28) as terminal:
         terminal.wait_for("First SSH connection pending.", "Resume setup", frame=True)
         terminal.click("Resume setup")
-        terminal.wait_for(f"create --resume {recovery_id(guest.parent)}")
+        terminal.wait_for("Ready for agent shell", "Open agent shell", frame=True)
+        terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
-    assert json.loads(guest.read_text())["commands"] == []
+    assert json.loads(guest.read_text())["commands"].count("keyscan") == 1
+    assert json.loads(asb("status", machine_id, "--json")[1])["setup_step"] == "ready"
 
     code, stdout, stderr = asb(*command[-5:], input="")
     assert code == 0, stdout + stderr
@@ -1343,6 +1388,11 @@ def test_review_single_agent_key_and_resize_do_not_authorize_creation(
         )
         assert "Choose an SSH key" not in frame
         assert public not in frame and str(socket) not in frame
+        terminal.wait_for("[Enter] Select", frame=True)
+        fcntl.ioctl(
+            terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 112, 0, 0)
+        )
+        terminal.wait_for("Estimated total", "Release Enter", frame=True, timeout=2)
         terminal.click("▸ Create machine")
         fcntl.ioctl(
             terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 60, 0, 0)
@@ -1981,7 +2031,7 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
     assert "FAIL  OpenClaw gateway" in stdout
     assert (
         f"asb openclaw --project {shlex.quote(str(guest.parent))}"
-        f" install {recovery_id(guest.parent)}" in stderr
+        f" install {recovery_id(guest.parent)} --resume" in stderr
     )
     assert "create --resume" not in stderr
 
@@ -2024,11 +2074,11 @@ def test_doctor_guides_interrupted_install(ready_hetzner):
         assert "openclaw --project" not in stderr
     code, stdout, stderr = asb("doctor", machine_id)
     assert code == 1 and "interrupted" in stdout, stdout + stderr
-    assert f"install {recovery_id(cloud.parent)} --version 2026.8.2-beta.4" in stderr
+    assert f"install {recovery_id(cloud.parent)} --resume" in stderr
     code, report, _ = asb("status", machine_id, answers="")
     assert code == 0 and "Running" in report
     assert "requested 2026.8.2-beta.4" in report
-    assert f"install {recovery_id(cloud.parent)} --version 2026.8.2-beta.4" in report
+    assert f"install {recovery_id(cloud.parent)} --resume" in report
 
 
 def test_doctor_does_not_suggest_install_on_gateway_access_failure(ready_hetzner):
@@ -2278,6 +2328,9 @@ def test_dashboard_blocks_shell_after_ssh_fails_during_readiness_checks(
         assert title in frame
         assert diagnostic in frame
         assert "Open agent shell" not in frame
+        assert "Install OpenClaw" not in frame
+        assert "Restore gateway" not in frame
+        assert "View gateway logs" not in frame
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
 
@@ -2604,7 +2657,12 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     assert all(command == "keyscan" for command in interrupted_commands)
     guest_state.update(mode="boot-active", unavailable_scans=0)
     guest.write_text(json.dumps(guest_state))
-    with asb.dashboard("create", "--resume", "sandbox", "--verbose") as terminal:
+    with asb.dashboard("create", "-r", "-v") as terminal:
+        terminal.wait_for(
+            "Resume machine setup", "Last verified: Hetzner allocation", frame=True
+        )
+        assert json.loads(guest.read_text())["commands"] == interrupted_commands
+        terminal.send(b"\r")
         terminal.wait_for(
             "Setting up Hetzner machine · sandbox",
             "Server verified on Hetzner",
@@ -2690,7 +2748,11 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
             {**guest_state, "mode": "completed", "agent_ready": False, "progress": True}
         )
     )
-    with asb.dashboard("create", "--resume", machine_id, "--verbose") as terminal:
+    with asb.dashboard("-v", group="resume") as terminal:
+        terminal.wait_for(
+            "Resume machine setup", "Last verified: SSH host key", frame=True
+        )
+        terminal.click("sandbox")
         terminal.wait_for("Updates verified", "Installing yq 4.52.2.")
         current = terminal.wait_for("Installing yq 4.52.2.", frame=True)
         assert "Updates verified" not in current
@@ -3720,6 +3782,8 @@ def test_slow_shell_connection_hands_input_and_exit_status_to_shell(ready_hetzne
         assert b"Connecting to sandbox" in before
         tail = before.rsplit(b"Connecting to sandbox", 1)[-1]
         assert b"\x1b[2K" in tail and b"\x1b[?25h" in tail
+        # The PTY may deliver the end of the guest's line in a separate read.
+        terminal.wait_for("\n", from_byte=len(before))
         assert not select.select([terminal.master], [], [], 0.35)[0]
         terminal.send(b"exit 7\n")
         assert terminal.process.wait(timeout=5) == 7

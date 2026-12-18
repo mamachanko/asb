@@ -3,24 +3,22 @@
 import json
 import shlex
 import subprocess
-import time
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Literal, Protocol
 
 from asb._guest_openclaw import InstallState, exact_release
 from asb.docker_guest import DockerGuest, UnsupportedContainer, check_guest
-from asb.hetzner import cloud_token, get_owned_server, power_on_server
 from asb.hetzner_guest import (
+    SSH_IDENTITY_RECOVERY,
     GuestSSH,
     GuestSSHError,
     GuestSSHIdentityError,
-    GuestSSHTransientConnectError,
 )
 from asb.hetzner_provision import (
     GuestAccessUnavailable,
-    owned_guest_session,
     running_guest_session,
+    start_guest,
 )
 from asb.machine import MachineError, MachineRecord, ReadinessCheck, operation_running
 from asb.setup_output import scrub_setup_detail
@@ -43,28 +41,7 @@ def start_for_install(record: MachineRecord) -> None:
         check_guest(record, start=True)
         check_guest(record)
         return
-    token = cloud_token()
-    server = get_owned_server(record, token)
-    if server is None or server["status"] != "off":
-        raise MachineError(
-            "The recorded server is no longer off. Check machine status."
-        )
-    owned_guest_session(record, server, token)
-    power_on_server(server["id"], token)
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        server = get_owned_server(record, token)
-        if server is None:
-            raise MachineError("The recorded server disappeared during startup.")
-        if server["status"] == "running":
-            ssh = owned_guest_session(record, server, token)
-            try:
-                if ssh.run("agent", "true", timeout=10).returncode == 0:
-                    return
-            except GuestSSHTransientConnectError:
-                pass
-        time.sleep(2)
-    raise MachineError("Timed out waiting for the agent account after startup.")
+    start_guest(record)
 
 
 def _guest_command(action: str, *args: str, docker: bool = False) -> str:
@@ -154,16 +131,23 @@ def install_openclaw(
     state: InstallState,
     version: str,
     progress: InstallProgress,
+    *,
+    resume: bool = False,
 ) -> ReadinessCheck:
     docker = isinstance(session, DockerGuest)
     if not state.version and state.requested != version:
         stage = f"Recording the requested OpenClaw release {version}"
         progress.step(f"{stage}…")
         command = _guest_command(
-            "prepare", version, state.requested or "", docker=docker
+            "correct" if resume else "prepare",
+            version,
+            state.requested or "",
+            docker=docker,
         )
         _run_stage(session, "agent", command, 60, stage)
         progress.complete(stage)
+    elif resume and inspect_install(session) != state:
+        raise MachineError("The OpenClaw installation changed. Retry recovery.")
     if not docker:
         stage = "Enabling the agent user manager at boot"
         progress.step(f"{stage}…")
@@ -199,7 +183,8 @@ def install_openclaw(
         elif progress.verbose and line in _VERBOSE_ACTIVITY:
             progress.output(_VERBOSE_ACTIVITY[line], immediate=True)
 
-    command = _guest_command("install", version, docker=docker)
+    action = "restore" if resume and state.version else "install"
+    command = _guest_command(action, version, docker=docker)
     try:
         result = session.run("agent", command, timeout=1300, output=event)
     except MachineError as error:
@@ -229,6 +214,13 @@ class OpenClawStatus:
     detail: str
     access_issue: Literal["identity", "ssh", "access"] | None = None
     interrupted: InstallState | None = None
+    busy: bool = False
+
+    @property
+    def recovery(self) -> InstallState | None:
+        if self.gateway == "unhealthy" and self.version:
+            return InstallState(version=self.version)
+        return self.interrupted
 
     def check(self) -> ReadinessCheck:
         if self.installed is False:
@@ -237,6 +229,39 @@ class OpenClawStatus:
         if self.gateway == "unhealthy" and self.version:
             detail += f" · OpenClaw {self.version} installed"
         return ReadinessCheck(GATEWAY, self.gateway == "healthy", detail)
+
+
+type GatewayAvailability = Literal[
+    "setup",
+    "busy",
+    "stopped",
+    "interrupted",
+    "absent",
+    "healthy",
+    "unhealthy",
+    "unknown",
+]
+
+
+def gateway_availability(
+    record: MachineRecord, power: str, runtime: OpenClawStatus | None
+) -> GatewayAvailability:
+    """Classify a visit once, including work between locked guest commands."""
+    if not record.openclaw_install_allowed:
+        return "setup"
+    if (runtime and runtime.busy) or operation_running(record, INSTALL_OPERATION):
+        return "busy"
+    if power in ("exited", "created", "off"):
+        return "stopped"
+    if runtime is None:
+        return "unknown"
+    if runtime.interrupted:
+        return "interrupted"
+    if runtime.installed is False:
+        return "absent"
+    if runtime.gateway in ("healthy", "unhealthy") and runtime.version:
+        return runtime.gateway
+    return "unknown"
 
 
 def _unknown(detail: str) -> OpenClawStatus:
@@ -272,6 +297,8 @@ def probe_gateway(
             or not isinstance(detail, str)
         ):
             raise ValueError
+        if response.get("busy") is True:
+            return OpenClawStatus(None, None, "unknown", detail, busy=True)
         if "interrupted" in response:
             requested = response["interrupted"]["requested"]
             if installed is not None or (
@@ -282,12 +309,29 @@ def probe_gateway(
             state = InstallState(requested=requested)
             # Boot setup runs as admin between two locked guest commands.
             if record and operation_running(record, INSTALL_OPERATION):
-                return _unknown(state.running_detail())
+                return OpenClawStatus(
+                    None, None, "unknown", state.running_detail(), busy=True
+                )
             return OpenClawStatus(None, None, "unknown", detail, interrupted=state)
     except (KeyError, TypeError, ValueError):
         return _unknown("Invalid gateway check response.")
     health = {True: "healthy", False: "unhealthy", None: "unknown"}[passed]
     return OpenClawStatus(installed, version, health, detail)
+
+
+def inspect_recovery(session: GuestSSH | DockerGuest) -> OpenClawStatus:
+    try:
+        status = probe_gateway(session)
+    except GuestSSHIdentityError as error:
+        raise MachineError(f"{error} {SSH_IDENTITY_RECOVERY}") from error
+    except GuestSSHError as error:
+        raise MachineError(f"{error} Check SSH access and retry.") from error
+    if status.installed is not False and not (status.interrupted or status.version):
+        raise MachineError(
+            f"Cannot verify OpenClaw. {scrub_setup_detail(status.detail)} "
+            "Check machine status."
+        )
+    return status
 
 
 def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:

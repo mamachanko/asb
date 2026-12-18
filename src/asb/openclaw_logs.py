@@ -11,7 +11,11 @@ from asb.machine import MachineRecord, run_machine_command
 
 
 def read_logs(
-    record: MachineRecord, *, follow: bool, connected: Callable[[], None] | None = None
+    record: MachineRecord,
+    *,
+    follow: bool,
+    start: bool = False,
+    connected: Callable[[], None] | None = None,
 ) -> int:
     program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
     argv = ("python3", "-c", program, "logs", record.backend)
@@ -37,7 +41,7 @@ def read_logs(
         return run_machine_command(
             record,
             argv,
-            start=False,
+            start=start,
             terminal=False,
             run=stream,
         )

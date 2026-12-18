@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import select
 import signal
 import termios
@@ -462,7 +463,9 @@ def test_ci_terminal_selects_machine_for_explicit_version_in_plain_text(
         "2026.11.12",
         group="openclaw",
     ) as terminal:
-        terminal.wait_for("1. stopped", "2. zulu", "Machine")
+        terminal.wait_for(
+            "1. stopped", "Unavailable: zulu", "Retry", "Machine", timeout=3
+        )
         terminal.send(b"1\n")
         terminal.wait_for("gateway is ready.")
         assert terminal.process.wait(timeout=5) == 0
@@ -509,3 +512,906 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         terminal.wait_for("stopped OpenClaw gateway is ready.")
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
+
+
+def test_stopped_logs_require_consent_and_follow_without_polluting_stdout(
+    terminal_logs, tmp_path
+):
+    logs, launcher = terminal_logs
+    launcher.write_text(
+        '#!/bin/sh\ntest "$*" = "logs --plain --follow" || exit 1\necho started\n'
+    )
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["State"]["Status"] = "exited"
+    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    state.write_text(json.dumps(data))
+    with logs("--follow", capture_stdout=True) as terminal:
+        terminal.wait_for("is stopped", "logs", "--follow", "--start")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 1
+        assert stdout == b""
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"
+    with logs("-s", "-f", capture_stdout=True) as terminal:
+        stdout, _ = terminal.process.communicate(timeout=8)
+        assert terminal.process.returncode == 0, terminal.output
+        assert stdout == b"started\n"
+    assert json.loads(state.read_text())["State"]["Status"] == "running"
+
+
+def test_logs_offer_start_only_for_selected_guest(
+    status_inventory, docker_log_launcher
+):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    state.write_text(json.dumps(data))
+    docker_log_launcher.write_text("#!/bin/sh\necho 'recent entry'\n")
+    args = ["--project", str(docker.root), "logs"]
+    with asb.dashboard(*args, group="openclaw") as terminal:
+        terminal.wait_for("stopped", "▸ Cancel", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"
+    with asb.dashboard(*args, group="openclaw", term="dumb") as terminal:
+        terminal.wait_for("stopped", "[y/N]")
+        terminal.send(b"y\n")
+        terminal.wait_for("recent entry")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b" not in terminal.output
+    assert json.loads(state.read_text())["State"]["Status"] == "running"
+
+
+def test_guided_install_returns_to_filtered_machines_after_partial_scan(
+    status_inventory, docker_install
+):
+    asb, cloud, docker, hetzner = status_inventory
+    hetzner.path.write_text("invalid")
+    state = cloud.parent / "docker-status.json"
+    data = json.loads(state.read_text())
+    data.update(State={"Status": "exited"}, fresh=True)
+    state.write_text(json.dumps(data))
+    with asb.dashboard(
+        "--project", str(docker.root), "install", "--start", group="openclaw"
+    ) as terminal:
+        terminal.wait_for("stopped", "Retry", frame=True, timeout=3)
+        terminal.send(b"A")
+        terminal.wait_for("Cannot read", frame=True)
+        terminal.send(b"stop")
+        terminal.wait_for("Filter: stop", "▸ stopped", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "Enter an exact version",
+            "[Esc] Back",
+            "leaves it running",
+            frame=True,
+            timeout=3,
+        )
+        position = len(terminal.output)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Filter: stop", "▸ stopped", frame=True, from_byte=position)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cannot read", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"Recording the requested" not in terminal.output
+    assert json.loads(state.read_text())["State"]["Status"] == "running"
+
+
+def test_release_cannot_follow_a_changed_machine(status_inventory, docker_install):
+    asb, cloud, docker, _ = status_inventory
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "fresh": True}))
+    (cloud.parent / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard(
+        "--project", str(docker.root), "install", group="openclaw"
+    ) as terminal:
+        terminal.wait_for("Latest stable", frame=True)
+        record = json.loads(docker.path.read_text())
+        record["name"] = "replacement"
+        docker.path.write_text(json.dumps(record))
+        terminal.send(b"\r")
+        terminal.wait_for("Selection changed", "replacement", frame=True, timeout=4)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"Recording the requested" not in terminal.output
+
+
+@pytest.fixture
+def interrupted_install(ready_hetzner, tmp_path):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    runtime = tmp_path / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.11.3-beta.1")
+    return asb, runtime
+
+
+def test_recovery_waits_for_enter_then_retries_the_displayed_release(
+    interrupted_install,
+):
+    asb, runtime = interrupted_install
+    with asb.dashboard("install", "--resume", group="openclaw") as terminal:
+        terminal.wait_for(
+            "▸ sandbox", "Resume installation", "2026.11.3-beta.1", frame=True
+        )
+        assert not (runtime / "bin").exists()
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw gateway is ready", "2026.11.3-beta.1", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"Choose another release" not in terminal.output
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.3-beta.1"
+
+
+@pytest.fixture
+def two_guests(interrupted_install, status_inventory, tmp_path):
+    asb, runtime = interrupted_install
+    _, _, docker, _ = status_inventory
+    machine = json.loads(docker.path.read_text())
+    identity = json.loads((tmp_path / ".asb/inventory.json").read_text())["id"]
+    machine.update(name="alpha", inventory_id=identity, id="0" * 32)
+    path = tmp_path / ".asb/machines" / (machine["id"] + ".json")
+    path.write_text(json.dumps(machine))
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    data["Config"]["Labels"].update(
+        {"dev.asb.inventory": identity, "dev.asb.machine": machine["id"]}
+    )
+    data.update(State={"Status": "running"}, failed_gateway=True)
+    state.write_text(json.dumps(data))
+    return asb, runtime, state
+
+
+def test_long_recovery_rows_do_not_block_other_targets_or_filtering(two_guests):
+    asb, runtime, _ = two_guests
+    with asb.dashboard("install", "-r", group="oc", width=63, height=16) as terminal:
+        terminal.wait_for("Resize terminal", frame=True)
+        terminal.send(b"alpha")
+        frame = terminal.wait_for(
+            "Filter: alpha", "Restore gateway", frame=True, timeout=2
+        )
+        assert "Resize terminal" not in frame
+        terminal.send(b"\x1b")
+        terminal.wait_for("Resize terminal", "▸ alpha", frame=True)
+        terminal.click("Restore gateway")
+        terminal.wait_for("OpenClaw gateway is ready", "alpha", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (runtime / "bin").exists()
+
+
+def test_recovery_keeps_selection_as_delayed_checks_arrive(two_guests, tmp_path):
+    asb, runtime, _ = two_guests
+    gate = tmp_path / "hold-inspect"
+    gate.touch()
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        terminal.wait_for(
+            "Pending", "▸ sandbox", "Resume installation", frame=True, timeout=4
+        )
+        gate.unlink()
+        terminal.wait_for(
+            "alpha", "Restore gateway", "2026.11.12", "▸ sandbox", frame=True
+        )
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "OpenClaw gateway is ready", "sandbox", "2026.11.3-beta.1", frame=True
+        )
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.3-beta.1"
+
+
+@pytest.mark.parametrize("change", ["release", "removed", "completed"])
+def test_recovery_refreshes_if_another_terminal_changed_the_selection(
+    interrupted_install, tmp_path, change
+):
+    asb, runtime = interrupted_install
+    marker = runtime / ".asb-managed"
+    with asb.dashboard("install", "-r", group="openclaw") as terminal:
+        terminal.wait_for("Resume installation", "2026.11.3-beta.1", frame=True)
+        if change == "release":
+            marker.write_text("requested 2026.12.1")
+            expected = "2026.12.1"
+        elif change == "removed":
+            marker.unlink()
+            runtime.rmdir()
+            expected = "Not installed"
+        else:
+            with asb.dashboard(
+                "install", "sandbox", "-r", group="oc", term="dumb"
+            ) as other:
+                other.wait_for("gateway is ready.")
+                assert other.process.wait(timeout=5) == 0
+            (tmp_path / "linger").unlink()
+            expected = "Healthy"
+        terminal.send(b"\r")
+        terminal.wait_for("Selection changed", frame=True, timeout=4)
+        terminal.send(b"A")
+        terminal.wait_for(expected, frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (tmp_path / "linger").exists()
+
+
+def test_recovery_starts_only_after_consent_then_waits_for_another_choice(
+    status_inventory, docker_install, tmp_path
+):
+    asb, _, docker, _ = status_inventory
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data.update(State={"Status": "exited"}, failed_gateway=True)
+    state.write_text(json.dumps(data))
+    with asb.dashboard("-p", str(docker.root), "install", "-r", group="oc") as terminal:
+        terminal.wait_for("Stopped", "Start and inspect", frame=True, timeout=3)
+        terminal.send(b"\r")
+        terminal.wait_for("leaves it running", "▸ Cancel", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Start and inspect", frame=True)
+        assert json.loads(state.read_text())["State"]["Status"] == "exited"
+        assert " exec" not in (tmp_path / "provider-requests").read_text()
+        terminal.send(b"\r")
+        terminal.wait_for("leaves it running", "▸ Cancel", frame=True)
+        terminal.send(b"\x1b[B\r")
+        terminal.wait_for("Restore gateway", "2026.11.12", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["State"]["Status"] == "running"
+    assert b"Checking the OpenClaw runtime" not in terminal.output
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_recovery_explicitly_chooses_a_release_before_runtime_verification(
+    interrupted_install, tmp_path, legacy
+):
+    asb, runtime = interrupted_install
+    if legacy:
+        (runtime / ".asb-managed").write_text("")
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard(
+        "install", "-r", group="oc", term="dumb" if legacy else "xterm"
+    ) as terminal:
+        if legacy:
+            terminal.wait_for("1. sandbox", "Choose release", "0. Cancel", timeout=3)
+            terminal.send(b"1\n")
+            terminal.wait_for("2026.11.12", "Latest stable")
+            terminal.send(b"1\n")
+            terminal.wait_for("gateway is ready.")
+            assert b"\x1b" not in terminal.output
+        else:
+            terminal.wait_for(
+                "Resume installation", "Change release", frame=True, timeout=3
+            )
+            terminal.send(b"\t\r")
+            terminal.wait_for("2026.11.12", "Latest stable", frame=True)
+            terminal.send(b"\r")
+            terminal.wait_for("OpenClaw gateway is ready", "2026.11.12", frame=True)
+            terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.12"
+
+
+def test_recovery_distinguishes_failed_checks_from_an_empty_result_and_retries(
+    two_guests,
+):
+    asb, runtime, state = two_guests
+    data = state.read_text()
+    state.write_text("null")
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        terminal.wait_for(
+            "Could not check 1", "Resume installation", "Retry", frame=True, timeout=3
+        )
+        terminal.send(b"A")
+        terminal.wait_for("alpha", "Unknown", frame=True)
+        terminal.send(b"Aalpha")
+        terminal.wait_for("Filter: alpha", "Retry", frame=True)
+        state.write_text(data)
+        terminal.send(b"R")
+        terminal.wait_for("Filter: alpha", "Restore gateway", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Resume installation", "▸ alpha", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "OpenClaw gateway is ready", "alpha", "2026.11.12", frame=True
+        )
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (runtime / "bin").exists()
+
+
+def test_recovery_excludes_busy_install_and_shows_empty_alternatives(
+    interrupted_install,
+):
+    import fcntl
+
+    asb, runtime = interrupted_install
+    directory = runtime.parent / ".local/share/asb/openclaw"
+    directory.mkdir(parents=True)
+    with (directory / "install.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with asb.dashboard("install", "-r", group="oc") as terminal:
+            terminal.wait_for(
+                "No recoverable work", "machine status", frame=True, timeout=3
+            )
+            terminal.send(b"A")
+            frame = terminal.wait_for("Busy", "sandbox", frame=True)
+            assert "Resume installation" not in frame
+            terminal.send(b"\x1b")
+            assert terminal.process.wait(timeout=5) == 0
+
+
+def test_recovery_cancel_does_not_wait_for_pending_guest(two_guests, tmp_path):
+    asb, runtime, _ = two_guests
+    gate = tmp_path / "hold-inspect"
+    gate.touch()
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        terminal.wait_for("Pending", "Resume installation", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=2) == 0
+        assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+    gate.unlink()
+    assert not (runtime / "bin").exists()
+
+
+def test_recovery_refresh_does_not_redirect_a_disappearing_action(two_guests):
+    asb, runtime, _ = two_guests
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        terminal.wait_for("Resume installation", "Restore gateway", frame=True)
+        terminal.send(b"sandbox")
+        terminal.wait_for("Filter: sandbox", "▸ sandbox", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Restore gateway", "▸ sandbox", frame=True)
+        (runtime / ".asb-managed").unlink()
+        runtime.rmdir()
+        position = len(terminal.output)
+        terminal.send(b"R")
+        frame = terminal.wait_for(
+            "Selection changed",
+            "Restore gateway",
+            frame=True,
+            from_byte=position,
+            timeout=4,
+        )
+        assert "▸ alpha" not in frame
+        position = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for("Selection changed", frame=True, from_byte=position)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+def test_recovery_rechecks_installed_version_despite_unreadable_peer(two_guests):
+    asb, runtime, state = two_guests
+    (runtime.parent / ".asb/machines/broken.json").write_text("not JSON")
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        terminal.wait_for(
+            "Could not check 1", "Restore gateway", "2026.11.12", frame=True, timeout=4
+        )
+        data = json.loads(state.read_text())
+        data["installed_version"] = "2026.12.2"
+        state.write_text(json.dumps(data))
+        terminal.click("Restore gateway")
+        terminal.wait_for("Selection changed", "2026.12.2", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["failed_gateway"]
+
+
+def test_recovery_refreshes_if_an_install_starts_after_discovery(
+    interrupted_install, tmp_path
+):
+    asb, _ = interrupted_install
+    gate = tmp_path / "hold-runtime"
+    gate.touch()
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        terminal.wait_for("Resume installation", frame=True)
+        with asb.dashboard("install", "sandbox", "-r", group="oc") as other:
+            other.wait_for("Installing runtime with npm", frame=True)
+            terminal.send(b"\r")
+            terminal.wait_for("Selection changed", frame=True, timeout=3)
+            terminal.send(b"A")
+            terminal.wait_for("Busy", frame=True)
+            terminal.send(b"\x1b")
+            assert terminal.process.wait(timeout=5) == 0
+            gate.unlink()
+            other.wait_for("OpenClaw gateway is ready", frame=True)
+            other.send(b"\x1b")
+            assert other.process.wait(timeout=5) == 0
+
+
+def test_recovery_displays_supplied_correction_before_applying_it(interrupted_install):
+    asb, runtime = interrupted_install
+    with asb.dashboard(
+        "install", "-r", "-V", "2026.11.12", group="oc", width=64, height=16
+    ) as terminal:
+        terminal.wait_for("Resize terminal", frame=True, timeout=3)
+        terminal.send(b"\r")
+        terminal.wait_for("Resize terminal", frame=True, from_byte=len(terminal.output))
+        assert not (runtime / "bin").exists()
+        termios.tcsetwinsize(terminal.master, (16, 118))
+        terminal.wait_for(
+            "Resume installation",
+            "2026.11.3-beta.1",
+            "2026.11.12",
+            frame=True,
+            timeout=3,
+        )
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw gateway is ready", "2026.11.12", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.12"
+
+
+def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
+    subprocess_cloud, tmp_path
+):
+    asb, _ = subprocess_cloud
+    with asb.dashboard(group="openclaw", width=80, height=18) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for(
+            "▸ Install OpenClaw",
+            "Recover OpenClaw",
+            "View gateway logs",
+            "asb oc install",
+            "asb oc install -r",
+            "asb oc logs",
+            "[Esc] Exit",
+            frame=True,
+            timeout=2,
+        )
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        assert termios.tcgetattr(terminal.master) == mode
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_openclaw_menu_returns_through_filtered_install_choices(
+    status_inventory, docker_install
+):
+    asb, cloud, docker, hetzner = status_inventory
+    hetzner.path.write_text("invalid")
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "fresh": True}))
+    with asb.dashboard("-p", str(docker.root), group="oc") as terminal:
+        terminal.wait_for("▸ Install OpenClaw", "View gateway logs", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Filter:", "stopped", frame=True, timeout=3)
+        terminal.send(b"stop\r")
+        terminal.wait_for("Enter an exact version", "[Esc] Back", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Filter: stop", "▸ stopped", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("[Esc] Cancel", "▸ stopped", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ Install OpenClaw", "View gateway logs", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"Recording the requested" not in terminal.output
+
+
+def test_openclaw_menu_recovers_saved_version_then_refreshes(interrupted_install):
+    asb, runtime = interrupted_install
+    with asb.dashboard(group="oc") as terminal:
+        terminal.wait_for("▸ Install OpenClaw", "Recover OpenClaw", frame=True)
+        terminal.click("Recover OpenClaw")
+        terminal.wait_for("Resume installation", "2026.11.3-beta.1", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw gateway is ready", "2026.11.3-beta.1", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for(
+            "sandbox OpenClaw gateway is ready.", "[Enter] OpenClaw", timeout=3
+        )
+        terminal.send(b"\r\r")
+        terminal.wait_for("▸ Recover OpenClaw", "[Esc] Exit", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("No recoverable work", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ Recover OpenClaw", "[Esc] Exit", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.3-beta.1"
+
+
+def test_openclaw_text_menu_reads_logs_in_chosen_inventory(
+    status_inventory, docker_install, docker_log_launcher
+):
+    asb, _, docker, _ = status_inventory
+    docker_log_launcher.write_text("#!/bin/sh\necho 'recent entry guest-only-secret'\n")
+    with asb.dashboard(
+        "-p", str(docker.root), group="openclaw", term="dumb"
+    ) as terminal:
+        terminal.wait_for(
+            "1. Install OpenClaw",
+            "2. Recover OpenClaw",
+            "3. View gateway logs",
+            "0. Exit",
+            timeout=2,
+        )
+        terminal.send(b"3\n")
+        terminal.wait_for("recent entry [redacted]", "1. OpenClaw")
+        terminal.send(b"0\n")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"guest-only-secret" not in terminal.output
+        assert b"\x1b" not in terminal.output
+
+
+def test_openclaw_menu_leaves_stopped_guest_untouched_on_escape(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root), group="oc") as terminal:
+        terminal.wait_for("View gateway logs", frame=True)
+        terminal.click("View gateway logs")
+        terminal.wait_for("▸ Cancel", "Start and read logs", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ View gateway logs", frame=True, timeout=2)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    state = json.loads((cloud.parent / "docker-status.json").read_text())
+    assert state["State"]["Status"] == "exited"
+
+
+@pytest.mark.parametrize(
+    "task", ["Install OpenClaw", "Recover OpenClaw", "View gateway logs"]
+)
+def test_openclaw_menu_keeps_selection_when_backing_out(two_guests, task):
+    asb, _, _ = two_guests
+    with asb.dashboard(group="oc") as terminal:
+        terminal.wait_for("View gateway logs", frame=True)
+        terminal.click(task)
+        terminal.wait_for("alpha", "sandbox", "Filter:", frame=True)
+        terminal.send(b"sand")
+        terminal.wait_for("▸ sandbox", "Filter: sand", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ sandbox", "alpha", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for(f"▸ {task}", "View gateway logs", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("▸ sandbox", "alpha", frame=True, timeout=3)
+        terminal.send(b"\x1b")
+        terminal.wait_for("View gateway logs", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+def test_openclaw_menu_keeps_empty_project_error_in_scrollback(
+    subprocess_cloud, tmp_path
+):
+    asb, _ = subprocess_cloud
+    with asb.dashboard(group="oc", width=32, height=9) as terminal:
+        frame = terminal.wait_for("▸ Install OpenClaw", "View gateway logs", frame=True)
+        assert "asb oc" not in frame
+        terminal.send(b"\r")
+        terminal.wait_for("No machine in this project", "[Enter] OpenClaw")
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_openclaw_requires_command_with_redirected_output(subprocess_cloud):
+    asb, _ = subprocess_cloud
+    with asb.dashboard(group="oc", capture_stdout=True) as terminal:
+        terminal.wait_for("A command is required.", "openclaw install --help")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 2
+        assert stdout == b""
+        assert b"\x1b[?1049h" not in terminal.output
+
+
+def test_openclaw_menu_waits_until_task_names_fit(subprocess_cloud):
+    asb, _ = subprocess_cloud
+    with asb.dashboard(group="oc", width=16, height=5) as terminal:
+        terminal.wait_for("Resize", frame=True, timeout=2)
+        position = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for("Resize", from_byte=position, frame=True)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for("View gateway logs", "asb oc logs", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+def test_dashboard_installs_on_the_filtered_guest_and_refreshes_health(
+    ready_hetzner, tmp_path
+):
+    asb, _, guest, _ = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard() as terminal:
+        terminal.wait_for("Not installed", "Install OpenClaw", frame=True)
+        terminal.send(b"sand")
+        terminal.wait_for("Filter: sand", "Install OpenClaw", frame=True)
+        terminal.click("Install OpenClaw")
+        terminal.wait_for("Latest stable", "[Esc] Back", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.", "Filter: sand", "Install OpenClaw", frame=True)
+        terminal.click("Install OpenClaw")
+        terminal.wait_for("Latest stable", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw gateway is ready.", "[Enter] Dashboard")
+        terminal.send(b"\r")
+        frame = terminal.wait_for(
+            "Filter: sand", "Healthy", "2026.11.12", "View gateway logs", frame=True
+        )
+        assert "Install OpenClaw" not in frame
+        terminal.send(b"\x1b")
+        terminal.wait_for("[Esc] Close", "View gateway logs", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (tmp_path / ".openclaw/bin/openclaw").read_text() == "2026.11.12"
+
+
+def test_dashboard_restores_without_scanning_other_guests(two_guests, tmp_path):
+    asb, _, state = two_guests
+    guest = tmp_path / "guest.json"
+    initial = guest.read_text()
+    with asb.dashboard() as terminal:
+        terminal.wait_for(
+            "Unhealthy", "2026.11.12", "Restore gateway", frame=True, timeout=3
+        )
+        terminal.click("Restore gateway")
+        terminal.wait_for("OpenClaw gateway is ready.", "[Enter] Dashboard")
+        terminal.send(b"\r")
+        frame = terminal.wait_for("Healthy", "View gateway logs", frame=True)
+        assert "Restore gateway" not in frame
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not json.loads(state.read_text())["failed_gateway"]
+    assert guest.read_text() == initial
+
+
+def test_dashboard_asks_before_start_then_inspects_and_reads_logs(
+    status_inventory, docker_install, docker_log_launcher, tmp_path
+):
+    asb, _, docker, _ = status_inventory
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["State"]["Status"] = "exited"
+    state.write_text(json.dumps(data))
+    docker_log_launcher.write_text("#!/bin/sh\necho 'restored guest-only-secret'\n")
+    with asb.dashboard("-p", str(docker.root)) as terminal:
+        terminal.wait_for("Pending allocation", frame=True)
+        terminal.send(b"stop")
+        terminal.wait_for(
+            "Stopped", "Start and inspect", "View gateway logs", frame=True
+        )
+        terminal.click("View gateway logs")
+        terminal.wait_for("▸ Cancel", "Start and read logs", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Cancelled.", "Filter: stop", "Start and inspect", frame=True)
+        assert json.loads(state.read_text())["State"]["Status"] == "exited"
+        terminal.click("Start and inspect")
+        terminal.wait_for("leaves it running", "▸ Cancel", frame=True)
+        terminal.click("Start machine")
+        terminal.wait_for("Healthy", "Filter: stop", "View gateway logs", frame=True)
+        terminal.click("View gateway logs")
+        terminal.wait_for("restored [redacted]", "[Enter] Dashboard")
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for("Filter: stop", "Healthy", frame=True, from_byte=start)
+        terminal.send(b"\x1b")
+        terminal.wait_for("[Esc] Close", "View gateway logs", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"guest-only-secret" not in terminal.output
+    assert (tmp_path / "provider-requests").read_text().count("container start") == 1
+
+
+def test_dashboard_rechecks_requested_release_before_resuming(interrupted_install):
+    asb, runtime = interrupted_install
+    marker = runtime / ".asb-managed"
+    with asb.dashboard() as terminal:
+        terminal.wait_for(
+            "Interrupted",
+            "2026.11.3-beta.1",
+            "Resume installation",
+            "Change release",
+            frame=True,
+            timeout=3,
+        )
+        terminal.click("Change release")
+        terminal.wait_for("Enter an exact version", "[Esc] Back", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.", "Resume installation", frame=True)
+        marker.write_text("requested 2026.12.1")
+        terminal.click("Resume installation")
+        terminal.wait_for("OpenClaw recovery changed", "[Enter] Dashboard")
+        assert not (runtime / "bin").exists()
+        terminal.send(b"\r")
+        terminal.wait_for("Interrupted", "2026.12.1", "Resume installation", frame=True)
+        terminal.click("Resume installation")
+        terminal.wait_for(
+            "OpenClaw gateway is ready.", "2026.12.1", "[Enter] Dashboard"
+        )
+        terminal.send(b"\r")
+        terminal.wait_for("Healthy", "2026.12.1", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.12.1"
+
+
+def test_dashboard_does_not_offer_install_when_gateway_check_fails(ready_hetzner):
+    asb, _, guest, _ = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "gateway": "inaccessible"})
+    )
+    with asb.dashboard(width=80, height=18) as terminal:
+        frame = terminal.wait_for(
+            "OpenClaw gateway",
+            "Unknown",
+            "Could not run",
+            "Check again",
+            frame=True,
+            timeout=3,
+        )
+        assert "Install OpenClaw" not in frame
+        assert "Restore gateway" not in frame
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+
+
+def test_dashboard_blocks_recovery_during_an_active_install(
+    interrupted_install, tmp_path
+):
+    import fcntl
+
+    asb, _ = interrupted_install
+    directory = tmp_path / ".local/share/asb/openclaw"
+    directory.mkdir(parents=True)
+    with (directory / "install.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with asb.dashboard() as terminal:
+            frame = terminal.wait_for("Busy", "Check again", frame=True, timeout=3)
+            assert "Resume installation" not in frame
+            assert "Install OpenClaw" not in frame
+            terminal.send(b"\x1b")
+            assert terminal.process.wait(timeout=5) == 0
+
+
+def test_dashboard_refuses_to_restore_on_a_replacement_machine(
+    status_inventory, docker_install, tmp_path
+):
+    asb, _, docker, other = status_inventory
+    other.path.unlink()
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["failed_gateway"] = True
+    state.write_text(json.dumps(data))
+    with asb.dashboard("-p", str(docker.root)) as terminal:
+        terminal.wait_for("Unhealthy", "Restore gateway", frame=True)
+        record = json.loads(docker.path.read_text())
+        record["provider_id"] = data["Id"] = "e" * 64
+        docker.path.write_text(json.dumps(record))
+        state.write_text(json.dumps(data))
+        terminal.click("Restore gateway")
+        terminal.wait_for("Selection changed", "[Enter] Dashboard")
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["failed_gateway"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_text_dashboard_chooses_a_release_only_before_verification(
+    interrupted_install, tmp_path, legacy
+):
+    asb, runtime = interrupted_install
+    if legacy:
+        (runtime / ".asb-managed").write_text("")
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard(term="dumb") as terminal:
+        terminal.wait_for("1. sandbox", "Machine:")
+        terminal.send(b"1\n")
+        actions = terminal.wait_for("Interrupted", "Resume installation", "Action:")
+        label = "Resume installation" if legacy else "Change release"
+        choice = re.search(rf"(\d+)\. {label}", actions)[1]
+        terminal.send(f"{choice}\n".encode())
+        terminal.wait_for("2026.11.12", "Latest stable")
+        terminal.send(b"1\n")
+        terminal.wait_for("gateway is ready.", "1. Dashboard")
+        start = len(terminal.output)
+        terminal.send(b"1\n")
+        actions = terminal.wait_for(
+            "Healthy", "View gateway logs", "Action:", from_byte=start
+        )
+        assert "Change release" not in actions
+        terminal.send(b"0\n0\n")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"\x1b" not in terminal.output
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.12"
+
+
+def test_recovery_in_empty_project_points_to_creation(subprocess_cloud, tmp_path):
+    asb, _ = subprocess_cloud
+    with asb.dashboard("install", "-r", group="oc") as terminal:
+        report = terminal.wait_for("No machines", "machine create", timeout=2)
+        assert "inventory.json" not in report
+        assert terminal.process.wait(timeout=5) == 1
+    assert not (tmp_path / ".asb").exists()
+
+
+def test_baseline_docker_allows_shell_but_no_openclaw_install(status_inventory):
+    asb, cloud, docker, other = status_inventory
+    other.path.unlink()
+    record = json.loads(docker.path.read_text())
+    docker.path.write_text(json.dumps({**record, "step": "baseline"}))
+    project = ("-p", str(docker.root))
+    with asb.dashboard(*project) as terminal:
+        frame = terminal.wait_for("Resume setup", "Open agent shell", frame=True)
+        assert "Start and inspect" not in frame
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=3) == 0
+    with asb.dashboard(*project, "install", docker.name, "-s", group="oc") as terminal:
+        terminal.wait_for("needs setup", "create --resume", docker.qualified_id)
+        assert terminal.process.wait(timeout=3) == 1
+    for flags in ([], ["-r"]):
+        with asb.dashboard(*project, "install", *flags, group="oc") as terminal:
+            terminal.wait_for("[A] All", frame=True)
+            terminal.send(b"A")
+            terminal.wait_for("stopped", "Needs setup", frame=True)
+            terminal.send(b"\x1b")
+            assert terminal.process.wait(timeout=3) == 0
+    trace = (cloud.parent / "provider-requests").read_text()
+    assert "container start" not in trace and " exec" not in trace
+
+
+def test_dashboard_and_picker_hide_restore_while_local_install_runs(
+    status_inventory, docker_install, tmp_path
+):
+    asb, cloud, docker, other = status_inventory
+    other.path.unlink()
+    path = cloud.parent / "docker-status.json"
+    path.write_text(
+        json.dumps({**json.loads(path.read_text()), "failed_gateway": True})
+    )
+    gate = tmp_path / "hold-install"
+    gate.touch()
+    with docker_install("-V", "2026.11.12") as installer:
+        installer.wait_for("Waiting for gateway health")
+        project = ("-p", str(docker.root))
+        with asb.dashboard(*project) as dashboard:
+            frame = dashboard.wait_for(
+                "Check readiness", "OpenClaw gateway", frame=True
+            )
+            assert "Busy" in frame and "Restore gateway" not in frame
+            dashboard.send(b"\x1b")
+            assert dashboard.process.wait(timeout=3) == 0
+        with asb.dashboard(*project, "install", "-r", group="oc") as picker:
+            picker.wait_for("No recoverable work", frame=True)
+            picker.send(b"A")
+            frame = picker.wait_for("Busy", frame=True)
+            assert "Restore gateway" not in frame
+            picker.send(b"\x1b")
+            assert picker.process.wait(timeout=3) == 0
+        path.write_text(
+            json.dumps({**json.loads(path.read_text()), "failed_gateway": False})
+        )
+        gate.unlink()
+        installer.wait_for("gateway is ready.")
+        assert installer.process.wait(timeout=3) == 0

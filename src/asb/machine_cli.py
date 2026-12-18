@@ -1,12 +1,13 @@
 import json
 import shlex
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict
+from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 import typer
 from rich.console import Console
@@ -16,14 +17,15 @@ from rich.text import Text
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.create_runtime import (
     Backend,
-    HetznerPreparation,
+    CancelCreation,
     choose_backend,
     choose_menu,
+    confirm_step,
     preflight_hetzner,
     prompt_value,
 )
 from asb.hetzner import PublicNetwork
-from asb.hetzner_cli import create_hetzner, show_allocation
+from asb.hetzner_cli import HetznerChoices, create_hetzner, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
 from asb.hetzner_guest import (
     SSH_IDENTITY_RECOVERY,
@@ -31,7 +33,7 @@ from asb.hetzner_guest import (
     GuestSSHIdentityError,
 )
 from asb.hetzner_setup import last_verified_hetzner_step
-from asb.hetzner_visit import SSH_RECOVERY
+from asb.hetzner_visit import SSH_RECOVERY, verify_hetzner_login
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -39,6 +41,7 @@ from asb.machine import (
     DockerTarget,
     Inventory,
     MachineError,
+    MachineNotFound,
     MachineRecord,
     ProvisionError,
     UncertainAllocationError,
@@ -51,21 +54,25 @@ from asb.machine import (
     observe_machine,
     observe_status,
     plan_deletion,
+    plan_record_deletion,
     resume_machine,
     run_machine_command,
+    terminal_runner,
     validate_name,
 )
 from asb.machine_assessment import assess
+from asb.machine_picker import MachineChoice, MachinePicker
 from asb.machine_recovery import (
     asb_command,
     recovery_command,
     resume_command,
     setup_diagnostic,
 )
-from asb.machine_review import machine_location, review_deletion, show_machines
-from asb.openclaw import gateway_status
+from asb.machine_review import review_deletion, show_machines
+from asb.openclaw import OpenClawStatus, gateway_status
 from asb.setup_display import setup_display
-from asb.status_report import gateway_command, next_step, show_status
+from asb.status_report import next_step, show_status
+from asb.task_menu import BackToMenu, Task
 from asb.terminal_ui import (
     Click,
     clear_screen_input,
@@ -79,8 +86,18 @@ from asb.terminal_ui import (
 from asb.theme import GOOD, button, heading
 from asb.waiting import waiting
 
+
+class _MachineGroup(HelpGroup):
+    aliases: ClassVar[dict[str, str]] = {
+        "sh": "shell",
+        "st": "status",
+        "rm": "delete",
+        "login": "codex-login",
+    }
+
+
 machine_app = typer.Typer(
-    cls=HelpGroup,
+    cls=_MachineGroup,
     help="Find, check or enter a machine",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -102,13 +119,15 @@ def machines(
     project: Annotated[
         Path | None,
         typer.Option(
-            "--project", help="Use the local ASB inventory in this directory."
+            "-p",
+            "--project",
+            help="Use the local ASB inventory at this project directory.",
         ),
     ] = None,
 ) -> None:
     ctx.obj = project
     if ctx.invoked_subcommand is None:
-        if not supports_interactive_screen():
+        if not _terminal():
             command = _command(ctx, "create")
             require_command(ctx, f"To create a machine, run: {command}")
         from asb.machine_dashboard import show_dashboard
@@ -116,10 +135,18 @@ def machines(
         with _report_error():
             inventory = Inventory.discover(project)
             records = inventory.records()
-        if records:
-            show_dashboard(inventory, records)
-        else:
-            _empty_inventory(ctx)
+            if records:
+                selected = show_dashboard(
+                    inventory,
+                    records,
+                    selected_id=ctx.meta.get("asb.dashboard_selection"),
+                    run_action=partial(_dashboard_action, inventory),
+                )
+                if selected is not None:
+                    ctx.meta["asb.dashboard_selection"] = selected
+                    raise BackToMenu
+            else:
+                _empty_inventory(ctx)
 
 
 def _command(ctx: typer.Context, *args: str) -> str:
@@ -137,22 +164,72 @@ def _setup_action(record: MachineRecord) -> str:
     return f"Resume with: {command}"
 
 
-def _name_choices(ctx: typer.Context, incomplete: str) -> list[str]:
+def _completion_records(ctx: typer.Context) -> list[MachineRecord]:
+    project = ctx.parent.params.get("project") if ctx.parent is not None else None
     try:
-        project = ctx.parent.params.get("project") if ctx.parent is not None else None
-        records = Inventory.discover(project).records()
+        return Inventory.discover(project).records()
     except (MachineError, OSError):
         return []
+
+
+def name_choices(ctx: typer.Context, incomplete: str) -> list[str]:
     return sorted(
-        value
-        for record in records
-        for value in (record.name, record.id)
-        if value.startswith(incomplete)
+        {
+            value
+            for record in _completion_records(ctx)
+            for value in (record.name, record.id)
+            if value.startswith(incomplete)
+        }
     )
+
+
+def _id_choices(ctx: typer.Context, incomplete: str) -> list[str]:
+    return [r.id for r in _completion_records(ctx) if r.id.startswith(incomplete)]
 
 
 def _terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def resolve_target(
+    inventory: Inventory, selector: str, action: str
+) -> tuple[MachineRecord, bool]:
+    """Resolve an exact target or explicitly choose a spelling correction."""
+    try:
+        return inventory.resolve(selector), False
+    except MachineNotFound:
+        correction = _suggest_correction(inventory, selector, action)
+        if correction is None:
+            raise
+        return correction, True
+
+
+def _suggest_correction(
+    inventory: Inventory, selector: str, action: str
+) -> MachineRecord | None:
+    if not _terminal() or is_machine_id(selector):
+        return None
+
+    def load():
+        records = {record.name: record for record in inventory.records()}
+        if selector in records:
+            return []
+        names = get_close_matches(selector, records)
+        return [MachineChoice(records[name]) for name in names]
+
+    choices = load()
+    if not choices:
+        return None
+    picker = MachinePicker(
+        f"{action} · No match for {selector!r}. Did you mean…", "Select"
+    )
+    if not supports_interactive_screen():
+        typer.echo(picker.title)
+    record = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    if record is None:
+        typer.echo("Cancelled.")
+        raise typer.Exit()
+    return record
 
 
 @contextmanager
@@ -188,6 +265,22 @@ def _new_name(name: str, backend: Backend | None = None) -> str:
     return name
 
 
+def _prompt_name(default: str, runtime: Backend, *, visual: bool) -> str | None:
+    validate = partial(_new_name, backend=runtime)
+    if visual:
+        return prompt_value("Machine name", default=default, validate=validate)
+
+    def parse(value: str) -> str | None:
+        if value == ":cancel":
+            raise CancelCreation
+        if value == ":back":
+            return None
+        return validate(value)
+
+    typer.echo("Enter :back to go back or :cancel to cancel.")
+    return typer.prompt("Name", default=default, value_proc=parse)
+
+
 def _confirm_docker(
     inventory: Inventory, target: DockerTarget, name: str, *, visual: bool
 ) -> bool:
@@ -205,52 +298,12 @@ def _confirm_docker(
             "Review Docker machine",
             ("Create machine", "Cancel"),
             detail=detail,
-            cancel_label="Cancel",
         )
+        if choice == 1:
+            raise CancelCreation
         return choice == 0
     typer.echo("\n" + "\n".join(detail) + "\n")
-    return typer.confirm("Create this machine?", default=True)
-
-
-def _choose_creation(
-    inventory: Inventory,
-    backend: Backend | None,
-    name: str | None,
-    *,
-    terminal: bool,
-    visual: bool,
-    retry_command: str,
-) -> tuple[Backend, str, HetznerPreparation | None] | None:
-    while True:
-        runtime = backend or choose_backend(visual=visual)
-        if runtime is None:
-            return None
-        preparation = None
-        if runtime == Backend.hetzner:
-            preparation = preflight_hetzner(
-                terminal=terminal,
-                visual=visual,
-                return_to_runtime=backend is None,
-                retry_command=retry_command,
-            )
-            if preparation is None:
-                if backend is not None:
-                    return None
-                continue
-        if name is not None:
-            return runtime, name, preparation
-        default = inventory.suggest_name()
-
-        validate = partial(_new_name, backend=runtime)
-        entered = (
-            prompt_value("Machine name", default=default, validate=validate)
-            if visual
-            else typer.prompt("Name", default=default, value_proc=validate)
-        )
-        if entered is not None:
-            return runtime, entered, preparation
-        if backend is not None:
-            return None
+    return confirm_step("Create this machine?")
 
 
 def _create_new(
@@ -262,7 +315,6 @@ def _create_new(
     guided: bool,
     terminal: bool,
     visual: bool,
-    screen: ExitStack,
     ssh_key: Path | None,
     network: PublicNetwork,
     verbose: bool,
@@ -278,41 +330,88 @@ def _create_new(
         retry_args.append("--no-public-ipv6")
     if verbose:
         retry_args.append("--verbose")
-    selection = _choose_creation(
-        inventory,
-        backend,
-        name,
-        terminal=terminal,
-        visual=visual,
-        retry_command=_command(ctx, *retry_args),
+    runtime, entered = ctx.meta.pop(
+        "asb.create_defaults", (backend or Backend.hetzner, name)
     )
-    if selection is None:
-        screen.close()
-        typer.echo("Cancelled.")
-        return None
-    runtime, name, preparation = selection
-    if runtime == Backend.hetzner:
-        assert preparation is not None
-        record = create_hetzner(
-            inventory,
-            name,
-            terminal=terminal,
-            ssh_key=ssh_key,
-            network=network,
-            verbose=verbose,
-            token=preparation.token,
-            initial_catalog=preparation.offers,
-        )
-        if visual and record is None:
-            screen.close()
-            typer.echo("Cancelled.")
-        return record
-    target = docker_target()
-    confirmed = not guided or _confirm_docker(inventory, target, name, visual=visual)
-    if not confirmed:
-        screen.close()
-        typer.echo("Cancelled.")
-        return None
+    if (
+        entered
+        and name is None
+        and any(item.name == entered for item in inventory.records())
+    ):
+        entered = None
+    choices = HetznerChoices()
+    while True:
+        if backend is None:
+            choice = choose_backend(visual=visual, selected=runtime)
+            if choice is None:
+                ctx.meta["asb.create_defaults"] = runtime, entered
+                break
+            if choice != runtime:
+                choices = HetznerChoices()
+            runtime = choice
+        preparation = None
+        if runtime == Backend.hetzner:
+            preparation = preflight_hetzner(
+                terminal=terminal,
+                visual=visual,
+                return_to_runtime=backend is None,
+                retry_command=_command(ctx, *retry_args),
+            )
+            if preparation is None:
+                if backend is not None:
+                    break
+                continue
+            catalog = preparation.offers
+        while True:
+            if name is None:
+                value = _prompt_name(
+                    entered or inventory.suggest_name(), runtime, visual=visual
+                )
+                if value is None:
+                    break
+                if value != entered:
+                    choices.key = None
+                entered = value
+            assert entered is not None
+            if preparation is not None:
+                record = create_hetzner(
+                    inventory,
+                    entered,
+                    terminal=terminal,
+                    ssh_key=ssh_key,
+                    network=network,
+                    verbose=verbose,
+                    token=preparation.token,
+                    initial_catalog=catalog,
+                    choices=choices,
+                    can_go_back=guided,
+                )
+                if record is not None or not terminal:
+                    return record
+                catalog = None
+            else:
+                target = docker_target()
+                if not guided or _confirm_docker(
+                    inventory, target, entered, visual=visual
+                ):
+                    return _setup_docker(
+                        inventory, entered, target, visual=visual, verbose=verbose
+                    )
+            if name is not None:
+                break
+        if backend is not None:
+            break
+    raise CancelCreation
+
+
+def _setup_docker(
+    inventory: Inventory,
+    name: str,
+    target: DockerTarget,
+    *,
+    visual: bool,
+    verbose: bool,
+) -> MachineRecord:
     if not visual:
         typer.echo(f"Setting up {name} on Docker context {target.context}.", err=True)
     with setup_display(
@@ -424,36 +523,147 @@ def _show_setup_error(
         typer.echo(f"Resume with: {command}", err=True)
 
 
-@machine_app.command("create", cls=HelpCommand)
+Selector = Annotated[
+    str | None,
+    typer.Argument(help="Machine name or ID.", autocompletion=name_choices),
+]
+VerboseSetup = Annotated[
+    bool, typer.Option("-v", "--verbose", help="Show detailed setup output.")
+]
+HostKeyConsole = Annotated[
+    Path | None,
+    typer.Option(help="Require the host key to match this Hetzner console banner."),
+]
+
+
+# Typer requires a value for string options. A NUL cannot occur in argv.
+_PICK_SETUP = "\0"
+
+
+class _CreateCommand(HelpCommand):
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        if not ctx.resilient_parsing:
+            for index, arg in enumerate(args):
+                if arg == "-rv":
+                    raise typer.BadParameter("Use -r -v to resume with verbose output.")
+                if arg in ("-r", "--resume") and (
+                    index + 1 == len(args) or args[index + 1].startswith("-")
+                ):
+                    args.insert(index + 1, _PICK_SETUP)
+        return super().parse_args(ctx, args)
+
+
+def _pick_setup(
+    ctx: typer.Context, inventory: Inventory, host_key_console: Path | None
+) -> MachineRecord | None:
+    def load():
+        choices = []
+        errors = []
+        for record in inventory.records(errors=errors):
+            if record.setup_complete:
+                continue
+            if record.hetzner:
+                blocked = setup_diagnostic(record)
+                if blocked:
+                    choices.append(MachineChoice(record, unavailable=blocked))
+                    continue
+                verified = last_verified_hetzner_step(record)
+            elif host_key_console is not None:
+                choices.append(
+                    MachineChoice(
+                        record,
+                        unavailable="--host-key-console applies to Hetzner machines.",
+                    )
+                )
+                continue
+            else:
+                verified = {
+                    "allocated": "Docker container",
+                    "packages": "Ubuntu packages",
+                    "baseline": "Agent environment",
+                }.get(record.step)
+            detail = f"Last verified: {verified or 'No allocation verified'}"
+            choices.append(MachineChoice(record, detail))
+        choices.extend(
+            MachineChoice(None, unavailable=error, failed=True) for error in errors
+        )
+        return choices
+
+    picker = ctx.meta.setdefault(
+        "asb.setup_picker", MachinePicker("Resume machine setup", "Resume")
+    )
+    choices = load()
+    if all(row.unavailable for row in choices):
+        typer.echo("No unfinished setup can continue.")
+        for row in choices:
+            typer.echo(f"  {row.label}")
+        typer.echo(f"Inspect recorded machines with: {_command(ctx, 'status')}")
+        typer.echo(f"Create a machine with: {_command(ctx, 'create')}")
+        return None
+    selected = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    if selected is None:
+        typer.echo("Cancelled.")
+        raise BackToMenu
+    return selected
+
+
+def resume_setup(
+    ctx: typer.Context,
+    selector: Selector = None,
+    verbose: VerboseSetup = False,
+    host_key_console: HostKeyConsole = None,
+) -> None:
+    """Resume machine setup by name or ID.
+
+    Omit the target in a terminal to choose an unfinished setup.
+    """
+    create(
+        ctx,
+        resume=selector if selector is not None else _PICK_SETUP,
+        verbose=verbose,
+        host_key_console=host_key_console,
+    )
+
+
+@machine_app.command("create", cls=_CreateCommand)
 def create(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Option(help="Name for the new machine.")] = None,
-    backend: Annotated[Backend | None, typer.Option(help="Machine backend.")] = None,
-    verbose: Annotated[bool, typer.Option(help="Show detailed setup output.")] = False,
+    name: Annotated[
+        str | None, typer.Option("-n", "--name", help="Name for the new machine.")
+    ] = None,
+    backend: Annotated[
+        Backend | None, typer.Option("-b", "--backend", help="Machine backend.")
+    ] = None,
+    verbose: VerboseSetup = False,
     ssh_key: Annotated[
         Path | None,
         typer.Option(help="Use this Hetzner SSH public key instead of choosing one."),
     ] = None,
-    host_key_console: Annotated[
-        Path | None,
-        typer.Option(help="Require the host key to match this Hetzner console banner."),
-    ] = None,
+    host_key_console: HostKeyConsole = None,
     public_ipv4: Annotated[
-        bool,
+        bool | None,
         typer.Option("--public-ipv4/--no-public-ipv4", help="Hetzner public IPv4."),
-    ] = True,
+    ] = None,
     public_ipv6: Annotated[
-        bool,
+        bool | None,
         typer.Option("--public-ipv6/--no-public-ipv6", help="Hetzner public IPv6."),
-    ] = True,
+    ] = None,
     resume: Annotated[
         str | None,
-        typer.Option(help="Resume setup by name or ID.", autocompletion=_name_choices),
+        typer.Option(
+            "-r",
+            "--resume",
+            metavar="[NAME_OR_ID]",
+            help="Choose an unfinished setup in a terminal or recheck a target.",
+            autocompletion=name_choices,
+        ),
     ] = None,
     resume_id: Annotated[
         str | None,
         typer.Option(
-            "--resume-id", help="Resume by exact ASB ID if a name is ambiguous."
+            "--resume-id",
+            help="Resume by exact ASB ID if a name is ambiguous.",
+            autocompletion=_id_choices,
         ),
     ] = None,
 ) -> None:
@@ -461,6 +671,7 @@ def create(
 
     When guided setup completes in an interactive screen, choose to open
     the agent shell or finish. A text-only terminal prints the shell command.
+    Use -r -v to choose an unfinished setup with verbose output.
     Press Ctrl+C during setup to pause.
     """
     if resume is not None and resume_id is not None:
@@ -473,8 +684,18 @@ def create(
     terminal = _terminal()
     guided = resume is None and incomplete and terminal
     if resume is not None:
-        if name is not None or backend is not None:
-            raise typer.BadParameter("Use --resume by itself to resume setup.")
+        creation_options = {
+            "--name": name,
+            "--backend": backend,
+            "--ssh-key": ssh_key,
+            "--public-ipv4" if public_ipv4 else "--no-public-ipv4": public_ipv4,
+            "--public-ipv6" if public_ipv6 else "--no-public-ipv6": public_ipv6,
+        }
+        for option, value in creation_options.items():
+            if value is not None:
+                raise typer.BadParameter(f"Cannot use {option} when resuming setup.")
+        if resume == _PICK_SETUP and not terminal:
+            raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
     elif incomplete and not guided:
         typer.echo(
             "Provide --name and --backend to create a machine in a script.", err=True
@@ -490,8 +711,16 @@ def create(
         inventory = Inventory.discover(ctx.obj)
         visual = supports_interactive_screen()
         selected = None
-        if visual and resume is not None:
-            selected = inventory.resolve(resume, stable_id_only=resume_id is not None)
+        if resume == _PICK_SETUP:
+            selected = _pick_setup(ctx, inventory, host_key_console)
+            if selected is None:
+                return
+            resume = selected.name
+        elif terminal and resume is not None and resume_id is None:
+            selected, _ = resolve_target(inventory, resume, "Resume machine setup")
+            resume = selected.name
+        elif visual and resume_id is not None:
+            selected = inventory.resolve(resume_id, stable_id_only=True)
         elif visual:
             visual = guided or backend == Backend.hetzner
         try:
@@ -505,10 +734,10 @@ def create(
                 with setup_display(verbose, screen_title=title) as progress:
                     record = resume_machine(
                         inventory,
-                        selected.qualified_id if selected is not None else resume,
+                        selected if selected is not None else resume,
                         progress,
                         host_key_console=host_key_console,
-                        stable_id_only=selected is not None or resume_id is not None,
+                        stable_id_only=resume_id is not None,
                     )
             else:
                 record = _create_new(
@@ -519,9 +748,10 @@ def create(
                     guided=guided,
                     terminal=terminal,
                     visual=visual,
-                    screen=screen,
                     ssh_key=ssh_key,
-                    network=PublicNetwork(public_ipv4, public_ipv6),
+                    network=PublicNetwork(
+                        public_ipv4 is not False, public_ipv6 is not False
+                    ),
                     verbose=verbose,
                 )
             if record is None:
@@ -531,12 +761,12 @@ def create(
             ):
                 raise ProvisionError(record, "Guest readiness could not be verified.")
             open_shell = fd is not None and _show_setup_ready(record, fd)
-        except KeyboardInterrupt:
-            if current_screen_fd() is None:
+        except (CancelCreation, KeyboardInterrupt) as error:
+            if isinstance(error, KeyboardInterrupt) and current_screen_fd() is None:
                 raise
             screen.close()
             typer.echo("Cancelled.")
-            return
+            raise BackToMenu from error
         except ProvisionError as error:
             screen.close()
             _show_setup_error(error, host_key_console, visual=visual)
@@ -578,7 +808,9 @@ def list_machines(
     ids: Annotated[
         bool,
         typer.Option(
-            "--ids", help="Print names and stable ASB IDs without contacting providers."
+            "-i",
+            "--ids",
+            help="Print names and stable ASB IDs without contacting providers.",
         ),
     ] = False,
 ) -> None:
@@ -637,80 +869,119 @@ def list_machines(
     Console(highlight=False, markup=False).print(table)
 
 
-def _machine_choice_label(record: MachineRecord) -> str:
-    return f"{record.name} · {record.backend.capitalize()} · {machine_location(record)}"
-
-
-def _choose_machine(
+def _script_target(
     ctx: typer.Context,
     command: str,
     candidates: list[MachineRecord],
     *,
+    inventory: Inventory,
     options: tuple[str, ...] = (),
-    visual: bool = True,
-    inventory: Inventory | None = None,
 ) -> MachineRecord:
     if len(candidates) == 1:
         return candidates[0]
-    if not _terminal():
-        record = candidates[0]
-        selector = inventory.display_selector(record) if inventory else record.name
-        example = _command(ctx, command, selector, *options)
-        typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
-        raise typer.Exit(2)
+    selector = inventory.display_selector(candidates[0])
+    example = _command(ctx, command, selector, *options)
+    typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
+    raise typer.Exit(2)
 
-    if visual and supports_interactive_screen():
-        title = {
-            "shell": "Open admin shell" if "--admin" in options else "Open agent shell",
-            "doctor": "Check a machine",
-        }.get(command, "Choose a machine")
-        index = choose_menu(
-            title,
-            [_machine_choice_label(item) for item in candidates],
-            cancel_label="Cancel",
+
+def _access_choice(
+    record: MachineRecord, *, admin: bool, interactive: bool
+) -> MachineChoice:
+    try:
+        state = observe_machine(record)
+        if interactive and record.backend == "hetzner" and state == "running":
+            verify_hetzner_login(record, admin=admin)
+    except GuestSSHIdentityError as error:
+        return MachineChoice(
+            record, unavailable=f"{error} {SSH_IDENTITY_RECOVERY}", failed=True
         )
-        if index is None:
-            typer.echo("Cancelled.")
-            raise typer.Exit()
-        return candidates[index]
-    for index, record in enumerate(candidates, 1):
-        typer.echo(f"  {index}. {_machine_choice_label(record)}")
-    while True:
-        choice = typer.prompt("Machine", type=int)
-        if 1 <= choice <= len(candidates):
-            return candidates[choice - 1]
-        typer.echo(f"Choose a number from 1 to {len(candidates)}.")
+    except GuestSSHError as error:
+        return MachineChoice(record, unavailable=f"{error} {SSH_RECOVERY}", failed=True)
+    except MachineError as error:
+        return MachineChoice(record, unavailable=str(error), failed=True)
+    if state == "running":
+        return MachineChoice(record, "Running")
+    if state == "exited" or (interactive and state in ("created", "off")):
+        return MachineChoice(record, "Stopped")
+    return MachineChoice(record, unavailable=state.capitalize())
 
 
-def _choose_shell(
-    ctx: typer.Context, inventory: Inventory, *, options: tuple[str, ...]
-) -> MachineRecord:
-    records = inventory.records()
-    if len(records) == 1 and not records[0].shell_allowed:
-        return records[0]
-    candidates = []
-    unavailable = []
-    with waiting("Checking machines for shell access…"):
-        for record in records:
-            if record.shell_allowed:
-                try:
-                    if observe_machine(record) in {"running", "exited"}:
-                        candidates.append(record)
-                except MachineError:
-                    unavailable.append(record)
-    if unavailable and candidates:
-        names = ", ".join(record.name for record in unavailable)
-        raise MachineError(f"Could not check {names}. Specify the machine to open.")
-    if not candidates:
-        if unavailable:
-            names = ", ".join(record.name for record in unavailable)
-            raise MachineError(f"Could not check {names}. Run '{_command(ctx, 'ls')}'.")
-        raise MachineError(
-            f"No machine is ready to enter. Run '{_command(ctx, 'ls')}'."
-        )
-    return _choose_machine(
-        ctx, "shell", candidates, options=options, inventory=inventory
+def access_choices(
+    inventory: Inventory,
+    *,
+    terminal: bool,
+    eligible: Callable[[MachineRecord], bool],
+    admin: bool = False,
+) -> list[MachineChoice]:
+    errors = []
+    with waiting("Checking machine access…"):
+        choices = [
+            _access_choice(record, admin=admin, interactive=terminal)
+            if eligible(record)
+            else MachineChoice(
+                record, unavailable=f"Needs setup · {record.setup_detail}"
+            )
+            for record in inventory.records(errors=errors if terminal else None)
+        ]
+    choices.extend(
+        MachineChoice(None, unavailable=error, failed=True) for error in errors
     )
+    return choices
+
+
+def _choose_access(
+    ctx: typer.Context,
+    inventory: Inventory,
+    *,
+    login: bool = False,
+    admin: bool = False,
+    start: bool = False,
+    picker: MachinePicker,
+) -> MachineRecord:
+    terminal = _terminal()
+
+    def load():
+        return access_choices(
+            inventory,
+            terminal=terminal,
+            eligible=lambda record: (
+                record.shell_allowed and (not login or record.setup_complete)
+            ),
+            admin=admin,
+        )
+
+    choices = load()
+    if not choices:
+        raise MachineError(f"{_NO_MACHINES} Create one with: {_command(ctx, 'create')}")
+    if not terminal:
+        candidates = [row.record for row in choices if not row.unavailable]
+        failed = [row.record.name for row in choices if row.failed]
+        if failed:
+            raise MachineError(
+                f"Could not check {', '.join(failed)}. Specify the machine to open."
+            )
+        if not candidates:
+            if len(choices) == 1 and not choices[0].record.shell_allowed:
+                return choices[0].record
+            raise MachineError(
+                f"No machine is ready to enter. Run '{_command(ctx, 'ls')}'."
+            )
+        options = ("--admin",) if admin else ()
+        return _script_target(
+            ctx,
+            "shell",
+            candidates,
+            inventory=inventory,
+            options=("--start", *options) if start else options,
+        )
+    record = picker.pick(
+        inventory, load, allow_sole=True, require_unchanged=True, initial=choices
+    )
+    if record is None:
+        typer.echo("Cancelled.")
+        raise BackToMenu
+    return record
 
 
 def _delete_hetzner(
@@ -719,7 +990,8 @@ def _delete_hetzner(
     *,
     preview: bool,
     yes: bool,
-) -> None:
+    chosen: MachineRecord | None = None,
+) -> str | None:
     typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
     typer.echo(f"  Project     {deletion.root}")
     typer.echo(f"  Inventory   {deletion.root / '.asb'} · {deletion.inventory_id}")
@@ -749,9 +1021,8 @@ def _delete_hetzner(
         f"{action} {deletion.name} ({deletion.machine_id}) on Hetzner Cloud?",
         default=False,
     ):
-        typer.echo("Cancelled.")
-        return
-    typer.echo(_apply_deletion(inventory, deletion))
+        return "Cancelled."
+    return _apply_deletion(inventory, deletion, chosen=chosen)
 
 
 def _apply_deletion(
@@ -759,9 +1030,10 @@ def _apply_deletion(
     deletion: DeletionPlan | HetznerDeletionPlan,
     *,
     visual: bool = False,
+    chosen: MachineRecord | None = None,
 ) -> str:
     try:
-        delete_machine(inventory, deletion)
+        delete_machine(inventory, deletion, chosen=chosen)
     except MachineError as error:
         if isinstance(deletion, DeletionPlan):
             raise
@@ -779,10 +1051,59 @@ def _apply_deletion(
     return f"{result} {deletion.name}{suffix}."
 
 
-Selector = Annotated[
-    str | None,
-    typer.Argument(help="Machine name or ID.", autocompletion=_name_choices),
-]
+def _pick_permanent_deletion(inventory: Inventory) -> None:
+    plans: dict[str, DeletionPlan | HetznerDeletionPlan] = {}
+
+    def load():
+        plans.clear()
+        errors = []
+        choices = []
+        with waiting("Checking ownership and resources…"):
+            for record in inventory.records(errors=errors):
+                try:
+                    plan = plan_record_deletion(inventory, record)
+                except UncertainAllocationError as error:
+                    command = resume_command(error.record)
+                    reason = f"{error} Recover with: {command}"
+                    choices.append(
+                        MachineChoice(record, unavailable=reason, failed=True)
+                    )
+                    continue
+                except MachineError as error:
+                    choices.append(
+                        MachineChoice(record, unavailable=str(error), failed=True)
+                    )
+                    continue
+                if isinstance(plan, DeletionPlan):
+                    if plan.state == "paused":
+                        choices.append(
+                            MachineChoice(
+                                record, unavailable="Unpause the container first."
+                            )
+                        )
+                        continue
+                    state = plan.state
+                else:
+                    state = plan.server_state
+                plans[record.id] = plan
+                choices.append(MachineChoice(record, f"{state} · {record.id}"))
+        choices.extend(
+            MachineChoice(None, unavailable=error, failed=True) for error in errors
+        )
+        return choices
+
+    choices = load()
+    if not choices:
+        typer.echo(_NO_MACHINES)
+        return
+    picker = MachinePicker(
+        "Select a machine to delete", "Delete permanently", destructive=True
+    )
+    chosen = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    if chosen is None:
+        typer.echo("Cancelled.")
+        return
+    typer.echo(_apply_deletion(inventory, plans[chosen.id], chosen=chosen))
 
 
 @machine_app.command(cls=HelpCommand)
@@ -793,17 +1114,52 @@ def delete(
         bool, typer.Option("--plan", help="Preview deletion without changing anything.")
     ] = False,
     yes: Annotated[
-        bool, typer.Option("--yes", help="Confirm deletion using a stable ASB ID.")
+        bool,
+        typer.Option(
+            "-y", "--yes", help="Skip review with a stable ASB ID or a terminal choice."
+        ),
     ] = False,
 ) -> None:
     """Permanently delete a machine and its files."""
+    if selector is None and not plan and not yes:
+        return deletion_task(ctx).run()
+    _delete(ctx, selector, plan=plan, yes=yes)
+
+
+class _BackToMachinePicker(Exception):
+    """The operator backed out of the selected machine's review."""
+
+
+def deletion_task(ctx: typer.Context) -> Task:
+    picker = MachinePicker("Select a machine to delete", "Review")
+
+    def run() -> None:
+        while True:
+            try:
+                _delete(ctx, None, plan=False, yes=False, review_picker=picker)
+                return
+            except _BackToMachinePicker:
+                continue
+
+    return Task("Review deletion", "asb rm", run)
+
+
+def _delete(
+    ctx: typer.Context,
+    selector: str | None,
+    *,
+    plan: bool,
+    yes: bool,
+    review_picker: MachinePicker | None = None,
+) -> None:
     if plan and yes:
         raise typer.BadParameter("Use --plan by itself to preview deletion.")
-    if yes and (selector is None or not is_machine_id(selector)):
-        raise typer.BadParameter(
-            "--yes requires the stable ASB ID shown by 'machine ls --ids' or --plan. "
-            "Names can be reused."
-        )
+    requires_id = (
+        "--yes requires the stable ASB ID shown by 'machine ls --ids' or --plan. "
+        "Names can be reused."
+    )
+    if yes and not _terminal() and not is_machine_id(selector or ""):
+        raise typer.BadParameter(requires_id)
     if selector is None and not _terminal():
         raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
     if not plan and not yes and not _terminal():
@@ -815,28 +1171,43 @@ def delete(
         raise typer.Exit(2)
     with _report_error(), ExitStack() as screen:
         inventory = Inventory.discover(ctx.obj)
+        if yes and selector is None:
+            _pick_permanent_deletion(inventory)
+            return
+        correction = None
+        if selector is not None and not is_machine_id(selector):
+            correction = _suggest_correction(
+                inventory, selector, "Preview deletion" if plan else "Review deletion"
+            )
+            if correction is not None:
+                yes = False
+            elif yes:
+                raise typer.BadParameter(requires_id)
         visual = not plan and not yes and supports_interactive_screen()
         fd = screen.enter_context(interactive_screen()) if visual else None
         picked = selector is None
+        chosen = None
         if selector is None:
             records = inventory.records()
             if not records:
                 screen.close()
                 typer.echo(_NO_MACHINES)
                 return
-            if visual and len(records) > 1:
-                choice = choose_menu(
-                    "Select a machine to delete",
-                    [_machine_choice_label(item) for item in records],
-                    cancel_label="Cancel",
+            if len(records) == 1:
+                selector = records[0].qualified_id
+            else:
+                picker = review_picker or MachinePicker(
+                    "Select a machine to delete", "Preview" if plan else "Review"
                 )
-                if choice is None:
+                chosen = picker.pick(
+                    inventory,
+                    lambda: [MachineChoice(item) for item in inventory.records()],
+                )
+                if chosen is None:
                     screen.close()
                     typer.echo("Cancelled.")
-                    return
-                selector = records[choice].id
-            else:
-                selector = _choose_machine(ctx, "delete", records).id
+                    raise BackToMenu
+                selector = chosen.qualified_id
         if visual:
             draw_frame(
                 Console(),
@@ -848,7 +1219,11 @@ def delete(
                 output_size(),
             )
         try:
-            deletion = plan_deletion(inventory, selector, stable_id_only=yes or picked)
+            deletion = (
+                plan_record_deletion(inventory, correction)
+                if correction is not None
+                else plan_deletion(inventory, selector, stable_id_only=yes or picked)
+            )
         except UncertainAllocationError as error:
             command = resume_command(error.record)
             raise MachineError(f"{error}\nRecover with: {command}") from error
@@ -859,104 +1234,158 @@ def delete(
                 f"ASB machine {selector} is already absent from {inventory_path}."
             )
             return
-        if fd is not None:
-            if isinstance(deletion, DeletionPlan) and deletion.state == "paused":
-                screen.close()
-            else:
-                if not review_deletion(deletion, fd):
-                    screen.close()
-                    typer.echo("Cancelled.")
-                    return
-                draw_frame(
-                    Console(),
-                    [
-                        heading(deletion.name),
-                        Text(),
-                        Text("Applying and verifying cleanup…"),
-                    ],
-                    output_size(),
-                )
-                result = _apply_deletion(inventory, deletion, visual=True)
-                screen.close()
-                typer.echo(result)
-                return
-        if isinstance(deletion, HetznerDeletionPlan):
-            _delete_hetzner(inventory, deletion, preview=plan, yes=yes)
-            return
-        missing = deletion.state == "missing"
-        action = "Remove the inventory record for" if missing else "Permanently delete"
-        typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
-        typer.echo(f"  Project     {deletion.root}")
-        typer.echo(f"  Inventory   {deletion.root / '.asb'} · {deletion.inventory_id}")
-        typer.echo(
-            f"  Docker      {deletion.target.context} · {deletion.target.endpoint}"
-        )
-        typer.echo(f"  Engine      {deletion.target.daemon_id}")
-        typer.echo(f"  Container   {deletion.native_id}")
-        typer.echo(f"  State       {deletion.state}")
-        if missing:
-            typer.echo(
-                "  Impact      Removes the inventory record for the missing container."
+        try:
+            result = _review_deletion(
+                inventory,
+                screen,
+                fd,
+                deletion,
+                plan=plan,
+                yes=yes,
+                chosen=correction,
+                can_go_back=chosen is not None,
             )
-        else:
-            typer.echo(
-                "  Impact      Permanently removes the container writable layer and "
-                "all files inside it, including the agent home directory."
-            )
-            typer.echo(
-                "              Attached volumes and host bind-mounted files remain."
-            )
-            typer.echo(
-                "              A running container gets 10 seconds to stop, "
-                "then Docker terminates it."
-            )
-        if deletion.state == "paused":
-            command = shlex.join(
-                (
-                    "docker",
-                    "--context",
-                    deletion.target.context,
-                    "container",
-                    "unpause",
-                    deletion.native_id,
-                )
-            )
-            hint = f"Unpause this container before deleting it.\nRun {command}"
-            if plan:
-                typer.echo(f"Preview only. {hint}")
-                return
-            raise MachineError(f"Container is paused. Record preserved.\n{hint}")
-        if plan:
-            typer.echo(
-                "Preview only. A later delete resolves and checks its target again."
-            )
-            command = recovery_command(deletion, "delete", "--yes")
-            typer.echo(f"To delete, run {command}")
-            return
-        if not yes and not typer.confirm(
-            f"{action} {deletion.name} ({deletion.machine_id}), "
-            f"Docker container {deletion.native_id} on {deletion.target.context}?",
-            default=False,
-        ):
+        except BackToMenu:
             typer.echo("Cancelled.")
-            return
-        typer.echo(_apply_deletion(inventory, deletion))
+            raise
+        if result:
+            typer.echo(result)
 
 
-def _choose_status(
-    ctx: typer.Context, records: list[MachineRecord]
-) -> MachineRecord | None:
-    if len(records) > 1 and supports_interactive_screen():
-        choice = choose_menu(
-            "Inspect a machine",
-            [_machine_choice_label(record) for record in records],
-            cancel_label="Cancel",
+def _review_deletion(
+    inventory: Inventory,
+    screen: ExitStack,
+    fd: int | None,
+    deletion: DeletionPlan | HetznerDeletionPlan,
+    *,
+    plan: bool,
+    yes: bool,
+    chosen: MachineRecord | None = None,
+    can_go_back: bool = False,
+) -> str | None:
+    if fd is not None:
+        if isinstance(deletion, DeletionPlan) and deletion.state == "paused":
+            screen.close()
+        else:
+            approved = review_deletion(deletion, fd, can_go_back=can_go_back)
+            if not approved:
+                screen.close()
+                if approved is None and can_go_back:
+                    raise _BackToMachinePicker
+                raise BackToMenu
+            draw_frame(
+                Console(),
+                [
+                    heading(deletion.name),
+                    Text(),
+                    Text("Applying and verifying cleanup…"),
+                ],
+                output_size(),
+            )
+            result = _apply_deletion(inventory, deletion, visual=True, chosen=chosen)
+            screen.close()
+            return result
+    if isinstance(deletion, HetznerDeletionPlan):
+        return _delete_hetzner(
+            inventory, deletion, preview=plan, yes=yes, chosen=chosen
         )
-        return records[choice] if choice is not None else None
-    try:
-        return _choose_machine(ctx, "status", records)
-    except (typer.Abort, KeyboardInterrupt):
+    missing = deletion.state == "missing"
+    action = "Remove the inventory record for" if missing else "Permanently delete"
+    typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
+    typer.echo(f"  Project     {deletion.root}")
+    typer.echo(f"  Inventory   {deletion.root / '.asb'} · {deletion.inventory_id}")
+    typer.echo(f"  Docker      {deletion.target.context} · {deletion.target.endpoint}")
+    typer.echo(f"  Engine      {deletion.target.daemon_id}")
+    typer.echo(f"  Container   {deletion.native_id}")
+    typer.echo(f"  State       {deletion.state}")
+    if missing:
+        typer.echo(
+            "  Impact      Removes the inventory record for the missing container."
+        )
+    else:
+        typer.echo(
+            "  Impact      Permanently removes the container writable layer and "
+            "all files inside it, including the agent home directory."
+        )
+        typer.echo("              Attached volumes and host bind-mounted files remain.")
+        typer.echo(
+            "              A running container gets 10 seconds to stop, "
+            "then Docker terminates it."
+        )
+    if deletion.state == "paused":
+        command = shlex.join(
+            (
+                "docker",
+                "--context",
+                deletion.target.context,
+                "container",
+                "unpause",
+                deletion.native_id,
+            )
+        )
+        hint = f"Unpause this container before deleting it.\nRun {command}"
+        if plan:
+            typer.echo(f"Preview only. {hint}")
+            return
+        raise MachineError(f"Container is paused. Record preserved.\n{hint}")
+    if plan:
+        typer.echo("Preview only. A later delete resolves and checks its target again.")
+        command = recovery_command(deletion, "delete", "--yes")
+        typer.echo(f"To delete, run {command}")
+        return
+    if not yes and not typer.confirm(
+        f"{action} {deletion.name} ({deletion.machine_id}), "
+        f"Docker container {deletion.native_id} on {deletion.target.context}?",
+        default=False,
+    ):
+        return "Cancelled."
+    return _apply_deletion(inventory, deletion, chosen=chosen)
+
+
+def _choose_diagnostic(
+    ctx: typer.Context, inventory: Inventory, command: str, *, json_output: bool = False
+) -> MachineRecord | None:
+    picker = (
+        MachinePicker("Inspect a machine", "Inspect")
+        if command == "status"
+        else MachinePicker("Check a machine", "Check")
+    )
+
+    def load():
+        errors = []
+        choices = [
+            MachineChoice(
+                record,
+                assess(record).last_check
+                if record.setup_complete
+                else f"Incomplete ({record.step})",
+            )
+            for record in inventory.records(errors=errors)
+        ]
+        choices.extend(
+            MachineChoice(None, unavailable=error, failed=True) for error in errors
+        )
+        return choices
+
+    choices = load()
+    if not choices:
+        if command == "doctor":
+            command = _command(ctx, "create")
+            raise MachineError(f"{_NO_MACHINES} Create one with: {command}")
+        _empty_inventory(ctx)
         return None
+    if (
+        json_output
+        and not sys.stderr.isatty()
+        and (len(choices) > 1 or choices[0].failed)
+    ):
+        raise typer.BadParameter(
+            "Provide a machine name or ID when stderr is redirected."
+        )
+    record = picker.pick(inventory, load, allow_sole=True, initial=choices)
+    if record is None:
+        typer.echo("Cancelled.")
+    return record
 
 
 @machine_app.command(cls=HelpCommand)
@@ -964,11 +1393,13 @@ def status(
     ctx: typer.Context,
     selector: Selector = None,
     json_output: Annotated[
-        bool, typer.Option("--json", help="Print machine status as JSON.")
+        bool, typer.Option("-j", "--json", help="Print machine status as JSON.")
     ] = False,
     details: Annotated[
         bool,
-        typer.Option("--details", help="Include IDs, local times and infrastructure."),
+        typer.Option(
+            "-d", "--details", help="Include IDs, local times and infrastructure."
+        ),
     ] = False,
 ) -> None:
     """Show provider state, setup progress, last readiness and live OpenClaw health.
@@ -983,22 +1414,14 @@ def status(
         inventory = Inventory.discover(ctx.obj)
         if selector is None:
             with redirect_stdout(sys.stderr) if json_output else nullcontext():
-                records = inventory.records()
-                if not records:
-                    _empty_inventory(ctx)
-                    return
-                if len(records) > 1 and json_output and not sys.stderr.isatty():
-                    raise typer.BadParameter(
-                        "Provide a machine name or ID when stderr is redirected."
-                    )
-                record = _choose_status(ctx, records)
+                record = _choose_diagnostic(
+                    ctx, inventory, "status", json_output=json_output
+                )
                 if record is None:
-                    typer.echo("Cancelled.")
                     return
-                if len(records) > 1:
-                    record = inventory.resolve(record.qualified_id)
         else:
-            record = inventory.resolve(selector)
+            with redirect_stdout(sys.stderr) if json_output else nullcontext():
+                record, _ = resolve_target(inventory, selector, "Inspect a machine")
         if not json_output and (sys.stdout.isatty() or details):
             show_status(
                 record,
@@ -1077,100 +1500,184 @@ def _open_machine_shell(
         raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
 
 
+def confirm_machine_start(question: str, action: str) -> bool:
+    if supports_interactive_screen():
+        return (
+            choose_menu(question, (action, "Cancel"), selected=1, cancel_label="Cancel")
+            == 0
+        )
+    return typer.confirm(question, default=False)
+
+
+def _authorize_start(
+    record: MachineRecord,
+    *,
+    command: str,
+    start: bool,
+    admin: bool = False,
+) -> bool:
+    if start:
+        return True
+    with waiting(f"Checking power for {record.name}…"):
+        state = observe_machine(record)
+    if state not in ("exited", "created", "off"):
+        return False
+    if not _terminal():
+        options = ("--admin",) if admin else ()
+        retry = recovery_command(record, command, "--start", *options)
+        raise MachineError(f"{record.name} is stopped. To start it, run: {retry}")
+    intent = "open an admin shell" if admin else "open a shell"
+    if command == "codex-login":
+        intent = "sign in to Codex"
+    if not confirm_machine_start(
+        f"Start {record.name} and {intent}?", "Start and connect"
+    ):
+        typer.echo("Cancelled.")
+        raise BackToMenu
+    return True
+
+
+def _access_picker(*, login: bool, admin: bool = False) -> MachinePicker:
+    if login:
+        return MachinePicker("Sign in to Codex", "Sign in")
+    return MachinePicker("Open admin shell" if admin else "Open agent shell", "Open")
+
+
+def _pick_and_connect(
+    ctx: typer.Context,
+    inventory: Inventory,
+    picker: MachinePicker,
+    *,
+    login: bool = False,
+    admin: bool = False,
+    start: bool = False,
+) -> int:
+    while True:
+        record = _choose_access(
+            ctx, inventory, login=login, admin=admin, start=start, picker=picker
+        )
+        try:
+            return _access(record, start=start, login=login, admin=admin)
+        except BackToMenu:
+            if picker.selected_id is None:
+                raise
+
+
+def access_task(ctx: typer.Context, *, login: bool = False) -> Task:
+    picker = _access_picker(login=login)
+
+    def run() -> None:
+        with _report_error():
+            code = _pick_and_connect(
+                ctx, Inventory.discover(ctx.obj), picker, login=login
+            )
+        if code:
+            action = "Codex sign-in" if login else "Shell"
+            typer.echo(f"{action} exited with status {code}.", err=True)
+            raise typer.Exit(code)
+
+    return Task(picker.title, "asb m login" if login else "asb sh", run)
+
+
 @machine_app.command(cls=HelpCommand)
 def shell(
     ctx: typer.Context,
     selector: Selector = None,
     start: Annotated[
-        bool, typer.Option("--start", help="Start a stopped machine.")
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
     admin: Annotated[
         bool,
         typer.Option(
-            "--admin", help="Sign in as Hetzner admin or Docker container root."
+            "-a", "--admin", help="Sign in as Hetzner admin or Docker container root."
         ),
     ] = False,
 ) -> None:
     """Open an agent shell in a machine."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
-        options = ("--admin",) if admin else ()
-        record = (
-            inventory.resolve(selector)
-            if selector is not None
-            else _choose_shell(
-                ctx, inventory, options=("--start", *options) if start else options
+        if selector is not None:
+            record, corrected = resolve_target(
+                inventory, selector, "Open admin shell" if admin else "Open agent shell"
             )
-        )
-        _check_reboot(record)
-        if not record.shell_allowed:
-            action = _setup_action(record)
-            raise MachineError(
-                f"{record.name} needs setup. {record.setup_detail}\n{action}"
-            )
-        terminal = _terminal()
-        needs_start = False
-        if record.backend == "docker" and not start:
-            with waiting(f"Checking power for {record.name}…"):
-                needs_start = observe_machine(record) == "exited"
-        if needs_start:
-            if not terminal:
-                command = recovery_command(record, "shell", "--start", *options)
-                raise MachineError(
-                    f"{record.name} is stopped. To start it, run: {command}"
-                )
-            shell_description = "an admin shell" if admin else "a shell"
-            question = f"Start {record.name} and open {shell_description}?"
-            if supports_interactive_screen():
-                start = (
-                    choose_menu(
-                        question,
-                        ("Start and connect", "Cancel"),
-                        selected=1,
-                        cancel_label="Cancel",
-                    )
-                    == 0
-                )
-            else:
-                start = typer.confirm(question, default=False)
-            if not start:
-                typer.echo("Cancelled.")
-                return
-        if admin:
-            role = "admin" if record.backend == "hetzner" else "container root"
-            typer.echo(f"Opening an admin shell on {record.name} as {role}.", err=True)
-        code = _open_machine_shell(record, start=start, terminal=terminal, admin=admin)
+            if corrected:
+                start = False
+            code = _access(record, start=start, admin=admin)
+        else:
+            picker = _access_picker(login=False, admin=admin)
+            code = _pick_and_connect(ctx, inventory, picker, admin=admin, start=start)
     raise typer.Exit(code)
 
 
 @machine_app.command("codex-login", cls=HelpCommand)
 def codex_login(
     ctx: typer.Context,
-    selector: Annotated[str, typer.Argument(help="Machine name or stable ASB ID.")],
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
 ) -> None:
     """Sign in to Codex on a furnished machine using the device flow."""
     with _report_error():
+        if selector is None and not _terminal():
+            raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
         inventory = Inventory.discover(ctx.obj)
-        record = inventory.resolve(selector)
-        _check_reboot(record)
-        if not record.setup_complete:
-            action = _setup_action(record)
-            raise MachineError(f"Finish furnishing {record.name} first. {action}")
-        codex = (
-            "/home/agent/.local/bin/codex" if record.backend == "hetzner" else "codex"
+        if selector is not None:
+            record, corrected = resolve_target(inventory, selector, "Sign in to Codex")
+            if corrected:
+                start = False
+            code = _access(record, start=start, login=True)
+        else:
+            picker = _access_picker(login=True)
+            code = _pick_and_connect(ctx, inventory, picker, login=True, start=start)
+    raise typer.Exit(code)
+
+
+def _access(
+    record: MachineRecord,
+    *,
+    start: bool,
+    admin: bool = False,
+    login: bool = False,
+) -> int:
+    _check_reboot(record)
+    if login and (not record.setup_complete or not record.shell_allowed):
+        action = _setup_action(record)
+        raise MachineError(f"Finish furnishing {record.name} first. {action}")
+    if not record.shell_allowed:
+        action = _setup_action(record)
+        raise MachineError(
+            f"{record.name} needs setup. {record.setup_detail}\n{action}"
         )
-        try:
-            code = run_machine_command(
+    start = _authorize_start(
+        record,
+        command="codex-login" if login else "shell",
+        start=start,
+        admin=admin,
+    )
+    if not login:
+        if admin:
+            role = "admin" if record.backend == "hetzner" else "container root"
+            typer.echo(f"Opening an admin shell on {record.name} as {role}.", err=True)
+        return _open_machine_shell(
+            record, start=start, terminal=_terminal(), admin=admin
+        )
+    codex = "/home/agent/.local/bin/codex" if record.backend == "hetzner" else "codex"
+    target = MachineChoice(record).label
+    typer.echo(f"Sign in to Codex as {record.shell_user} on {target}", err=True)
+    try:
+        with waiting(f"Connecting to {record.name}…") as stop:
+            return run_machine_command(
                 record,
                 (codex, "login", "--device-auth"),
-                start=False,
+                start=start,
                 terminal=_terminal(),
+                run=terminal_runner(stop),
             )
-        except GuestSSHIdentityError as error:
-            raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
-        except GuestSSHError as error:
-            raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
-    raise typer.Exit(code)
+    except GuestSSHIdentityError as error:
+        raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
+    except GuestSSHError as error:
+        raise MachineError(f"{error}\n{SSH_RECOVERY}") from error
 
 
 @machine_app.command(cls=HelpCommand)
@@ -1178,22 +1685,37 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
     """Check a machine's readiness."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
-        if selector is None:
+        guided = selector is None and _terminal()
+        if guided:
+            record = _choose_diagnostic(ctx, inventory, "doctor")
+            if record is None:
+                return
+        elif selector is None:
             records = inventory.records()
             if not records:
                 command = _command(ctx, "create")
                 raise MachineError(f"{_NO_MACHINES} Create one with: {command}")
-            record = _choose_machine(ctx, "doctor", records)
+            record = _script_target(ctx, "doctor", records, inventory=inventory)
         else:
-            record = inventory.resolve(selector)
-        with waiting(f"Checking readiness for {record.name}…"):
-            diagnosis = doctor_machine(
-                inventory, record.qualified_id, stable_id_only=True
-            )
-        if record.backend == "hetzner" and (
-            "setup" in diagnosis.recovery or "reboot" in diagnosis.recovery
-        ):
-            record = inventory.resolve(record.qualified_id)
+            record, guided = resolve_target(inventory, selector, "Check readiness")
+        _check_readiness(inventory, record, guided=guided)
+
+
+def _check_readiness(
+    inventory: Inventory, record: MachineRecord, *, guided: bool
+) -> None:
+    with waiting(f"Checking readiness for {record.name}…"):
+        diagnosis = doctor_machine(
+            inventory, record if guided else record.qualified_id, stable_id_only=True
+        )
+    if record.backend == "hetzner" and (
+        "setup" in diagnosis.recovery or "reboot" in diagnosis.recovery
+    ):
+        record = (
+            inventory.recheck(record)
+            if guided
+            else inventory.resolve(record.qualified_id)
+        )
     typer.echo(f"Readiness checks for {record.name}")
     for check in diagnosis.checks:
         result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
@@ -1220,10 +1742,94 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
         runtime = diagnosis.openclaw
         if runtime and (runtime.interrupted or runtime.gateway == "unhealthy"):
-            command = gateway_command(record, runtime)
             if runtime.gateway == "unhealthy":
-                typer.echo(f"Inspect OpenClaw logs with: {command}", err=True)
-                command = recovery_command(record, "install")
+                logs = recovery_command(record, "logs")
+                typer.echo(f"Inspect OpenClaw logs with: {logs}", err=True)
+            command = recovery_command(record, "install", "--resume")
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")
+
+
+def _dashboard_action(
+    inventory: Inventory,
+    action: str,
+    record: MachineRecord,
+    runtime: OpenClawStatus | None,
+) -> str | None:
+    """Return a dashboard notice, or None to keep the printed result visible."""
+    record = inventory.recheck(record, require_unchanged=True)
+    if action in ("install", "recover", "change", "inspect", "logs"):
+        from asb.openclaw_cli import dashboard_gateway
+
+        return dashboard_gateway(record, action, runtime)
+    if action == "delete":
+        with waiting("Checking ownership and resources…"):
+            deletion = plan_record_deletion(inventory, record)
+        with ExitStack() as screen:
+            fd = (
+                screen.enter_context(interactive_screen())
+                if supports_interactive_screen()
+                else None
+            )
+            return _review_deletion(
+                inventory,
+                screen,
+                fd,
+                deletion,
+                plan=False,
+                yes=False,
+                chosen=record,
+            )
+    if action in ("shell", "admin", "login"):
+        code = _access(
+            record,
+            start=False,
+            admin=action == "admin",
+            login=action == "login",
+        )
+        if action == "login":
+            if code:
+                typer.echo(f"Codex sign-in exited with status {code}.", err=True)
+            return None
+        role = "admin" if action == "admin" else "agent"
+        notice = f"Disconnected from {role} shell."
+        if code:
+            notice += f" Shell exited with status {code}."
+        return notice
+    if action == "status":
+        show_status(
+            record,
+            details=False,
+            ambiguous=inventory.display_selector(record) != record.name,
+        )
+    if action == "doctor":
+        _check_readiness(inventory, record, guided=True)
+    if action == "resume":
+        state = observe_machine(record)
+        start = state in ("exited", "created") or (
+            state == "missing" and record.step == "intent" and not record.hetzner
+        )
+        if start:
+            if not confirm_machine_start(
+                f"Start {record.name} and resume setup?", "Start and resume"
+            ):
+                return "Cancelled."
+        elif state != "running":
+            raise MachineError(f"Power changed for {record.name}. Check its status.")
+        visual = supports_interactive_screen()
+        title = f"Setting up {record.backend.capitalize()} machine · {record.name}"
+        try:
+            with (
+                interactive_screen() if visual else nullcontext(),
+                setup_display(False, screen_title=title) as progress,
+            ):
+                resumed = resume_machine(inventory, record, progress, allow_start=start)
+                if not resumed.setup_complete or assess(resumed).readiness != "ready":
+                    raise ProvisionError(
+                        resumed, "Guest readiness could not be verified."
+                    )
+        except ProvisionError as error:
+            _show_setup_error(error, None, visual=visual)
+            return None
+        return f"{record.name} is ready."

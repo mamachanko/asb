@@ -1,6 +1,7 @@
 import os
 import select
-from dataclasses import replace
+import sys
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import StrEnum
 from itertools import zip_longest
@@ -12,6 +13,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from asb.create_runtime import CancelCreation, confirm_step
 from asb.hetzner import (
     Offer,
     PublicNetwork,
@@ -92,7 +94,7 @@ def _select_text_offer(
         f"Recommended: {_location(offer)} · {offer.server_type}"
         f" · {offer.total_monthly:.2f} {offer.currency}/month"
     )
-    return offer if typer.confirm("Review this offer?", default=True) else None
+    return offer if confirm_step("Review this offer?") else None
 
 
 _KEY_HELP = (
@@ -127,7 +129,7 @@ def _agent_key_frame(
 ) -> tuple[list[Text], dict[int, int]]:
     width, height = size
     lines = [heading("Choose an SSH key")]
-    footer = hints(("↑↓", "Move"), ("Enter", "Select"), ("Esc", "Cancel"))
+    footer = hints(("↑↓", "Move"), ("Enter", "Select"), ("Esc", "Back"))
     roomy = height >= 16
     if roomy:
         lines.append(Text())
@@ -152,7 +154,7 @@ def _agent_key_frame(
         return [
             heading("Choose an SSH key"),
             Text("Enlarge terminal to select a key.", WARN),
-            hints(("Esc", "Cancel")),
+            hints(("Esc", "Back")),
         ][: max(1, height - 1)], {}
     first = min(max(0, selected - visible // 2), max(0, len(keys) - visible))
     hits = {}
@@ -188,7 +190,17 @@ def _agent_key_frame(
     return lines, hits
 
 
-def _pick_agent_key(keys: list[OperatorKey]) -> OperatorKey | None:
+def _pick_agent_key(
+    keys: list[OperatorKey], previous: OperatorKey | None
+) -> OperatorKey | None:
+    selected = next(
+        (
+            i
+            for i, key in enumerate(keys)
+            if previous and key.fingerprint == previous.fingerprint
+        ),
+        0,
+    )
     if not supports_interactive_screen():
         typer.echo(_KEY_ORIGIN)
         typer.echo(_KEY_HELP)
@@ -197,53 +209,50 @@ def _pick_agent_key(keys: list[OperatorKey]) -> OperatorKey | None:
             typer.echo(f"{number}. {_key_label(key)} · {key.fingerprint}")
         choices = {str(number): key for number, key in enumerate(keys, 1)}
         while True:
-            answer = typer.prompt("Choose an SSH key (number or q to cancel)").strip()
-            if answer.lower() == "q":
+            answer = typer.prompt(
+                "Choose an SSH key (number, b to go back, q to cancel)",
+                default=str(selected + 1),
+            ).strip()
+            if answer.lower() in {"q", "cancel"}:
+                raise CancelCreation
+            if answer.lower() in {"b", "back"}:
                 return None
             if answer in choices:
                 return choices[answer]
 
     console = Console(force_terminal=True)
-    selected = 0
-    try:
-        with interactive_screen() as fd:
-            clear_screen_input(fd)
-            while True:
-                size = output_size()
-                lines, hits = _agent_key_frame(size, keys, selected)
-                draw_frame(console, lines, size)
-                event = read_frame_event(fd, size)
-                if event == "cancel":
-                    return None
-                if event == "activate" and hits:
-                    return keys[selected]
-                if (
-                    isinstance(event, Click)
-                    and event.y in hits
-                    and output_size() == size
-                ):
-                    return keys[hits[event.y]]
-                if event in ("up", "previous"):
-                    selected = max(0, selected - 1)
-                if event in ("down", "next"):
-                    selected = min(len(keys) - 1, selected + 1)
-    except KeyboardInterrupt:
-        return None
+    with interactive_screen() as fd:
+        clear_screen_input(fd)
+        while True:
+            size = output_size()
+            lines, hits = _agent_key_frame(size, keys, selected)
+            draw_frame(console, lines, size)
+            event = read_frame_event(fd, size)
+            if event == "cancel":
+                return None
+            if event == "activate" and hits:
+                return keys[selected]
+            if isinstance(event, Click) and event.y in hits and output_size() == size:
+                return keys[hits[event.y]]
+            if event in ("up", "previous"):
+                selected = max(0, selected - 1)
+            if event in ("down", "next"):
+                selected = min(len(keys) - 1, selected + 1)
 
 
-def _select_operator_key(name: str, path: Path | None) -> OperatorKey | None:
+def _operator_keys(name: str, path: Path | None) -> list[OperatorKey]:
     if path is not None:
-        return load_operator_key(path)
+        return [load_operator_key(path)]
     keys = agent_keys(configured_agent(name))
     if not keys:
         try:
-            return load_operator_key(None)
+            return [load_operator_key(None)]
         except MachineError as error:
             raise MachineError(
                 "No usable keys in the local OpenSSH agent or the fallback file "
                 "id_ed25519.pub. Unlock your agent or pass --ssh-key with a public key."
             ) from error
-    return keys[0] if len(keys) == 1 else _pick_agent_key(keys)
+    return keys
 
 
 def _review(
@@ -299,19 +308,28 @@ class _ReviewAction(StrEnum):
     cancel = "Cancel"
 
 
-def _decision() -> _ReviewAction:
+def _decision() -> _ReviewAction | None:
+    if sys.stdin.isatty():
+        if os.name != "posix":
+            raise MachineError("Purchase confirmation requires a POSIX terminal.")
+        typer.echo("Wait for the prompt. ASB discards early replies to avoid charges.")
+        fd = sys.stdin.fileno()
+        clear_screen_input(fd)
+        while select.select([fd], [], [], _REVIEW_QUIET_SECONDS)[0]:
+            clear_screen_input(fd)
+        clear_screen_input(fd)
     choices = {
         "y": _ReviewAction.create,
         "yes": _ReviewAction.create,
-        "b": _ReviewAction.change,
-        "back": _ReviewAction.change,
+        "b": None,
+        "back": None,
         "n": _ReviewAction.cancel,
         "no": _ReviewAction.cancel,
     }
     while True:
         reply = (
             typer.prompt(
-                "Create machine? (y/N, b to change offer)",
+                "Create machine? (y/N, b to go back, n to cancel)",
                 default="n",
                 show_default=False,
             )
@@ -475,7 +493,7 @@ def _review_frame(
         lines.extend(
             [
                 Text("Enlarge terminal to review all charges.", WARN),
-                hints(("Esc", "Cancel")),
+                hints(("Esc", "Back")),
             ]
         )
         return lines[: max(1, height - 1)], [], False
@@ -490,7 +508,7 @@ def _review_frame(
     if spare >= 5:
         lines.append(Text())
     if quiet:
-        lines.append(hints(("Tab", "Move"), ("Enter", "Select"), ("Esc", "Cancel")))
+        lines.append(hints(("Tab", "Move"), ("Enter", "Select"), ("Esc", "Back")))
     else:
         lines.append(Text("Release Enter for 1s to prevent accidental charges.", WARN))
     return lines, hits, quiet
@@ -504,7 +522,7 @@ def _screen_review(
     key: OperatorKey,
     *,
     explicit: bool,
-) -> _ReviewAction:
+) -> _ReviewAction | None:
     console = Console(force_terminal=True)
     actions = list(_ReviewAction)
     focused = 0
@@ -514,6 +532,8 @@ def _screen_review(
     ready_at = None
     while True:
         size = output_size()
+        if rendered is not None and size != rendered[0]:
+            ready_at = None
         remaining = (
             _REVIEW_QUIET_SECONDS
             if ready_at is None
@@ -543,7 +563,7 @@ def _screen_review(
             continue
         event = read_event(fd)
         if event == "cancel":
-            return _ReviewAction.cancel
+            return None
         if output_size() != size or not hits:
             ready_at = rendered = None
             continue
@@ -571,6 +591,47 @@ def _screen_review(
             ready_at = monotonic() + _REVIEW_QUIET_SECONDS
 
 
+@dataclass
+class HetznerChoices:
+    picker: OfferPicker | None = None
+    key: OperatorKey | None = None
+    sold_out: set[tuple[str, str]] = field(default_factory=set)
+
+
+def _review_with_key(
+    inventory: Inventory,
+    name: str,
+    offer: Offer,
+    network: PublicNetwork,
+    ssh_key: Path | None,
+    choices: HetznerChoices,
+) -> OperatorKey | None:
+    _screen_status("Finding local SSH keys")
+    if ssh_key is not None and choices.key is not None:
+        keys = [choices.key]
+    else:
+        keys = _operator_keys(name, ssh_key)
+    fd = current_screen_fd()
+    while True:
+        key = keys[0] if len(keys) == 1 else _pick_agent_key(keys, choices.key)
+        if key is None:
+            return None
+        choices.key = key
+        if fd is None:
+            _review(inventory, name, offer, network, key, explicit=ssh_key is not None)
+            decision = _decision()
+        else:
+            decision = _screen_review(
+                fd, name, offer, network, key, explicit=ssh_key is not None
+            )
+        if decision == _ReviewAction.cancel:
+            raise CancelCreation
+        if decision == _ReviewAction.create:
+            return key
+        if decision == _ReviewAction.change or len(keys) == 1:
+            return None
+
+
 def create_hetzner(
     inventory: Inventory,
     name: str,
@@ -580,15 +641,15 @@ def create_hetzner(
     network: PublicNetwork,
     verbose: bool,
     token: str,
-    initial_catalog: list[Offer] | None = None,
+    initial_catalog: list[Offer] | None,
+    choices: HetznerChoices,
+    can_go_back: bool,
 ) -> MachineRecord | None:
     if name.endswith("-"):
         raise MachineError("A Hetzner machine name must end with a letter or digit.")
     if not network.ipv4 and not network.ipv6:
         raise MachineError("Choose at least one public IP family for SSH.")
-    screen_fd = current_screen_fd()
-
-    sold_out: set[tuple[str, str]] = set()
+    sold_out = choices.sold_out
 
     def refresh_catalog(*, explicit: bool = False) -> list[Offer]:
         nonlocal offers
@@ -613,7 +674,7 @@ def create_hetzner(
             None,
         )
 
-    if initial_catalog is None:
+    if initial_catalog is None or sold_out:
         _screen_status("Loading Hetzner offers")
         offers = refresh_catalog()
     else:
@@ -623,16 +684,17 @@ def create_hetzner(
         typer.echo("Preview only. Open a terminal to confirm a purchase.")
         return
     selected = None
-    key = None
     notice = ""
-    picker = (
-        OfferPicker(
+    picker = choices.picker
+    if picker is not None:
+        picker.reload_catalog = lambda: refresh_catalog(explicit=True)
+        picker.refresh(offers)
+    elif supports_interactive_screen():
+        picker = choices.picker = OfferPicker(
             offers,
             reload_catalog=lambda: refresh_catalog(explicit=True),
+            can_go_back=can_go_back,
         )
-        if supports_interactive_screen()
-        else None
-    )
     while True:
         offer = (
             picker.pick()
@@ -640,23 +702,10 @@ def create_hetzner(
             else _select_text_offer(offers, selected, notice=notice)
         )
         if offer is None:
-            break
+            return None
         notice = ""
+        key = _review_with_key(inventory, name, offer, network, ssh_key, choices)
         if key is None:
-            _screen_status("Finding local SSH keys")
-            key = _select_operator_key(name, ssh_key)
-            if key is None:
-                break
-        if screen_fd is None:
-            _review(inventory, name, offer, network, key, explicit=ssh_key is not None)
-            decision = _decision()
-        else:
-            decision = _screen_review(
-                screen_fd, name, offer, network, key, explicit=ssh_key is not None
-            )
-        if decision == _ReviewAction.cancel:
-            break
-        if decision == _ReviewAction.change:
             selected = offer
             continue
         _screen_status("Checking the reviewed quote")
@@ -683,8 +732,6 @@ def create_hetzner(
             selected = refresh_reviewed_offer(offer)
             if picker is not None:
                 picker.refresh(offers, notice=notice)
-    if screen_fd is None:
-        typer.echo("Cancelled.")
 
 
 def show_allocation(record: MachineRecord) -> None:

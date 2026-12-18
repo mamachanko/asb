@@ -53,6 +53,18 @@ class MachineError(Exception):
     """A machine operation could not be completed safely."""
 
 
+class MachineNotFound(MachineError):
+    """No record matches the supplied selector."""
+
+
+class MachineBusy(MachineError):
+    """Another operation already holds the inventory or machine lock."""
+
+
+class SelectionChanged(MachineError):
+    """The selected local record no longer identifies the same machine."""
+
+
 @dataclass(frozen=True)
 class QualifiedMachineID:
     inventory_id: str
@@ -219,6 +231,30 @@ class MachineRecord:
     error: str | None = None
     hetzner: HetznerAllocation | None = None
 
+    def same_target(self, other: "MachineRecord") -> bool:
+        return (
+            self.root == other.root
+            and self.inventory_id == other.inventory_id
+            and self.id == other.id
+            and self.backend == other.backend
+            and self.context == other.context
+            and self.endpoint == other.endpoint
+            and self.daemon_id == other.daemon_id
+            and self.provider_id == other.provider_id
+            and self.baseline == other.baseline
+            and (
+                self.hetzner is None
+                or (
+                    other.hetzner is not None
+                    and self.hetzner.address == other.hetzner.address
+                    and self.hetzner.firewall_id == other.hetzner.firewall_id
+                    and self.hetzner.host_public_key == other.hetzner.host_public_key
+                    and self.hetzner.ssh_key_fingerprint
+                    == other.hetzner.ssh_key_fingerprint
+                )
+            )
+        )
+
     @property
     def target(self) -> DockerTarget:
         if self.backend != "docker" or self.daemon_id is None or self.endpoint is None:
@@ -258,6 +294,10 @@ class MachineRecord:
     @property
     def shell_allowed(self) -> bool:
         return self.provisioned and not self.reboot_pending
+
+    @property
+    def openclaw_install_allowed(self) -> bool:
+        return self.shell_allowed and (self.backend == "hetzner" or self.setup_complete)
 
     @property
     def setup_complete(self) -> bool:
@@ -398,7 +438,7 @@ def _lock(path: Path, operation: str):
             except BlockingIOError as exc:
                 stream.seek(0)
                 owner = stream.read().strip() or "another operation"
-                raise MachineError(
+                raise MachineBusy(
                     f"Machine inventory is busy: {owner}. Wait for it to finish."
                 ) from exc
             try:
@@ -435,7 +475,7 @@ class Inventory:
             raise MachineError("Invalid machine ID.")
         return self.root / ".asb" / "machines" / f"{machine_id}.json"
 
-    def records(self) -> list[MachineRecord]:
+    def records(self, *, errors: list[str] | None = None) -> list[MachineRecord]:
         directory = self.root / ".asb" / "machines"
         try:
             paths = sorted(
@@ -480,10 +520,30 @@ class Inventory:
                     raise ValueError("invalid machine identity or state")
                 records.append(record)
             except (OSError, ValueError, TypeError) as exc:
-                raise MachineError(f"Cannot read machine record {path}: {exc}") from exc
+                if errors is None:
+                    raise MachineError(
+                        f"Cannot read machine record {path}: {exc}"
+                    ) from exc
+                errors.append(f"Cannot read {path.name}: {exc}")
         if len({record.name for record in records}) != len(records):
             raise MachineError("Inventory contains duplicate machine names.")
         return records
+
+    def identity(self) -> str:
+        return _read_inventory_identity(self.root / ".asb" / "inventory.json")
+
+    def recheck(
+        self, chosen: MachineRecord, *, require_unchanged: bool = False
+    ) -> MachineRecord:
+        _verify_inventory(self, chosen.inventory_id)
+        for record in self.records(errors=[]):
+            if record.same_target(chosen) and (
+                not require_unchanged or record == chosen
+            ):
+                return record
+        raise SelectionChanged(
+            f"Selection changed for {chosen.id}. Choose a machine again."
+        )
 
     @contextmanager
     def reserve(self, name: str, make_record: Callable[[str, str], MachineRecord]):
@@ -504,12 +564,25 @@ class Inventory:
 
     @contextmanager
     def locked_record(
-        self, selector: str, operation: str, *, stable_id_only: bool = False
+        self,
+        selector: str | MachineRecord,
+        operation: str,
+        *,
+        stable_id_only: bool = False,
     ):
+        if isinstance(selector, MachineRecord):
+            with _machine_lock(selector, operation):
+                yield self.recheck(selector, require_unchanged=True)
+            return
         initial = self.resolve(selector, stable_id_only=stable_id_only)
         with _machine_lock(initial, operation):
             record = self.resolve(initial.qualified_id)
             yield record
+
+    def require_unchanged(self, record: MachineRecord) -> None:
+        _verify_inventory(self, record.inventory_id)
+        if self.resolve(record.id, stable_id_only=True) != record:
+            raise MachineError("Machine record changed. Select the machine again.")
 
     def matches(self, selector: str, *, stable_id_only: bool) -> list[MachineRecord]:
         if ":" in selector:
@@ -530,12 +603,18 @@ class Inventory:
     def resolve(self, selector: str, *, stable_id_only: bool = False) -> MachineRecord:
         matches = self.matches(selector, stable_id_only=stable_id_only)
         if len(matches) != 1:
-            raise MachineError(f"No unique recorded machine matches {selector!r}.")
+            error = MachineError if matches else MachineNotFound
+            raise error(f"No unique recorded machine matches {selector!r}.")
         return matches[0]
 
     def display_selector(self, record: MachineRecord) -> str:
         """Prefer the name for interactive labels and examples when unambiguous."""
-        others = [other for other in self.records() if other.id != record.id]
+        errors = []
+        others = [
+            other for other in self.records(errors=errors) if other.id != record.id
+        ]
+        if errors:
+            return record.qualified_id
         if not any(other.id == record.name for other in others):
             return record.name
         if not any(other.name == record.id for other in others):
@@ -896,7 +975,7 @@ def _read_inventory_identity(path: Path) -> str:
 
 
 def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
-    identity = _read_inventory_identity(inventory.root / ".asb" / "inventory.json")
+    identity = inventory.identity()
     if identity != inventory_id:
         raise MachineError("Inventory identity changed.")
 
@@ -920,7 +999,12 @@ def plan_deletion(
             "Use 'asb machine ls' to find an ASB name or stable ID. "
             "Unmanaged Docker names cannot be deleted with ASB."
         )
-    record = matches[0]
+    return plan_record_deletion(inventory, matches[0])
+
+
+def plan_record_deletion(
+    inventory: Inventory, record: MachineRecord
+) -> "DeletionPlan | HetznerDeletionPlan":
     _verify_inventory(inventory, record.inventory_id)
     if record.backend == "hetzner":
         from asb.hetzner_delete import plan_hetzner_deletion
@@ -945,21 +1029,21 @@ def plan_deletion(
 
 
 def delete_machine(
-    inventory: Inventory, plan: "DeletionPlan | HetznerDeletionPlan"
+    inventory: Inventory,
+    plan: "DeletionPlan | HetznerDeletionPlan",
+    *,
+    chosen: MachineRecord | None = None,
 ) -> None:
     if inventory.root != plan.root:
         raise MachineError("Deletion project changed; preview and confirm again.")
-    initial = next(
+    initial = chosen or next(
         (item for item in inventory.records() if item.id == plan.machine_id), None
     )
     if initial is None:
         raise MachineError("Machine record disappeared; preview and confirm again.")
-    with _machine_lock(initial, "delete"):
-        record = next(
-            (item for item in inventory.records() if item.id == plan.machine_id), None
-        )
-        if record is None:
-            raise MachineError("Machine record disappeared; preview and confirm again.")
+    if initial.id != plan.machine_id or initial.root != plan.root:
+        raise MachineError("Machine selection changed; preview and confirm again.")
+    with inventory.locked_record(initial, "delete") as record:
         if not isinstance(plan, DeletionPlan):
             from asb.hetzner_delete import delete_hetzner
 
@@ -977,8 +1061,10 @@ def delete_machine(
             raise MachineError("Machine record changed; preview and confirm again.")
         _verify_inventory(inventory, plan.inventory_id)
         info = _inspect(record)
-        if info is not None and (
-            info["Id"] != plan.native_id or plan.state == "missing"
+        state = "missing" if info is None else info["State"]["Status"]
+        if (chosen is not None and state != plan.state) or (
+            info is not None
+            and (info["Id"] != plan.native_id or plan.state == "missing")
         ):
             raise MachineError("Docker container changed; preview and confirm again.")
         if record.provider_id is None:
@@ -1121,13 +1207,18 @@ touch /var/lib/asb/{record.baseline}
 
 def resume_machine(
     inventory: Inventory,
-    selector: str,
+    selector: str | MachineRecord,
     progress: SetupProgress | None = None,
     *,
     host_key_console: Path | None = None,
     stable_id_only: bool = False,
+    allow_start: bool = True,
 ) -> MachineRecord:
-    initial = inventory.resolve(selector, stable_id_only=stable_id_only)
+    initial = (
+        selector
+        if isinstance(selector, MachineRecord)
+        else inventory.resolve(selector, stable_id_only=stable_id_only)
+    )
     if initial.backend == "hetzner":
         from asb.hetzner import cloud_token
         from asb.hetzner_provision import resume_hetzner
@@ -1136,21 +1227,18 @@ def resume_machine(
             token = cloud_token()
         except MachineError as error:
             raise ProvisionError(initial, str(error)) from error
-        return resume_hetzner(
-            inventory, initial.qualified_id, token, progress, host_key_console
-        )
+        return resume_hetzner(inventory, initial, token, progress, host_key_console)
     if host_key_console is not None:
         raise MachineError("--host-key-console applies to Hetzner machines.")
-    with _machine_lock(initial, "resume"):
-        record = inventory.resolve(initial.qualified_id)
-        return _complete_provision(record, progress)
+    with inventory.locked_record(initial, "resume") as record:
+        return _complete_provision(record, progress, allow_start=allow_start)
 
 
 _CHECK_CONTAINER = "Checking the Docker container"
 
 
 def _complete_provision(
-    record: MachineRecord, progress: SetupProgress | None
+    record: MachineRecord, progress: SetupProgress | None, *, allow_start: bool = True
 ) -> MachineRecord:
     active_step = _CHECK_CONTAINER
 
@@ -1163,7 +1251,9 @@ def _complete_provision(
         active_step = label
 
     try:
-        _provision(record, step, progress)
+        _provision(record, step, progress, allow_start=allow_start)
+    except SelectionChanged:
+        raise
     except KeyboardInterrupt as exc:
         raise ProvisionError(
             record, f"Interrupted during setup · {active_step}", interrupted=True
@@ -1181,7 +1271,11 @@ def _complete_provision(
 
 
 def _provision(
-    record: MachineRecord, step: Callable[[str], None], progress: SetupProgress | None
+    record: MachineRecord,
+    step: Callable[[str], None],
+    progress: SetupProgress | None,
+    *,
+    allow_start: bool,
 ) -> None:
     step(_CHECK_CONTAINER)
     if (
@@ -1230,6 +1324,10 @@ def _provision(
         if info is None:
             raise MachineError("Allocated container disappeared; preserve the record.")
     if _state(info) != "running":
+        if not allow_start:
+            raise SelectionChanged(
+                "Container stopped. Resume again to authorize startup."
+            )
         step("Starting the container")
         _docker(record, "container", "start", record.provider_id, progress=progress)
     for checkpoint, timeout, commands in _setup_commands(record):
@@ -1376,15 +1474,22 @@ def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
 
 
 def doctor_machine(
-    inventory: Inventory, selector: str, *, stable_id_only: bool = False
+    inventory: Inventory, selector: str | MachineRecord, *, stable_id_only: bool = False
 ) -> MachineDiagnosis:
-    initial = inventory.resolve(selector, stable_id_only=stable_id_only)
+    if isinstance(selector, MachineRecord):
+        initial = inventory.recheck(selector)
+    else:
+        initial = inventory.resolve(selector, stable_id_only=stable_id_only)
     if initial.backend == "hetzner":
         from asb.hetzner_visit import diagnose_hetzner
 
         return diagnose_hetzner(initial)
     with _machine_lock(initial, "doctor"):
-        record = inventory.resolve(initial.qualified_id)
+        record = (
+            inventory.recheck(selector)
+            if isinstance(selector, MachineRecord)
+            else inventory.resolve(initial.qualified_id)
+        )
         state, checks = _readiness(record)
         _record_checks(record, checks)
         if record.readiness == "ready":
@@ -1406,8 +1511,13 @@ def doctor_machine(
 type CommandRunner = Callable[[list[str], dict[str, str] | None], int]
 
 
-def _inherit_terminal(args: list[str], env: dict[str, str] | None) -> int:
-    return subprocess.call(args, env=env)
+def terminal_runner(handoff: Callable[[], None] | None) -> CommandRunner:
+    def run(args: list[str], env: dict[str, str] | None) -> int:
+        if handoff:
+            handoff()
+        return subprocess.call(args, env=env)
+
+    return run
 
 
 def machine_shell(
@@ -1418,16 +1528,16 @@ def machine_shell(
     admin: bool = False,
     handoff: Callable[[], None] | None = None,
 ) -> int:
-    def open_shell(args: list[str], env: dict[str, str] | None) -> int:
-        if handoff:
-            handoff()
-        return _inherit_terminal(args, env)
-
     login = terminal or (admin and record.backend == "hetzner")
     argv = ("/bin/bash", "-l") if login else ("/bin/bash",)
     try:
         return run_machine_command(
-            record, argv, start=start, terminal=terminal, admin=admin, run=open_shell
+            record,
+            argv,
+            start=start,
+            terminal=terminal,
+            admin=admin,
+            run=terminal_runner(handoff),
         )
     except ContainerStopped as error:
         raise MachineError(f"{error} Add --start to the same shell command.") from error
@@ -1440,17 +1550,32 @@ def run_machine_command(
     start: bool,
     terminal: bool,
     admin: bool = False,
-    run: CommandRunner = _inherit_terminal,
+    run: CommandRunner,
 ) -> int:
+    inventory = Inventory(record.root)
+
+    def recheck_access() -> MachineRecord:
+        current = inventory.recheck(record)
+        if not current.shell_allowed or (
+            record.setup_complete and not current.setup_complete
+        ):
+            raise SelectionChanged(
+                "Machine setup changed. Check machine status before connecting."
+            )
+        return current
+
     if record.backend == "hetzner":
+        from asb.hetzner_provision import start_guest
         from asb.hetzner_visit import run_hetzner_command
 
-        record = Inventory(record.root).resolve(record.qualified_id)
+        if start and record.shell_allowed and observe_machine(record) == "off":
+            with inventory.locked_record(record, "start") as current:
+                start_guest(current)
         return run_hetzner_command(
-            record, argv, terminal=terminal, admin=admin, run=run
+            recheck_access(), argv, terminal=terminal, admin=admin, run=run
         )
     with _machine_lock(record, "shell"):
-        record = Inventory(record.root).resolve(record.qualified_id)
+        record = recheck_access()
         info = _inspect(record)
         if info is None:
             raise MachineError("Recorded container is missing.")

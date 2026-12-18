@@ -8,13 +8,25 @@ ASB creates and manages machines for running agents.
 
 A named environment managed by ASB. A **Machine** can be a Docker container or a cloud server.
 
+**Machine setup**
+
+The work of creating a **Machine** and verifying that its host and agent tools are ready for use. A **Machine** can finish setup without an OpenClaw installation.
+
+**Resuming machine setup**
+
+Continuing unfinished **Machine setup** on the same **Machine** from its last verified step.
+
+**Local inventory**
+
+The collection of **Machines** ASB tracks for a project on the operator’s computer. It can include both Docker and Hetzner machines.
+
 **Local inventory ID**
 
 The stable identifier of a **Local inventory**. A new inventory in the same directory has a different identity.
 
 **Machine ID**
 
-The stable identifier ASB assigns to a **Machine** in the project inventory.
+The stable identifier ASB assigns to a **Machine** in the **Local inventory**.
 
 **Recovery command**
 
@@ -42,7 +54,7 @@ The check that a returning server presents the identity remembered for this **Ma
 
 **Hetzner project**
 
-The billing and resource boundary selected by the active Hetzner API token when creating a **Machine**. A locally entered name cannot select or verify the project.
+The billing and resource boundary selected by the active Hetzner API token. Choosing a **Local inventory** cannot change which Hetzner resources the token can access.
 
 **Requested OpenClaw version**
 
@@ -52,9 +64,13 @@ The exact release the operator chose for a **Machine**. For a choice like `lates
 
 The release reported by OpenClaw on a **Machine**. It can differ from the **Requested OpenClaw version**.
 
+**Interrupted OpenClaw installation**
+
+An OpenClaw installation that stopped before the runtime was verified. Once the runtime is verified, an unhealthy gateway can still require **OpenClaw recovery**.
+
 **OpenClaw recovery**
 
-Completing an interrupted installation at the **Requested OpenClaw version** or restoring a gateway at the **Installed OpenClaw version**. Recovery preserves existing configuration and credentials.
+Completing an **Interrupted OpenClaw installation** at the **Requested OpenClaw version** or restoring a gateway at the **Installed OpenClaw version**. Recovery preserves existing configuration and credentials.
 
 **Gateway health**
 

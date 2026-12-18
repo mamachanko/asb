@@ -138,7 +138,8 @@ def subprocess_cloud(tmp_path, catalog):
     }
 
     def asb(*args, answers=None, input=None, token=None, project_label=None, path=None):
-        command_env = env.copy()
+        # Rich needs both dimensions to honor COLUMNS on a forced dumb terminal.
+        command_env = {**env, "LINES": "25"}
         if path is not None:
             command_env["PATH"] = str(path)
         if project_label is not None:
@@ -170,7 +171,12 @@ def subprocess_cloud(tmp_path, catalog):
         ) as process:
             os.close(child)
             try:
-                os.write(terminal, answers.encode())
+                replies = []
+                if "create" in args:
+                    replies = answers.splitlines(keepends=True)
+                else:
+                    os.write(terminal, answers.encode())
+                prompt_start = 0
                 while select.select([terminal], [], [], 5)[0]:
                     try:
                         chunk = os.read(terminal, 65536)
@@ -181,6 +187,16 @@ def subprocess_cloud(tmp_path, catalog):
                     if not chunk:
                         break
                     transcript += chunk
+                    if replies and any(
+                        prompt in transcript[prompt_start:]
+                        for prompt in (
+                            b"Review this offer? [Y/n]:",
+                            b"Choose an SSH key (number, b to go back, q to cancel)",
+                            b"Create machine? (y/N, b to go back, n to cancel):",
+                        )
+                    ):
+                        os.write(terminal, replies.pop(0).encode())
+                        prompt_start = len(transcript)
                 if process.poll() is None:
                     process.wait(timeout=2)
                 return process.returncode, transcript.decode(), ""
@@ -193,6 +209,8 @@ def subprocess_cloud(tmp_path, catalog):
     def interactive(
         *args,
         group="machine",
+        entry_point=(sys.executable, "-m", "asb"),
+        cwd=tmp_path,
         width=118,
         height=25,
         term="xterm-256color",
@@ -202,8 +220,8 @@ def subprocess_cloud(tmp_path, catalog):
         master, child = pty.openpty()
         fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         with subprocess.Popen(
-            [sys.executable, "-m", "asb", group, *args],
-            cwd=tmp_path,
+            [*entry_point, *([group] if group else []), *args],
+            cwd=cwd,
             env={**env, "TERM": term},
             stdin=child,
             stdout=subprocess.PIPE if capture_stdout else child,
@@ -262,7 +280,7 @@ def status_inventory(tmp_path, subprocess_cloud):
         ),
     )
     docker.path.parent.mkdir(parents=True)
-    (project / ".asb/inventory.json").write_text(
+    (project / ".asb" / "inventory.json").write_text(
         json.dumps({"id": docker.inventory_id, "version": 1})
     )
     for record in (docker, hetzner):
@@ -275,6 +293,7 @@ def status_inventory(tmp_path, subprocess_cloud):
     docker_bin.chmod(0o700)
     docker_state = {
         "Id": docker.provider_id,
+        "HostConfig": {},
         "Config": {
             "Labels": {
                 "dev.asb.inventory": docker.inventory_id,

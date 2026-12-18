@@ -17,6 +17,7 @@ from asb.terminal_ui import (
     Click,
     TypedText,
     bracketed_paste,
+    current_screen_fd,
     draw_frame,
     interactive_screen,
     output_size,
@@ -25,6 +26,10 @@ from asb.terminal_ui import (
 from asb.theme import ACCENT, GOOD, INFO, INK, MUTED, SELECTION, heading, hints
 
 _INSTALL_DOCS = "https://opentofu.org/docs/intro/install/"
+
+
+class CancelCreation(Exception):
+    """Leave the guide immediately, even when there are earlier prompts."""
 
 
 class Backend(StrEnum):
@@ -59,6 +64,7 @@ def choose_menu(
     cancel_label: str = "Back",
     require_detail: bool = False,
     cancel_on_row: bool = False,
+    shortcuts: Sequence[str] = (),
 ) -> int | None:
     console = Console(force_terminal=True)
     if cancel_on_row:
@@ -74,9 +80,14 @@ def choose_menu(
                 notes = _wrapped_detail(console, detail, size)
                 if require_detail and len(notes) > detail_height:
                     notes = [note for note in notes if note]
-                if require_detail and (
+                details_hidden = require_detail and (
                     len(notes) > detail_height or heading(title).cell_len > size.columns
-                ):
+                )
+                label_width = max(map(cell_len, choices))
+                tasks_hidden = shortcuts and (
+                    size.lines < 6 or label_width + 4 > size.columns
+                )
+                if details_hidden or tasks_hidden:
                     prompt = [
                         Text("Resize the terminal to continue."),
                         hints(("Esc", cancel_label)),
@@ -92,6 +103,14 @@ def choose_menu(
                     max(0, selected - visible // 2), max(0, len(choices) - visible)
                 )
                 rows = choices[first : first + visible]
+                if shortcuts:
+                    width = label_width + 3
+                    rows = [
+                        label + " " * (width - cell_len(label)) + shortcuts[index]
+                        if width + cell_len(shortcuts[index]) + 4 <= size.columns
+                        else label
+                        for index, label in enumerate(rows, first)
+                    ]
                 row_width = min(
                     size.columns, max(Text(label).cell_len for label in rows) + 6
                 )
@@ -123,6 +142,8 @@ def choose_menu(
                 if event in ("down", "next"):
                     selected = min(len(choices) - 1, selected + 1)
     except KeyboardInterrupt:
+        if current_screen_fd() is not None:
+            raise
         return None
 
 
@@ -199,10 +220,12 @@ def prompt_value(
                     cursor += len(event.value)
                     error = ""
     except KeyboardInterrupt:
+        if current_screen_fd() is not None:
+            raise
         return None
 
 
-def choose_backend(*, visual: bool) -> Backend | None:
+def choose_backend(*, visual: bool, selected: Backend) -> Backend | None:
     title = "Where should this machine run?"
     labels = (
         "Hetzner Cloud · billable VPS",
@@ -210,10 +233,14 @@ def choose_backend(*, visual: bool) -> Backend | None:
     )
     values = (Backend.hetzner, Backend.docker)
     if visual:
-        choice = choose_menu(title, labels, cancel_label="Cancel")
+        choice = choose_menu(
+            title, labels, cancel_label="Cancel", selected=values.index(selected)
+        )
         return values[choice] if choice is not None else None
 
-    def parse_backend(value: str) -> Backend:
+    def parse_backend(value: str) -> Backend | None:
+        if value.strip().lower() in {"q", "cancel"}:
+            return None
         try:
             return Backend(value.strip().lower())
         except ValueError as error:
@@ -221,7 +248,21 @@ def choose_backend(*, visual: bool) -> Backend | None:
 
     for backend, label in zip(values, labels, strict=True):
         typer.echo(f"  {backend.value:<9}{label}")
-    return typer.prompt(title, default=Backend.hetzner.value, value_proc=parse_backend)
+    typer.echo("  q        Cancel")
+    return typer.prompt(title, default=selected.value, value_proc=parse_backend)
+
+
+def confirm_step(question: str) -> bool:
+    typer.echo("Enter b to go back or n to cancel.")
+    while True:
+        reply = typer.prompt(question + " [Y/n]", default="y", show_default=False)
+        match reply.strip().lower():
+            case "y" | "yes":
+                return True
+            case "n" | "no" | "q" | "cancel":
+                raise CancelCreation
+            case "b" | "back":
+                return False
 
 
 def _install_hint() -> str:

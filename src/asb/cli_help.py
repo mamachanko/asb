@@ -19,10 +19,31 @@ class HelpGroup(TyperGroup):
     options_heading = "Options"
     option_summaries: ClassVar[dict[str, str]] = {}
 
+    aliases: ClassVar[dict[str, str]] = {}
+
+    @override
+    def list_commands(self, ctx: typer.Context) -> list[str]:
+        return [*super().list_commands(ctx), *self.aliases]
+
+    @override
+    def get_command(self, ctx: typer.Context, cmd_name: str):
+        if cmd_name not in self.aliases:
+            return super().get_command(ctx, cmd_name)
+        group, _, name = self.aliases[cmd_name].partition(" ")
+        command = super().get_command(ctx, group)
+        if name and isinstance(command, TyperGroup):
+            return command.get_command(ctx, name)
+        return command
+
+    @override
+    def resolve_command(self, ctx: typer.Context, args: list[str]):
+        name, command, rest = super().resolve_command(ctx, args)
+        return self.aliases.get(name, name), command, rest
+
     def help_commands(self, ctx: typer.Context) -> list[tuple[str, str]]:
         return [
             (name, command.get_short_help_str(limit=100))
-            for name in self.list_commands(ctx)
+            for name in super().list_commands(ctx)
             if (command := self.get_command(ctx, name)) and not command.hidden
         ]
 
@@ -79,6 +100,10 @@ def _render_help(
             console.print(Text(details))
         for heading, entries in (
             ("Commands", commands),
+            (
+                "Aliases",
+                list(command.aliases.items()) if isinstance(command, HelpGroup) else [],
+            ),
             ("Arguments", arguments),
             (options_heading, options),
         ):

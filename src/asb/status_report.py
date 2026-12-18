@@ -223,10 +223,10 @@ def gateway_command(
     record: MachineRecord,
     runtime: OpenClawStatus,
 ) -> str | None:
-    if runtime.interrupted or runtime.installed is False:
-        requested = runtime.interrupted.requested if runtime.interrupted else None
-        release = ("--version", requested) if requested else ()
-        return recovery_command(record, "install", *release)
+    if runtime.interrupted:
+        return recovery_command(record, "install", "--resume")
+    if runtime.installed is False:
+        return recovery_command(record, "install")
     if runtime.gateway == "unhealthy":
         return recovery_command(record, "logs")
     return None

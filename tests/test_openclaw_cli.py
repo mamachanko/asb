@@ -228,15 +228,17 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
 
     from asb.hetzner_guest import GuestSSH
 
-    def guest(ssh, user, command, *, timeout, output=None):
+    def guest(ssh, user, command, *, timeout=30, output=None):
         if user == "admin":
             assert command.endswith("loginctl enable-linger agent")
             if (tmp_path / "interrupt-boot").exists():
                 raise KeyboardInterrupt
             (tmp_path / "linger").touch()
+            if (tmp_path / "change-during-boot").exists():
+                (tmp_path / ".openclaw/.asb-managed").write_text("requested 2026.1.1")
             return subprocess.CompletedProcess(command, 0, "", "")
         assert user == "agent"
-        if command == "true":
+        if command == "true" or "$(hostname)" in command:
             return subprocess.CompletedProcess(command, 0, "", "")
         return openclaw_guest(command, output)
 
@@ -507,7 +509,7 @@ def test_guided_retry_can_correct_an_incomplete_release(
     assert "Choose another release" in failed.output
     assert "Finish" in failed.output
     failure.unlink()
-    corrected = runner.invoke(app, command, input="2\n2\n")
+    corrected = runner.invoke(app, command, input="2\n0\n2\n2\n")
     assert corrected.exit_code == 0, corrected.output
     assert "Latest beta" in corrected.output
     assert "2026.12.1-beta.2" in corrected.stdout
@@ -612,10 +614,11 @@ def test_contending_install_stops_before_enabling_boot(
     lock.parent.mkdir(parents=True)
     with lock.open("a") as busy:
         fcntl.flock(busy, fcntl.LOCK_EX)
-        result = runner.invoke(app, [*command, "--version", "2026.11.12"])
-        assert result.exit_code == 1
-        assert "still running" in result.stderr
-        assert not (simulated_agent / "linger").exists()
+        for options in ([], ["--resume"]):
+            result = runner.invoke(app, [*command, *options, "--version", "2026.11.12"])
+            assert result.exit_code == 1
+            assert "still running" in result.stderr
+            assert not (simulated_agent / "linger").exists()
     retry = runner.invoke(app, [*command, "--version", "2026.11.12"])
     assert retry.exit_code == 0, retry.output
 
@@ -1284,8 +1287,9 @@ def test_registry_failure_keeps_start_guidance_and_exact_install_works(
 
 
 @pytest.mark.parametrize("repeat_tag", [True, False])
+@pytest.mark.parametrize("resume", [[], ["--resume"]])
 def test_interrupted_install_keeps_original_release_after_tag_moves(
-    verified_machine, stopped_server, simulated_agent, npm, repeat_tag
+    verified_machine, stopped_server, simulated_agent, npm, repeat_tag, resume
 ):
     record, *_ = verified_machine
     command = ["openclaw", "--project", str(record.root), "install", record.name]
@@ -1302,7 +1306,7 @@ def test_interrupted_install_keeps_original_release_after_tag_moves(
     interrupt.unlink()
     npm["dist-tags"]["latest"] = "2026.12.1"
     npm["versions"]["2026.12.1"] = {}
-    recovered = runner.invoke(app, tagged if repeat_tag else command)
+    recovered = runner.invoke(app, [*(tagged if repeat_tag else command), *resume])
     assert recovered.exit_code == 0, recovered.output
     assert "2026.11.12" in recovered.stdout
     assert "2026.12.1" not in recovered.output
@@ -1371,3 +1375,207 @@ def test_terminal_can_retry_offline_catalogue_and_omit_missing_beta(
     assert "Retry" in result.output and "Enter an exact version" in result.output
     assert "Latest beta" not in result.output
     assert "2026.11.12" in result.stdout.splitlines()[-1]
+
+
+def test_resume_cannot_create_a_fresh_installation(verified_machine, simulated_agent):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", "--resume"]
+    result = runner.invoke(app, [*command, record.id, "--version", "2026.11.12"])
+    assert result.exit_code == 1, result.output
+    assert "not installed" in result.stderr
+    assert f"install {record.qualified_id} --version" in result.stderr
+    assert not (simulated_agent / ".openclaw").exists()
+    assert not (simulated_agent / "linger").exists()
+
+
+def test_resume_retries_saved_release_directly_in_a_terminal(
+    verified_machine, simulated_agent, monkeypatch
+):
+    record, *_ = verified_machine
+    monkeypatch.setattr("asb.machine_cli._terminal", lambda: True)
+    runtime = simulated_agent / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.11.3-beta.1")
+    command = ["openclaw", "--project", str(record.root), "install", record.name, "-r"]
+    resumed = runner.invoke(app, command)
+    assert resumed.exit_code == 0, resumed.output
+    assert "2026.11.3-beta.1" in resumed.stdout
+    assert "Choose another release" not in resumed.output
+
+
+def test_resume_preserves_verified_runtime_and_skips_a_healthy_gateway(
+    verified_machine, simulated_agent
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.id]
+    installed = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    assert installed.exit_code == 0, installed.output
+    config = simulated_agent / ".openclaw/openclaw.json"
+    original = config.read_bytes()
+    (simulated_agent / "unhealthy").touch()
+    resume = [*command, "--resume"]
+    refused = runner.invoke(app, [*resume, "--version", "2026.11.13"])
+    assert refused.exit_code == 1, refused.output
+    assert "Cannot change" in refused.stderr
+    assert (simulated_agent / "unhealthy").exists()
+    repaired = runner.invoke(app, resume)
+    assert repaired.exit_code == 0, repaired.output
+    assert "2026.11.12" in repaired.stdout
+    assert config.read_bytes() == original
+    assert not (simulated_agent / "unhealthy").exists()
+
+    (simulated_agent / "interrupt-boot").touch()
+    healthy = runner.invoke(app, resume)
+    assert healthy.exit_code == 0, healthy.output
+    assert "already healthy" in healthy.stdout
+    assert "2026.11.12" in healthy.stdout
+    assert config.read_bytes() == original
+
+
+@pytest.mark.parametrize("change", ["removed", "release", "inventory", "machine"])
+def test_resume_rechecks_legacy_install_after_release_selection(
+    verified_machine, simulated_agent, npm, monkeypatch, change
+):
+    from urllib import request
+
+    record, *_ = verified_machine
+    runtime = simulated_agent / ".openclaw"
+    runtime.mkdir()
+    marker = runtime / ".asb-managed"
+    marker.touch()
+    original = request.urlopen
+
+    def registry(req, *, timeout):
+        if req.full_url == "https://registry.npmjs.org/openclaw":
+            if change == "removed":
+                marker.unlink()
+                runtime.rmdir()
+            elif change == "release":
+                marker.write_text("requested 2026.1.1")
+            elif change == "inventory":
+                identity = record.root / ".asb/inventory.json"
+                identity.write_text(json.dumps({"version": 1, "id": "a" * 32}))
+            else:
+                state = json.loads(record.path.read_text())
+                state["provider_id"] = "712"
+                record.path.write_text(json.dumps(state))
+        return original(req, timeout=timeout)
+
+    monkeypatch.setattr(request, "urlopen", registry)
+    command = ["openclaw", "--project", str(record.root), "install", "-r", record.id]
+    result = runner.invoke(app, [*command, "--version", "latest"])
+    assert result.exit_code == 1, result.output
+    assert "changed" in result.stderr
+    assert not (runtime / "bin").exists()
+    assert not (simulated_agent / "linger").exists()
+    if change == "removed":
+        assert not runtime.exists()
+    else:
+        assert marker.read_text() == (
+            "requested 2026.1.1" if change == "release" else ""
+        )
+
+
+def test_resume_requires_target_and_separate_start_consent(
+    verified_machine, stopped_server, simulated_agent
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", "--resume"]
+    missing = runner.invoke(app, command)
+    assert missing.exit_code == 2
+    assert "machine name or ID" in missing.stderr
+    stopped = runner.invoke(app, [*command, record.name])
+    assert stopped.exit_code == 1
+    assert f"install {record.qualified_id} --resume --start" in stopped.stderr
+    assert not stopped_server
+    runtime = simulated_agent / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").write_text("requested 2026.1.1")
+    started = runner.invoke(app, [*command, record.name, "--start"])
+    assert started.exit_code == 0, started.output
+    assert len(stopped_server) == 1
+    assert "2026.1.1" in started.stdout
+
+
+def test_resume_stops_if_the_installed_version_changes_during_tag_lookup(
+    verified_machine, simulated_agent, npm, monkeypatch
+):
+    from urllib import request
+
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.id]
+    (simulated_agent / "interrupt").touch()
+    failed = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    assert failed.exit_code == 1, failed.output
+    (simulated_agent / "linger").unlink()
+    original = request.urlopen
+
+    def registry(req, *, timeout):
+        if req.full_url == "https://registry.npmjs.org/openclaw":
+            (simulated_agent / ".openclaw/.asb-managed").write_text(
+                "installed 2026.1.1"
+            )
+            (simulated_agent / "version").write_text("2026.1.1")
+        return original(req, timeout=timeout)
+
+    monkeypatch.setattr(request, "urlopen", registry)
+    recovery = runner.invoke(app, [*command, "--resume", "--version", "latest"])
+    assert recovery.exit_code == 1, recovery.output
+    assert not (simulated_agent / "linger").exists()
+    assert "changed" in recovery.stderr
+
+
+def test_resume_requires_a_legacy_release_or_offers_a_terminal_choice(
+    verified_machine, simulated_agent, npm, monkeypatch
+):
+    record, *_ = verified_machine
+    runtime = simulated_agent / ".openclaw"
+    runtime.mkdir()
+    (runtime / ".asb-managed").touch()
+    command = ["openclaw", "--project", str(record.root), "install", "-r", record.name]
+    missing = runner.invoke(app, command)
+    assert missing.exit_code == 2, missing.output
+    assert "no saved release" in missing.stderr
+    assert "--version" in Text.from_ansi(missing.stderr).plain
+    assert not (simulated_agent / "linger").exists()
+    monkeypatch.setattr("asb.machine_cli._terminal", lambda: True)
+    resumed = runner.invoke(app, command, input="2\n")
+    assert resumed.exit_code == 0, resumed.output
+    assert "Latest beta" in resumed.output
+    assert "2026.12.1-beta.2" in resumed.stdout
+
+
+def test_resume_preserves_host_verification_on_ssh_identity_failure(
+    verified_machine, monkeypatch
+):
+    from asb.hetzner_guest import GuestSSH, GuestSSHIdentityError
+
+    def unavailable(*args, **kwargs):
+        raise GuestSSHIdentityError("Host key verification failed.")
+
+    monkeypatch.setattr(GuestSSH, "run", unavailable)
+    record, initial, _ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", "-r", record.id]
+    result = runner.invoke(app, command)
+    assert result.exit_code == 1
+    assert "Host key verification failed." in result.stderr
+    assert "Hetzner Console" in result.stderr
+    assert record.path.read_bytes() == initial
+
+
+def test_resume_cannot_reinstall_a_runtime_lost_during_boot_setup(
+    verified_machine, simulated_agent
+):
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.id]
+    runtime = simulated_agent / ".openclaw"
+    wrapper = runtime / "bin/openclaw"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("2026.1.1")
+    (runtime / ".asb-managed").write_text("installed 2026.1.1")
+    (simulated_agent / "change-during-boot").touch()
+    result = runner.invoke(app, [*command, "--resume"])
+    assert result.exit_code == 1, result.output
+    assert "changed" in result.stderr
+    assert (runtime / ".asb-managed").read_text() == "requested 2026.1.1"
+    assert not (runtime / "openclaw.json").exists()

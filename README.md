@@ -2,7 +2,11 @@
 
 `asb` is short for **agent sandboxes**. Use it to create and return to an Ubuntu machine on Hetzner Cloud or Docker.
 
-Run `uv run asb` in a terminal for help. Use `uv run asb machine` to return to a machine. See the [terminal style guide](docs/terminal-style.md) for screen examples and controls.
+Run `uv run asb` in a terminal to choose a task. **Home** offers shell access, creation, setup resume, machine management, OpenClaw installation and recovery, gateway logs, Codex sign-in and deletion review. To open the dashboard directly, use `uv run asb machine`. For help, run `uv run asb --help`.
+
+Choose a row with the arrow keys and Enter, click it, or enter its number in a text terminal. Where space permits, each row shows the [command shortcut](#command-shortcuts). Esc clears a filter, backs up one choice or exits at Home. After reading a result, press Enter to return to Home or Esc to exit. Direct commands return to the calling terminal.
+
+Home uses the nearest inventory. Opening or leaving Home creates no files. Deletion always opens a review with Cancel selected, and each Hetzner purchase needs a new confirmation. See the [terminal style guide](docs/terminal-style.md) for screen examples and controls.
 
 ## Create and enter a machine
 
@@ -19,7 +23,9 @@ uv run asb machine doctor sandbox
 
 At **Where should this machine run?**, Enter selects Hetzner Cloud. Select Docker to use a container. Pass `--backend docker` or `--backend hetzner` to skip runtime selection.
 
-At **Machine name**, press Enter to accept the highlighted suggestion. Type or paste to replace it, or use the arrow keys and Backspace to edit it in place. Press Esc to go back. Pass `--name` to skip this prompt.
+At **Machine name**, press Enter to accept the highlighted suggestion. Type or paste to replace it, or use the arrow keys and Backspace to edit it in place. Pass `--name` to skip this prompt.
+
+Before setup starts, press **Esc** to go back one prompt. ASB skips choices supplied by flags and exits at the first prompt. It remembers your confirmed name and backend during this session. Choose **Cancel** or press **Ctrl+C** to leave the guide. Text terminals show the available shortcuts at each step. At the name prompt, type `:back` or `:cancel` so you can still name a machine `back` or `cancel`.
 
 The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new machine, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
 
@@ -37,7 +43,7 @@ ASB uses the `IdentityAgent` that OpenSSH resolves for the machine name, includi
 
 In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Press Enter for the recommended offer, or browse with the arrow keys. Press **A** for all offers, **S** to cycle the sort and **R** to refresh. Capacity bars use a logarithmic scale across visible offers. The review shows the name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
 
-On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. Release Enter and wait for the review to accept a fresh confirmation. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply `--backend hetzner --name sandbox` and set `HCLOUD_TOKEN`. A read-only token is sufficient.
+On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. Press **Esc** to revisit the SSH key picker, or the offer if the key was supplied or there was only one. Choose **Change offer** to go straight to offers. ASB keeps an available offer highlighted and remembers the chosen agent key for the same machine name. Changing backends clears the Hetzner choices. Release Enter and wait for a fresh confirmation after each review or resize. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply `--backend hetzner --name sandbox` and set `HCLOUD_TOKEN`. A read-only token is sufficient.
 
 **Change offer** and **Refresh** keep your sort, catalog view, and selected offer while it remains available. If an offer becomes unavailable, ASB explains the change and asks you to review another offer. Press **L** in the picker to opt in to an approximate IP location or press it again to hide the location, including while a lookup is pending. The estimate stays in memory for this create session and starts off each time.
 
@@ -53,6 +59,10 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 
 ## Install the OpenClaw gateway
 
+Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw** or **View gateway logs**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
+
+Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
+
 Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
 ```sh
@@ -65,13 +75,27 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
 
-In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Press Enter to **Open agent shell**, choose **View logs** for recent entries, or press Esc to **Finish** with a summary. Exiting the shell or reading the logs returns you to your prompt. Supplying both inputs or using a text-only terminal leaves the summary inline.
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Press Enter to **Open agent shell**, choose **View logs** for recent entries, or press Esc to **Finish** with a summary. If you started from the menu, you can return there after leaving the shell or reading the logs. Supplying both inputs or using a text-only terminal leaves the summary inline.
 
-If the machine is stopped, confirm the start when prompted or pass `--start` to the install command. ASB inspects the guest before looking up a tag. It saves the exact release, runs the checksum-verified installer on the machine and checks the executable’s reported version.
+In a terminal, `asb openclaw install` and `asb openclaw logs` check which machines are accessible. Type to filter, press A to see unavailable machines and R to retry checks. If any check fails, choose explicitly even if only one machine is available. Press Esc at the release choice to return to the filtered list when you picked a machine. In a text terminal, use the numbered choices.
 
-If you interrupt installation, remote work may continue. Wait for it to finish, then run `asb openclaw install sandbox` to retry the saved release. Passing a tag during an incomplete install also resumes the saved release, even if the tag has moved. To correct a failed initial choice, pass a different exact `--version` before the runtime is verified. Older incomplete installs without a saved choice also need a version in scripts.
+For a stopped machine, confirm startup or pass `--start` (`-s`) to install or logs. For example, `asb openclaw logs sandbox --start --follow` starts sandbox if needed and streams gateway logs. Cancelling after startup leaves the machine running. Scripts must name a machine and authorize any startup.
 
-Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, leaves a healthy process running and declines version changes.
+For installation, ASB inspects the guest before looking up a tag. It saves the exact release, runs the checksum-verified installer on the machine and checks the executable’s reported version.
+
+If you interrupt installation, remote work may continue. Wait for it to finish, then run `asb openclaw install --resume sandbox` (or `asb openclaw install sandbox -r`). Scripts must supply the machine name or ID. Recovery checks the guest and stops if OpenClaw is absent, busy or unverifiable. A stopped guest still requires startup consent or `--start`.
+
+In a terminal, run `asb openclaw install --resume` (or `asb oc install -r`) to find work across machines. ASB checks running guests in parallel. You can choose a result while other checks are pending. It waits for your choice even for a single result.
+
+- Press **Enter** on **Resume installation** to retry the saved release. Before runtime verification, use **Tab** to select **Change release**. Older installations without a saved release prompt you to choose one.
+- Press **Enter** on **Restore gateway** to repair the gateway at the displayed installed release.
+- Choose **Start and inspect** for a stopped guest. ASB asks before starting it unless you passed `--start`, then returns to the list. Cancelling leaves the guest running.
+
+Type to filter. Press **A** to see healthy, absent, busy and unavailable guests. Press **R** to retry checks. A failed check leaves that guest’s state unknown. **Esc** clears a filter or goes back. Text-only terminals show numbered actions and **0** to cancel. ASB rechecks the selection before acting. If another terminal finished recovery or changed the release, choose again from the refreshed list.
+
+ASB retries the saved release directly. Passing a tag during an incomplete install also resumes the saved release, even if the tag has moved. To correct a failed initial choice, pass a different exact `--version` before the runtime is verified. For older incomplete installs without a saved choice, ASB offers a release menu in a terminal and requires `--version` in scripts.
+
+Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, reports success without changes for a healthy gateway and declines version changes.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
@@ -81,12 +105,23 @@ If your scripts used `asb openclaw status`, switch to `asb machine status sandbo
 
 ## Sign in to Codex on a machine
 
-After furnishing, run `uv run asb machine codex-login sandbox`. Follow the URL and device code printed by Codex and complete sign-in in your browser. The guest runs Codex under its agent account and stores the login there.
+Run `asb machine codex-login` in a terminal to choose a machine that has finished setup. ASB shows the guest and account before Codex prints the URL and device code. Complete sign-in in your browser. Codex stores the login in the guest account.
+
+To select a machine directly, run `asb machine codex-login sandbox`. Scripts must supply a name or ID. Add `--start` (`-s`) to authorize starting a stopped guest.
 
 ## Open a machine shell
 
 Run `asb machine shell NAME_OR_ID` for the agent shell. In a terminal, omit the
 selector to choose a machine. Type `exit` or press Ctrl+D to leave the shell.
+
+Shell and Codex login both use the sole eligible guest when all checks finish.
+If a check fails, you can still select a verified guest. Type to filter, press
+**A** to see unavailable machines and **R** to retry. In a text-only terminal,
+enter a number or **0** to cancel.
+
+Selecting a stopped guest prompts before startup unless you pass `--start`
+(`-s`). Cancel to leave it stopped. Exiting a shell or the device flow leaves
+a started guest running.
 
 Run `asb machine shell NAME_OR_ID --admin` for administrative access.
 On Hetzner this opens a login shell as `admin`. Run `sudo -i` inside that
@@ -95,15 +130,27 @@ inside the selected container. Its access is scoped to the container.
 
 ## Inspect a machine
 
-Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to choose the highlighted action, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.
+Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓, or click its row. Use Tab and Enter or click an action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
 
-For Hetzner, the dashboard shows the live provider power state, current SSH and guest checks, recorded setup progress, and the time of the last successful guest check. Choose **Resume setup** to print the command for continuing an incomplete allocation. Use **Check again** to refresh. You can also use `asb machine shell NAME_OR_ID` directly. Both entry points use the saved host key and open a login as `agent` in `/home/agent`.
+For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, or **Sign in to Codex** on a furnished machine. After an inline report, press Enter to return or Esc to exit. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
+
+ASB rechecks the selected machine before acting. Starting a stopped machine needs separate consent. **Review deletion** always opens the ordinary review with Cancel selected. After deletion ASB refreshes the list, clears a filter with no remaining matches and exits when the inventory is empty.
+
+The dashboard checks OpenClaw only on the selected machine. Choose **Install OpenClaw** when it’s absent. For an interrupted installation, **Resume installation** retries the requested version and **Change release** lets you correct it. If there’s no saved release, ASB asks you to choose one. **Restore gateway** repairs an unhealthy gateway while keeping its installed version, configuration and credentials. Use **View gateway logs** to read recent entries. Press Enter after a result to refresh health on the same machine.
+
+On a stopped machine, **Start and inspect** asks before starting. Cancelling later leaves the machine running. Reading logs also asks before starting a stopped machine. If the gateway check fails, resolve the reported problem and choose **Check again** before installing or recovering.
+
+For Hetzner, the dashboard shows live provider power, SSH and guest checks, recorded setup progress and the last successful guest check. Use **Check again** or uppercase **R** to refresh. Dashboard and direct shells use the saved host key.
 
 When SSH is unreachable, the dashboard keeps the last successful check and shows any unfinished guest checks as unknown. Use **Retry SSH** to check connectivity and guest health again. If it still times out, check your network path or inspect the VPS in the Hetzner Console. When access returns, **Open agent shell** becomes available again.
 
 `asb machine status NAME_OR_ID` shows the recorded identity, live provider state, setup progress, and last readiness result. The command checks the recorded resource against the provider. A stopped container can still show a passed last readiness check.
 
-In a terminal, run `asb machine status` to inspect the only recorded machine or pick from the inventory. Use ↑ or ↓ and Enter, or click a row. Press Esc to cancel. Provide a name or ID when running without a terminal. When using `--json` without a selector in a terminal, the picker for multiple machines requires stderr to be attached to a terminal. The result is written to stdout.
+In a terminal, omit the name or ID from `asb machine status` or `asb machine doctor` to choose from the local inventory. Both commands include unfinished setups. A single machine is selected automatically when every record can be read. If a record is unreadable, choose a readable machine or retry.
+
+Type to filter by name, backend, location, Docker context or recorded state. Backspace edits the filter. Uppercase **A** shows unavailable entries and their reasons. Uppercase **R** reloads the inventory. Use ↑ or ↓ and Enter, or click a row. Tab moves between actions. Esc clears the filter first, then cancels. Ctrl+C cancels immediately. In text-only terminals, enter a choice number or `0` to cancel.
+
+Outside a terminal, provide a name or ID for status. For `asb machine status --json`, interactive choices appear on stderr when it is a terminal. Only the JSON result goes to stdout.
 
 The terminal report shows relative check times. Use `asb machine status sandbox --details` for the full machine and provider IDs, recorded infrastructure and local timestamps with a time zone. Redirecting the default report keeps the full IDs and original timestamps.
 
@@ -117,11 +164,19 @@ A running server can still be waiting for its first SSH connection. After setup 
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 
-Use the command shown by status to resume an incomplete machine. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original Hetzner project or key.
+### Resume machine setup
 
-For Docker, `baseline` means the software is installed and needs a fresh readiness check, even if an older check passed. Run `asb machine doctor NAME_OR_ID` on a running container to finish setup. On the dashboard, **Check readiness** prints that command. For a stopped container or an earlier checkpoint, **Resume setup** prints the command to continue setup on the same machine.
+In a terminal, run `asb machine create --resume` or `asb resume` to choose an unfinished setup. ASB lists the backend, location or Docker context and last verified step from the local inventory. It waits for your choice even when only one setup is unfinished. Opening the list never starts a container or purchases a server. Press **Esc** to cancel, or choose **0** in a text-only terminal.
+
+Use `asb machine -p PATH create -r -v` for verbose output in a specific project. Keep `-r` and `-v` separate. Resume uses the saved name, backend, SSH key and public networking settings. For Hetzner, you can still provide `--host-key-console PATH` to verify the host key against console evidence.
+
+In scripts, supply a target with `asb machine create --resume NAME_OR_ID` or `asb resume NAME_OR_ID`. Explicit targets also let you recheck completed setups. Use the command shown by status to resume an incomplete machine. The suggested command includes the original inventory path and both stable IDs. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original project or key.
+
+For Docker, `baseline` means the software is installed and needs a fresh readiness check, even if an older check passed. Run `asb machine doctor NAME_OR_ID` on a running container to finish setup. On the dashboard, **Check readiness** runs that check. For a stopped container or an earlier checkpoint, choose **Resume setup** to continue on the same machine. Choose **Status** for a copyable recovery command.
 
 For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host unless a reboot needs verification. Resume setup to finish furnishing or verify a reboot during initial setup. After setup, the dashboard and `doctor` record the result of host and agent checks. An SSH timeout leaves the last recorded result in place.
+
+### Machine status as JSON
 
 Use `--json` for a single JSON object on stdout. Interactive prompts and guidance go to stderr.
 
@@ -186,7 +241,9 @@ uv run asb machine delete sandbox --plan
 uv run asb machine delete sandbox
 ```
 
-Deletion in a terminal asks for confirmation and defaults to no. It permanently removes the container's writable layer, including files in the agent home directory. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
+To skip the separate review, run `uv run asb machine delete --yes` or `uv run asb rm -y` in a terminal. The **Delete permanently** picker starts with nothing selected, even for one machine. Move with ↑ or ↓ and press Enter, or click the same machine twice. Filtering, refreshing or resizing clears the selection. In a text-only terminal, enter a machine number to delete it or 0 to cancel. ASB binds your choice to the displayed machine ID and inventory and checks the resources again before cleanup. Use `--plan` separately for a read-only preview.
+
+Docker deletion permanently removes the container's writable layer, including files in the agent home directory. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
 
 For Hetzner, set `HCLOUD_TOKEN` to a token from the original project. Deletion requires read-write access. Details and `--plan` show the verified server, SSH firewall, and Primary IP IDs. ASB checks its OpenTofu plan against the live resources before applying it. Hetzner erases the server disk and its backups on deletion. ASB rechecks firewall attachment and Primary IP assignment before apply. Changes made concurrently in the Hetzner Console or through the API can race these checks.
 
@@ -204,12 +261,37 @@ ASB removes the inventory record after verifying the container is absent. If the
 
 When Docker or ownership checks are uncertain, ASB preserves the record and reports the failure. If interrupted creation left an intent without a known container, use the printed `create --resume` command to recover it before retrying deletion.
 
+## Command shortcuts
+
+Use `m` for `machine` and `oc` for `openclaw`. For example, `asb m -p ~/work/demo st sandbox -j` runs `asb machine --project ~/work/demo status sandbox --json`. Keep the project option before the subcommand. Top-level shortcuts use the nearest inventory.
+
+| Canonical command | Group shortcut | Top-level shortcut |
+| --- | --- | --- |
+| `machine shell` | `m sh` | `sh` |
+| `machine ls` | `m ls` | `ls` |
+| `machine status` | `m st` | `st` |
+| `machine delete` | `m rm` | `rm` |
+| `machine create` | `m create` | `create` |
+| `machine create --resume [NAME_OR_ID]` | `m create -r [NAME_OR_ID]` | `resume [NAME_OR_ID]` |
+| `machine codex-login` | `m login` | — |
+
+Use `-h` on any command to see its short flags. `asb -V` prints the ASB version. `asb openclaw install -V RELEASE` selects an OpenClaw release. Scripted deletion with `-y` still requires a stable ASB ID.
+
+Shell completion offers commands, aliases and machine names and IDs from the local inventory. It works offline and respects `--project`. The `--resume-id` option completes only stable IDs.
+
+### Correcting a machine name
+
+In a terminal, `asb st sandobx` can offer `sandbox` and other close names from the local inventory. Check the action, backend and Docker context or Hetzner location. Choose a machine with Enter or a click, even for one suggestion. Press Esc to cancel. In a text terminal, enter a number or 0 to cancel.
+
+Corrections work for machine and OpenClaw commands, including resume. Choosing a correction discards `--start`, so ASB asks again before starting a stopped guest. A corrected `asb rm -y sandobx` opens the ordinary deletion review with Cancel selected. A correctly spelled name still cannot authorize `-y`. Scripts, stable IDs, ambiguous selectors and `--resume-id` never use spelling suggestions.
+
 ## Install as a command
 
 From the repository root, install asb into an isolated uv tool environment.
 
 ```sh
 uv tool install .
+asb
 asb --help
 asb --install-completion
 ```

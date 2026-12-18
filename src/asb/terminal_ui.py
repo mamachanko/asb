@@ -116,11 +116,15 @@ def read_event(fd: int, *, text: bool = False) -> str | Click | TypedText | None
     }.get(data)
 
 
-def read_frame_event(fd: int, size: os.terminal_size, *, text: bool = False):
+def read_frame_event(
+    fd: int, size: os.terminal_size, *, text: bool = False, poll: bool = False
+):
     """Return control to the renderer when the terminal changes size."""
     while output_size() == size:
         if select.select([fd], [], [], 0.2)[0]:
             return read_event(fd, text=text)
+        if poll:
+            break
     return None
 
 
@@ -141,22 +145,46 @@ def interactive_screen() -> Iterator[int]:
         yield existing
         return
 
+    fd = sys.stdin.fileno()
+    token = _screen_fd.set(fd)
+    try:
+        with _key_input(fd):
+            sys.stdout.write(_OPEN_SCREEN)
+            sys.stdout.flush()
+            yield fd
+    finally:
+        _screen_fd.reset(token)
+        sys.stdout.write(_CLOSE_SCREEN)
+        sys.stdout.flush()
+
+
+@contextmanager
+def _key_input(fd: int) -> Iterator[None]:
     import termios
     import tty
 
-    fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
-    token = _screen_fd.set(fd)
     try:
         tty.setcbreak(fd)
-        sys.stdout.write(_OPEN_SCREEN)
-        sys.stdout.flush()
-        yield fd
+        yield
     finally:
-        _screen_fd.reset(token)
         termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
-        sys.stdout.write(_CLOSE_SCREEN)
-        sys.stdout.flush()
+
+
+def return_to_menu(label: str) -> bool:
+    """Hold inline results in scrollback until the operator continues or exits."""
+    if not supports_interactive_screen():
+        while True:
+            choice = input(f"1. {label}   0. Exit\nChoice: ").strip()
+            if choice in ("0", "1", ""):
+                return choice != "0"
+    fd = sys.stdin.fileno()
+    with _key_input(fd):
+        print(f"[Enter] {label}   [Esc] Exit", flush=True)
+        while True:
+            event = read_event(fd)
+            if event in ("activate", "cancel"):
+                return event == "activate"
 
 
 @contextmanager

@@ -232,6 +232,9 @@ else:
                 }
             )
         )
+    elif command == "true":
+        assert role == "agent"
+        record("startup")
     elif command == "exec /home/agent/.local/bin/codex login --device-auth":
         assert role == "agent"
         print("Follow the device sign-in instructions")
