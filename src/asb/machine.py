@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from asb.command_stream import stream_command
+from asb.machine_assessment import assess
 from asb.setup_output import ssh_identity_conflict
 
 if TYPE_CHECKING:
@@ -132,7 +133,7 @@ class ReadinessCheck:
     detail: str
 
 
-type RecoveryAction = Literal["setup", "ssh", "identity"]
+type RecoveryAction = Literal["setup", "ssh", "identity", "reboot"]
 
 
 @dataclass(frozen=True)
@@ -259,12 +260,8 @@ class MachineRecord:
         return self.provisioned and not self.reboot_pending
 
     @property
-    def recorded_readiness(self) -> str:
-        return "unknown" if self.reboot_pending else self.readiness
-
-    @property
     def setup_complete(self) -> bool:
-        return self.step == "ready" and not self.reboot_pending
+        return self.step == "ready"
 
     @property
     def hetzner_setup_issue(self) -> Literal["ssh", "identity", "unknown"] | None:
@@ -832,20 +829,7 @@ def status_machine(
 
 def recorded_status(record: MachineRecord) -> MachineStatus:
     """Read the saved checks without inferring power or contacting the provider."""
-    if record.backend == "hetzner":
-        readiness = record.recorded_readiness
-        incomplete = bool(record.error) or not record.setup_complete
-    else:
-        incomplete = not record.provisioned
-        readiness = "unknown"
-        if record.checked_at is not None:
-            readiness = record.readiness
-            if record.checks:
-                readiness = (
-                    "ready"
-                    if all(check.get("passed") is True for check in record.checks)
-                    else "failed"
-                )
+    assessment = assess(record)
     return MachineStatus(
         name=record.name,
         id=record.id,
@@ -854,8 +838,9 @@ def recorded_status(record: MachineRecord) -> MachineStatus:
         provider_id=record.provider_id,
         state="unknown",
         setup_step=record.step,
-        setup_detail=record.setup_detail if incomplete else None,
-        readiness=readiness,
+        # Docker setup_detail in JSON only describes work before the baseline.
+        setup_detail=None if assessment.setup == "verification" else assessment.detail,
+        readiness=assessment.readiness,
         checked_at=record.checked_at,
     )
 
@@ -1276,9 +1261,8 @@ def _provision(
     failures = [check for check in checks if check.passed is False]
     if failures:
         raise MachineError("; ".join(f"{c.name}: {c.detail}" for c in failures))
-    record.step = "ready"
-    record.error = None
-    _save(record)
+    if record.readiness != "ready":
+        raise MachineError("Machine readiness verification is incomplete.")
 
 
 def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
@@ -1380,9 +1364,11 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
 def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
     record.checks = [asdict(check) for check in checks if check.passed is not None]
     record.checked_at = datetime.now(UTC).isoformat()
-    record.readiness = (
-        "ready" if all(check.passed is True for check in checks) else "failed"
-    )
+    passed = bool(checks) and all(check.passed is True for check in checks)
+    record.readiness = "ready" if passed else "failed"
+    if passed and record.provisioned:
+        record.step = "ready"
+        record.error = None
     _save(record)
 
 
@@ -1408,11 +1394,13 @@ def doctor_machine(
                 gateway.passed is not False,
                 openclaw=runtime,
             )
-        return MachineDiagnosis(
-            tuple(checks),
-            all(check.passed for check in checks),
-            ("setup",) if any(check.passed is None for check in checks) else (),
+        stopped = any(
+            check.name == "running" and check.passed is False for check in checks
         )
+        needs_setup = any(check.passed is None for check in checks) or (
+            stopped and not assess(record).complete
+        )
+        return MachineDiagnosis(tuple(checks), False, ("setup",) if needs_setup else ())
 
 
 type CommandRunner = Callable[[list[str], dict[str, str] | None], int]

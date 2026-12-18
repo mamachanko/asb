@@ -55,6 +55,7 @@ from asb.machine import (
     run_machine_command,
     validate_name,
 )
+from asb.machine_assessment import assess
 from asb.machine_recovery import (
     asb_command,
     recovery_command,
@@ -64,7 +65,7 @@ from asb.machine_recovery import (
 from asb.machine_review import machine_location, review_deletion, show_machines
 from asb.openclaw import gateway_status
 from asb.setup_display import setup_display
-from asb.status_report import gateway_command, show_status
+from asb.status_report import gateway_command, next_step, show_status
 from asb.terminal_ui import (
     Click,
     clear_screen_input,
@@ -127,9 +128,9 @@ def _command(ctx: typer.Context, *args: str) -> str:
     return asb_command("machine", *options, *args)
 
 
-def _setup_action(record: MachineRecord, state: str | None = None) -> str:
+def _setup_action(record: MachineRecord) -> str:
     if record.backend == "hetzner":
-        diagnostic = setup_diagnostic(record, state)
+        diagnostic = setup_diagnostic(record)
         if diagnostic:
             return diagnostic
     command = resume_command(record)
@@ -526,7 +527,7 @@ def create(
             if record is None:
                 return
             if record.backend == "hetzner" and (
-                not record.setup_complete or record.recorded_readiness != "ready"
+                not record.setup_complete or assess(record).readiness != "ready"
             ):
                 raise ProvisionError(record, "Guest readiness could not be verified.")
             open_shell = fd is not None and _show_setup_ready(record, fd)
@@ -563,7 +564,6 @@ def create(
 
 
 _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
-_READINESS = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
 _NO_MACHINES = "No machines in this project."
 
 
@@ -609,10 +609,7 @@ def list_machines(
             if observed == "missing" and record.step == "intent":
                 observed = "pending"
             state = _DOCKER_STATES.get(observed, observed.capitalize())
-            checked = _READINESS[record.recorded_readiness]
-            if record.backend == "hetzner" and not record.checked_at:
-                checked = "Not checked"
-            rows.append((record, state, checked))
+            rows.append((record, state, assess(record)))
     if visual:
         show_machines(rows, _command(ctx, "ls", "--ids"))
         return
@@ -623,16 +620,17 @@ def list_machines(
     table.add_column("ID", no_wrap=True)
     table.add_column("BACKEND")
     table.add_column("STATE")
-    if has_hetzner:
-        table.add_column("RECORDED SETUP")
+    table.add_column("RECORDED SETUP")
     table.add_column("LAST CHECK" if has_hetzner else "LAST READINESS CHECK")
     if has_hetzner:
         table.add_column("LAST SUCCESSFUL CHECK", no_wrap=True)
-    for record, state, checked in rows:
+    for record, state, assessment in rows:
         columns = [record.name, record.id, record.backend.capitalize(), state]
-        if has_hetzner:
-            columns.append(record.setup_detail if record.backend == "hetzner" else "")
-        columns.append(checked)
+        setup = assessment.saved_setup if record.hetzner else assessment.setup_label
+        if assessment.reboot_pending and assessment.complete:
+            setup += "\nReboot pending"
+        columns.append(setup)
+        columns.append(assessment.last_check)
         if record.backend == "hetzner":
             columns.append(record.last_hetzner_success_at or "Pending")
         table.add_row(*columns)
@@ -1020,18 +1018,13 @@ def status(
         typer.echo(json.dumps({**asdict(result), "openclaw": gateway}, indent=2))
         return
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
+    assessment = assess(record)
     setup = (
-        f"Incomplete ({result.setup_step})"
-        if not record.setup_complete or result.setup_detail is not None
-        else f"Completed ({result.setup_step})"
+        f"{'Completed' if assessment.complete else 'Incomplete'} ({result.setup_step})"
     )
-    if record.reboot_pending:
-        setup = "Awaiting reboot verification"
-    readiness = (
-        "Not checked"
-        if result.checked_at is None
-        else f"{_READINESS[result.readiness]} · {result.checked_at}"
-    )
+    readiness = assessment.last_check
+    if assessment.checked_at:
+        readiness += f" · {assessment.checked_at}"
     for label, value in (
         ("Machine", result.name),
         ("Machine ID", result.id),
@@ -1059,11 +1052,9 @@ def status(
         typer.echo(
             f"Gateway               {runtime.gateway.capitalize()} · {runtime.detail}"
         )
-    if result.setup_detail is not None:
-        typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
-    if not record.setup_complete or result.setup_detail is not None:
-        typer.echo(_setup_action(record, result.state))
-    elif action := gateway_command(record, runtime):
+    if assessment.detail:
+        typer.echo(f"{'Setup detail':<22}{assessment.detail}")
+    if action := next_step(record, result, runtime):
         typer.echo(action)
 
 
@@ -1106,6 +1097,8 @@ def shell(
                 ctx, inventory, options=("--start", *options) if start else options
             )
         )
+        if record.setup_complete and record.reboot_pending:
+            raise MachineError(_setup_action(record))
         if not record.shell_allowed:
             action = _setup_action(record)
             raise MachineError(
@@ -1155,6 +1148,8 @@ def codex_login(
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         record = inventory.resolve(selector)
+        if record.setup_complete and record.reboot_pending:
+            raise MachineError(_setup_action(record))
         if not record.setup_complete:
             action = _setup_action(record)
             raise MachineError(f"Finish furnishing {record.name} first. {action}")
@@ -1192,7 +1187,9 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             diagnosis = doctor_machine(
                 inventory, record.qualified_id, stable_id_only=True
             )
-        if record.backend == "hetzner" and "setup" in diagnosis.recovery:
+        if record.backend == "hetzner" and (
+            "setup" in diagnosis.recovery or "reboot" in diagnosis.recovery
+        ):
             record = inventory.resolve(record.qualified_id)
     typer.echo(f"Readiness checks for {record.name}")
     for check in diagnosis.checks:
@@ -1204,9 +1201,16 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             typer.echo(SSH_IDENTITY_RECOVERY, err=True)
         elif "ssh" in diagnosis.recovery:
             typer.echo(SSH_RECOVERY, err=True)
+        elif "reboot" in diagnosis.recovery:
+            typer.echo(_setup_action(record), err=True)
         elif "setup" in diagnosis.recovery:
             action = _setup_action(record)
             typer.echo(f"{record.name} needs setup. {action}", err=True)
+        elif diagnosis.openclaw is not None:
+            typer.echo(
+                f"{record.name} passed machine checks. OpenClaw needs attention.",
+                err=True,
+            )
         else:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
         runtime = diagnosis.openclaw

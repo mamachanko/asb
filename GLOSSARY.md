@@ -30,7 +30,7 @@ Whether a **Machine** is running, stopped or changing state, as reported by its 
 
 **Last readiness check**
 
-The most recent recorded assessment of whether a **Machine** was ready for agent use. Its result can outlive a change in **Power state**.
+The most recent recorded assessment of whether a **Machine** was ready for agent use. Its result can outlive a change in **Power state**. Setup stays complete even if a later readiness check fails or a pending reboot temporarily blocks shell access.
 
 **Agent environment**
 

@@ -95,7 +95,7 @@ inside the selected container. Its access is scoped to the container.
 
 ## Inspect a machine
 
-Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to open the shell, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.
+Run `asb machine` in a terminal from the project directory to return to a recorded machine. Select it with ↑ or ↓, or click its row. Press Enter to choose the highlighted action, Tab to focus another action, or Esc to close. When the shell exits, ASB returns to the dashboard.
 
 For Hetzner, the dashboard shows the live provider power state, current SSH and guest checks, recorded setup progress, and the time of the last successful guest check. Choose **Resume setup** to print the command for continuing an incomplete allocation. Use **Check again** to refresh. You can also use `asb machine shell NAME_OR_ID` directly. Both entry points use the saved host key and open a login as `agent` in `/home/agent`.
 
@@ -109,7 +109,9 @@ The terminal report shows relative check times. Use `asb machine status sandbox 
 
 Use `asb machine ls --ids` for names and stable IDs without contacting either provider.
 
-`asb machine ls` shows saved Hetzner setup progress without opening an SSH connection. On a running machine, `asb machine status` checks the gateway over verified SSH or Docker exec. Gateway health is independent of machine readiness. If the machine is stopped or unreachable, status reports unknown gateway health and explains why. Status never starts a machine.
+`asb machine ls` shows saved setup progress separately from the last readiness check without opening an SSH connection. A later failed check leaves completed setup intact. On a running machine, `asb machine status` checks the gateway over verified SSH or Docker exec. Both commands leave the inventory unchanged and never start a machine.
+
+Status suggests a machine check or recovery before optional OpenClaw work. If the machine is stopped or unreachable, status explains why gateway health is unknown. If machine checks pass but the installed gateway fails, `doctor` still exits with `1`. The machine keeps its successful readiness result.
 
 A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
@@ -117,7 +119,9 @@ If ASB recorded a pending reboot on a previously completed machine, run `asb mac
 
 Use the command shown by status to resume an incomplete machine. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original Hetzner project or key.
 
-For Docker, `baseline` means the software is installed. Resume setup to finish readiness verification before installing OpenClaw. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
+For Docker, `baseline` means the software is installed and needs a fresh readiness check, even if an older check passed. Run `asb machine doctor NAME_OR_ID` on a running container to finish setup. On the dashboard, **Check readiness** prints that command. For a stopped container or an earlier checkpoint, **Resume setup** prints the command to continue setup on the same machine.
+
+For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host unless a reboot needs verification. Resume setup to finish furnishing or verify a reboot during initial setup.
 
 Use `--json` for a single JSON object on stdout. Interactive prompts and guidance go to stderr.
 
@@ -135,7 +139,7 @@ asb machine --project /path/to/project status sandbox --json
 | `provider_id` | Full container ID or Hetzner server ID. `null` for pending Hetzner allocation. |
 | `state` | Live provider status. Text output calls Docker's `exited` state "Stopped". |
 | `setup_step` | Saved checkpoint: `intent`, `allocated`, `packages`, `baseline`, or `ready`. |
-| `setup_detail` | Recorded setup progress or the last issue. `null` for successfully completed setup. |
+| `setup_detail` | Recorded setup progress or the last issue. Docker returns `null` at both `baseline` and `ready`. Use `setup_step` to distinguish them. |
 | `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live provider state and later setup errors. |
 | `openclaw` | `installed` is true, false for confirmed absence, or null if unknown. `version` is the installed release or null. `gateway` is `healthy`, `unhealthy`, or `unknown`. `detail` explains the result. |
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |

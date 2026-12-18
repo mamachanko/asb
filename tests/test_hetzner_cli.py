@@ -220,32 +220,45 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     assert "Machine:" not in transcript
 
 
-def test_dashboard_prints_incomplete_docker_resume_after_close(status_inventory):
+@pytest.mark.parametrize(
+    ("step", "power", "label", "action"),
+    [
+        ("allocated", "running", "Resume setup", ["create", "--resume"]),
+        ("baseline", "running", "Check readiness", ["doctor"]),
+        ("baseline", "exited", "Resume setup", ["create", "--resume"]),
+    ],
+)
+def test_dashboard_prints_docker_recovery_after_close(
+    status_inventory, step, power, label, action
+):
     asb, cloud, docker, hetzner = status_inventory
     hetzner.path.unlink()
     state = json.loads(docker.path.read_text())
-    docker.path.write_text(json.dumps({**state, "step": "allocated"}))
+    docker.path.write_text(json.dumps({**state, "step": step}))
     provider = cloud.parent / "docker-status.json"
     info = json.loads(provider.read_text())
-    info["State"]["Status"] = "running"
+    info["State"]["Status"] = power
     provider.write_text(json.dumps(info))
 
     root = docker.root.rename(docker.root.with_name("agent  :rocket:"))
     with asb.dashboard("--project", str(root), width=80, height=18) as terminal:
         frame = terminal.wait_for("Saved setup", "Check again", frame=True)
-        assert "Open shell" not in frame
-        terminal.click("Resume setup")
-        terminal.wait_for(f"create --resume {docker.inventory_id}:{docker.id}")
+        if step == "allocated":
+            assert "Open shell" not in frame
+        else:
+            assert "Open shell" in frame
+        terminal.click(label)
+        terminal.wait_for(f"{docker.inventory_id}:{docker.id}")
         assert terminal.process.wait(timeout=5) == 0
         _, closed, output = terminal.output.partition(b"\x1b[?1049l")
         assert closed
-        command = output.decode().split("Resume with: ")[1].splitlines()[0]
-        assert shlex.split(command)[-6:] == [
+        command = output.decode().split("with: ")[1].splitlines()[0]
+        args = shlex.split(command)
+        assert args[args.index("machine") :] == [
             "machine",
             "--project",
             str(root),
-            "create",
-            "--resume",
+            *action,
             f"{docker.inventory_id}:{docker.id}",
         ]
 
@@ -454,6 +467,7 @@ def test_terminal_status_rechecks_pending_reboot_by_safe_id(
     )
     assert code == 0, report
     assert "Awaiting reboot verification" in report and "Skipped" in report
+    assert "Saved setup   Complete" in report
     assert "Machine ID" in report and machine_id in report
     target = f"{record['inventory_id']}:{machine_id}"
     assert f"doctor {target}" in report
@@ -1737,7 +1751,7 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
         assert code == 0, stderr
         assert "Running" in stdout
         assert "Reboot pending" in stdout
-        assert "Passed" not in stdout and "Completed" not in stdout
+        assert "Passed" not in stdout and "Completed" in stdout
     assert f"doctor {recovery_id(guest.parent)}" in stdout
     code, stdout, stderr = asb("--project", str(cloud.parent), "status", "sandbox")
     assert code == 0, stderr
@@ -1759,6 +1773,7 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
         assert json.loads(guest.read_text())["commands"] == []
     with asb.dashboard() as terminal:
         frame = terminal.wait_for("Reboot pending", "Check again", frame=True)
+        assert re.search(r"Saved setup +Completed", frame)
         assert "Resume setup" not in frame
         assert "Open agent shell" not in frame
         assert "Ready for agent shell" not in frame
@@ -1773,6 +1788,7 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
     code, stdout, stderr = asb("doctor", "sandbox")
     assert code == 1, stdout + stderr
     assert "FAIL  Host" in stdout
+    assert "needs setup" not in stderr
     assert f"doctor {recovery_id(guest.parent)}" in stderr
     assert "reboot" not in json.loads(guest.read_text())["commands"]
     guest.write_text(json.dumps({"mode": "timeout", "commands": []}))
@@ -1789,6 +1805,23 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
     assert json.loads(path.read_text())["error"] is None
     assert "Passed" in asb("status", "sandbox")[1]
     assert asb("shell", "sandbox", input="exit\n")[0] == 0
+
+
+def test_doctor_cannot_finish_hetzner_furnishing(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    saved = json.loads(path.read_text())
+    saved.update(step="baseline", readiness="unknown")
+    saved["hetzner"]["agent_verified_at"] = None
+    path.write_text(json.dumps(saved))
+
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1, stdout + stderr
+    assert f"create --resume {recovery_id(cloud.parent)}" in stderr
+    assert "openclaw --project" not in stderr
+    assert (
+        json.loads(asb("status", machine_id, "--json")[1])["setup_step"] == "baseline"
+    )
 
 
 def test_dashboard_detects_reboot_during_interrupted_furnishing(ready_hetzner):

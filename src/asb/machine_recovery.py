@@ -87,7 +87,7 @@ def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | N
         return (
             "Check the original Hetzner project and recorded server in Hetzner Console."
         )
-    if record.step == "ready" and record.reboot_pending:
+    if record.setup_complete and record.reboot_pending:
         command = recovery_command(record, "doctor")
         return (
             "If still required, restart in Hetzner Console when safe. "

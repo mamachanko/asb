@@ -23,6 +23,7 @@ from asb.machine import (
     RecoveryAction,
     _save,
 )
+from asb.machine_assessment import assess
 from asb.openclaw import GATEWAY, OpenClawStatus, probe_gateway
 
 _SSH = "SSH as agent"
@@ -135,7 +136,7 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         visit,
         provider=ReadinessCheck("Hetzner", running, server["status"].capitalize()),
     )
-    if record.reboot_pending and record.step != "ready":
+    if record.reboot_pending and not record.setup_complete:
         return replace(
             visit,
             host=ReadinessCheck(_HOST, None, "Resume setup to verify the reboot."),
@@ -206,17 +207,24 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
 def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
     visit = observe_hetzner_visit(record)
     checks = visit.checks
-    passed = not record.reboot_pending and all(
-        check.passed is True or (check is visit.gateway and visit.gateway_absent)
-        for check in checks
+    assessment = assess(record)
+    passed = (
+        assessment.complete
+        and not assessment.reboot_pending
+        and all(
+            check.passed is True or (check is visit.gateway and visit.gateway_absent)
+            for check in checks
+        )
     )
     recovery: list[RecoveryAction] = []
     if visit.ssh_identity_conflict:
         recovery.append("identity")
     elif visit.ssh_unreachable:
         recovery.append("ssh")
-    elif not record.setup_complete:
+    elif not assessment.complete:
         recovery.append("setup")
+    elif assessment.reboot_pending:
+        recovery.append("reboot")
     runtime = (
         visit.openclaw
         if not recovery and visit.host.passed and visit.agent.passed
