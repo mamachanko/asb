@@ -4,7 +4,7 @@ import os
 import shlex
 import sys
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import Annotated
@@ -857,19 +857,26 @@ def _launch_ui(record: MachineRecord) -> int:
 
     from asb.openclaw_ui import open_ui
 
+    target = MachineChoice(record).label
+
+    def connecting() -> None:
+        pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
+
     def connected(address: str, opened: bool) -> None:
+        pending.close()
         if not opened:
             typer.echo("Could not open the default browser.", err=True)
-        typer.echo(f"{record.name} · Control UI · {address}")
+        typer.echo(f"{target} · Control UI · {address}")
         action = "reopen the browser" if opened else "retry"
-        typer.echo(f"Press o to {action} or Ctrl+C to stop forwarding.")
+        typer.echo(f"[o] {action}   [Ctrl+C] stop forwarding")
 
     fd = sys.stdin.fileno()
     saved = tty.tcgetattr(fd)
     try:
         # Waiting for the terminal to drain can stall a failed handoff.
         tty.setcbreak(fd, tty.TCSANOW)
-        return open_ui(record, connected, fd)
+        with ExitStack() as pending:
+            return open_ui(record, connecting, connected, fd)
     finally:
         tty.tcsetattr(fd, tty.TCSANOW, saved)
         tty.tcflush(fd, tty.TCIFLUSH)

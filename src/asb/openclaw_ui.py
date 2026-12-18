@@ -106,6 +106,7 @@ async def _forward(
     record: MachineRecord,
     args: list[str],
     env: dict[str, str] | None,
+    connecting: Callable[[], None],
     connected: Callable[[str, bool], None],
     fd: int,
 ) -> int:
@@ -188,6 +189,8 @@ async def _forward(
                     opened = await _open_browser(base + "#" + fragment, directory)
                     connected(base, opened)
                     await wake.wait()
+                    if not failed:
+                        connecting()
                 raise MachineError("Control UI forwarding failed.")
         finally:
             loop.remove_reader(fd)
@@ -195,7 +198,10 @@ async def _forward(
 
 
 def open_ui(
-    record: MachineRecord, connected: Callable[[str, bool], None], fd: int
+    record: MachineRecord,
+    connecting: Callable[[], None],
+    connected: Callable[[str, bool], None],
+    fd: int,
 ) -> int:
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
@@ -206,7 +212,7 @@ def open_ui(
             for sig in (signal.SIGTERM, signal.SIGHUP)
         }
         try:
-            return asyncio.run(_forward(record, args, env, connected, fd))
+            return asyncio.run(_forward(record, args, env, connecting, connected, fd))
         except KeyboardInterrupt:
             return 130
         finally:
@@ -214,6 +220,7 @@ def open_ui(
                 signal.signal(sig, handler)
 
     program = files("asb").joinpath("_guest_ui.py").read_text(encoding="utf-8")
+    connecting()
     return run_machine_command(
         record,
         ("python3", "-c", program, str(_PORT)),
