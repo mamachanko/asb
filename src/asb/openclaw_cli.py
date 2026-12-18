@@ -125,15 +125,19 @@ def openclaw_tasks(ctx: typer.Context, *, interfaces: bool = False) -> tuple[Tas
 def _interface_task(ctx: typer.Context, title: str, command: str, launch) -> Task:
     picker = MachinePicker(title, "Open")
 
-    def connect(record: MachineRecord, *, start: bool) -> int | None:
-        code = launch(record, start=start)
-        if code in (0, 130):
-            raise BackToMenu
-        return code
-
+    connect = partial(_menu_interface, launch)
     return Task(
         title, command, lambda: _with_machine(ctx, picker, None, False, connect)
     )
+
+
+def _menu_interface(
+    launch, record: MachineRecord, *, start: bool = False
+) -> int | None:
+    code = launch(record, start=start)
+    if code in (0, 130):
+        raise BackToMenu
+    return code
 
 
 def select_machine(
@@ -356,10 +360,11 @@ def _install(
                 machine_cli._open_machine_shell(record, start=False, terminal=True)
             )
         if handoff := {"tui": open_tui, "ui": show_ui, "logs": show_logs}.get(action):
-            code = handoff(record)
-            if code is None or (
-                from_menu and action in ("tui", "ui") and code in (0, 130)
-            ):
+            if from_menu and action in ("tui", "ui"):
+                code = _menu_interface(handoff, record)
+            else:
+                code = handoff(record)
+            if code is None:
                 raise BackToMenu
             raise typer.Exit(code)
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
