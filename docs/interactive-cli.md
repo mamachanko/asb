@@ -8,11 +8,9 @@ Run `asb` in a terminal to choose a task. Run `asb -h` to see commands and flags
 | --- | --- |
 | `asb` | Home, with shortcuts beside each task where space permits |
 | `asb machine` or `asb m` | The dashboard, with actions for the selected machine |
-| `asb openclaw` or `asb oc` | Installation, recovery, gateway logs, terminal chat and the browser Control UI |
+| `asb openclaw` or `asb oc` | Installation, recovery, [terminal and browser access](#openclaw-access) and gateway logs |
 
 After an inline result, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
-
-Choose **Open terminal UI** or **Open web UI** from the OpenClaw menu to use the same machine picker as gateway logs. The dashboard offers both actions on the selected machine and skips the picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
 
 ## Choosing a machine
 
@@ -77,4 +75,38 @@ Show aliases in help and shell completion. Complete machine names and IDs from l
 | `-i` | `--ids` | `-s` | `--start` |
 | `-a` | `--admin` | `-h` | `--help` |
 
-Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation, gateway logs and either OpenClaw interface, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
+Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation, terminal and browser access, and gateway logs, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
+
+## OpenClaw access
+
+Run either command in an interactive terminal on your computer. Both work with Docker and Hetzner machines.
+
+| Command | What opens |
+| --- | --- |
+| `asb openclaw tui [NAME_OR_ID]` | OpenClaw’s native terminal chat as the machine’s `agent` account |
+| `asb openclaw ui [NAME_OR_ID]` | The full OpenClaw Control UI in your default browser |
+
+Both commands follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
+
+After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs** or **Finish**. Press Esc to finish. Scripted installs end with a summary.
+
+If you requested an interface directly, ASB checks the selected machine and its gateway before connecting.
+
+| Machine state | Next step |
+| --- | --- |
+| Stopped | Confirm startup or pass `--start`. ASB checks the gateway after startup. |
+| OpenClaw absent | Choose **Install and connect** and select a release. |
+| Installation interrupted | [Resume installation](#resuming-work) at the requested release. |
+| Gateway unhealthy | View gateway logs or restore the installed release with its existing configuration and credentials. |
+| Busy or unverifiable | Check the reason and retry when the machine is ready. |
+
+After installation or recovery, ASB checks the same machine again and opens the requested interface directly. Cancelling leaves the interface closed.
+
+A healthy gateway is enough to open either interface. OpenClaw handles onboarding, provider sign-in, model configuration and your choice of agent and conversation. You may need to configure a model before an agent can reply.
+
+### Browser access
+
+ASB starts a private tunnel in the foreground and opens the Control UI once the gateway is reachable. The terminal shows the machine, local address and keyboard controls. The address uses a free port on your computer’s loopback interface. ASB sends the pairing link directly to the browser and leaves credentials out of the displayed URL.
+
+- Closing a browser tab keeps the tunnel open. Press lowercase `o` in the terminal to reopen the Control UI or retry a failed browser launch through the same tunnel.
+- Press Ctrl+C to stop forwarding and return to the calling terminal or menu. The machine and gateway keep running. Your browser can retain administrator access through its pairing even after the tunnel closes.

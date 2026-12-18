@@ -75,3 +75,11 @@ Completing an **Interrupted OpenClaw installation** at the **Requested OpenClaw 
 **Gateway health**
 
 The result of a live check of the OpenClaw gateway on a **Machine**. It is independent of the machine’s last readiness check.
+
+**OpenClaw Control UI**
+
+The browser interface for a **Machine**’s OpenClaw gateway. Operators can chat with agents and manage OpenClaw in the same interface.
+
+**OpenClaw TUI**
+
+OpenClaw’s terminal interface for chatting with agents on a **Machine**.
