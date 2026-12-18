@@ -124,7 +124,7 @@ In an interactive terminal, run `asb openclaw ui sandbox` (or `asb oc ui` to cho
 
 ASB opens the Control UI in your default browser. It forwards through the recorded Docker container without publishing a port. The terminal shows the machine and local address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy.
 
-Closing the tab leaves forwarding active. Press **Ctrl+C** in the terminal to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
+Closing the tab leaves forwarding active. Press lowercase **o** in the terminal to reopen the Control UI or retry a failed browser launch. No Enter is needed. ASB uses a fresh pairing link on the same local address. Press **Ctrl+C** to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
 
 If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 

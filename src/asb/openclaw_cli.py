@@ -733,8 +733,9 @@ def ui(
     """Open the Control UI in your default browser.
 
     Run in an interactive terminal. Omit the machine name or ID to choose a target.
-    ASB pairs the browser through a private local tunnel. Press Ctrl+C to stop
-    forwarding. This leaves the gateway running and the browser paired.
+    ASB pairs the browser through a private local tunnel. Press o to reopen the
+    browser or retry a failed launch. Press Ctrl+C to stop forwarding. This leaves
+    the gateway running and the browser paired.
     """
     if not machine_cli._terminal():
         raise typer.BadParameter("The Control UI requires an interactive terminal.")
@@ -750,12 +751,20 @@ def show_ui(record: MachineRecord, *, start: bool = False) -> int | None:
 
 
 def _launch_ui(record: MachineRecord) -> int:
+    import tty
+
     from asb.openclaw_ui import open_ui
 
     def connected(address: str, opened: bool) -> None:
         if not opened:
             typer.echo("Could not open the default browser.", err=True)
         typer.echo(f"{record.name} · Control UI · {address}")
-        typer.echo("Press Ctrl+C to stop forwarding.")
+        action = "reopen the browser" if opened else "retry"
+        typer.echo(f"Press o to {action} or Ctrl+C to stop forwarding.")
 
-    return open_ui(record, connected)
+    fd = sys.stdin.fileno()
+    saved = tty.setcbreak(fd, tty.TCSANOW)
+    try:
+        return open_ui(record, connected, fd)
+    finally:
+        tty.tcsetattr(fd, tty.TCSANOW, saved)
