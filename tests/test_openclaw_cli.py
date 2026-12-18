@@ -766,8 +766,34 @@ def test_gateway_logs_requires_selector_outside_terminal(tmp_path):
     assert "Provide a machine name or ID outside a terminal." in result.stderr
 
 
-def test_status_confirms_missing_openclaw(verified_machine, simulated_agent):
+def test_status_prioritizes_unfinished_setup_over_openclaw(
+    verified_machine, simulated_agent
+):
     record, initial, _ = verified_machine
+    for options in ([], ["--details"]):
+        result = runner.invoke(
+            app,
+            ["machine", "--project", str(record.root), "status", record.name, *options],
+        )
+        assert result.exit_code == 0, result.output
+        assert f"create --resume {record.inventory_id}:{record.id}" in result.stdout
+        assert "openclaw --project" not in result.stdout
+    assert record.path.read_bytes() == initial
+
+
+@pytest.fixture
+def ready_machine(verified_machine):
+    from asb.machine import _save
+
+    record, _, _ = verified_machine
+    record.step = "ready"
+    record.hetzner.agent_verified_at = record.hetzner.host_verified_at
+    _save(record)
+    return record, record.path.read_bytes()
+
+
+def test_status_confirms_missing_openclaw(ready_machine, simulated_agent):
+    record, initial = ready_machine
     args = ["machine", "--project", str(record.root), "status", record.name]
     result = runner.invoke(app, [*args, "--json"])
     assert result.exit_code == 0, result.output
@@ -789,8 +815,8 @@ def test_status_confirms_missing_openclaw(verified_machine, simulated_agent):
     assert not (simulated_agent / ".openclaw").exists()
 
 
-def test_status_checks_gateway_live_without_repair(verified_machine, simulated_agent):
-    record, initial, _ = verified_machine
+def test_status_checks_gateway_live_without_repair(ready_machine, simulated_agent):
+    record, initial = ready_machine
     project = ["--project", str(record.root)]
     result = runner.invoke(
         app, ["openclaw", *project, "install", record.name, "--version", "2026.11.12"]

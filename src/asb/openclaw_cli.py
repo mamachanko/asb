@@ -170,10 +170,7 @@ def _install_on(
     visual = current_screen_fd() is not None
     if machine_cli._terminal():
         label = machine_cli._machine_choice_label(record)
-        if any(
-            other.id == record.name and other.id != record.id
-            for other in inventory.records()
-        ):
+        if inventory.display_selector(record) != record.name:
             label += f" · {record.id}"
     else:
         label = f"{record.name} ({record.backend.capitalize()}, {record.id})"

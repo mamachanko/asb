@@ -8,6 +8,7 @@ import termios
 from time import monotonic
 
 import pytest
+from terminal_fixtures import recovery_id
 
 
 @pytest.fixture
@@ -263,9 +264,7 @@ def test_finish_after_initial_install_failure_leaves_exact_retry_in_scrollback(
     state.update(fresh_openclaw=True)
     guest.write_text(json.dumps(state))
     (tmp_path / "fail-installer").touch()
-    [record] = (tmp_path / ".asb/machines").glob("*.json")
-    target = f"{json.loads(record.read_text())['inventory_id']}:{record.stem}"
-    retry = f"install {target} --version 2026.11.12"
+    retry = f"install {recovery_id(tmp_path)} --version 2026.11.12"
     with asb.dashboard(
         "install", "--version", "2026.11.12", group="openclaw"
     ) as terminal:

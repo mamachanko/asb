@@ -199,14 +199,15 @@ def test_suggested_doctor_reaches_the_machine_when_id_is_ambiguous(
     assert "sandbox is ready" in doctor.stdout
 
 
+@pytest.mark.parametrize("options", [(), ("--details",)])
 def test_docker_baseline_needs_final_readiness_before_optional_install(
-    tmp_path, guest_commands
+    tmp_path, guest_commands, options
 ):
     record = Inventory(tmp_path).records()[0]
     state = json.loads(record.path.read_text())
     state.update(step="baseline", readiness="unknown", checked_at=None)
     record.path.write_text(json.dumps(state))
-    report = guest_commands("status", "--details")
+    report = guest_commands("status", *options)
     assert report.exit_code == 0
     assert "Incomplete (baseline)" in report.stdout
     assert f"create --resume {record.inventory_id}:{record.id}" in report.stdout

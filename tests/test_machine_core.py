@@ -680,6 +680,48 @@ def test_delete_preview_binds_both_ids_even_on_repeat(inventory, docker):
     assert refused.exit_code == 1 and "Inventory identity changed" in refused.stderr
 
 
+def test_delete_does_not_report_absence_when_scan_fails(inventory, docker):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    directory = record.path.parent
+    directory.rename(directory.with_name("saved"))
+    directory.touch()
+    result = CliRunner().invoke(
+        app,
+        [
+            "machine",
+            "--project",
+            str(record.root),
+            "delete",
+            record.qualified_id,
+            "--yes",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "Cannot read" in result.stderr
+    assert "already absent" not in result.stdout
+    assert record.provider_id in docker.containers
+
+
+def test_status_preserves_unusual_path_on_a_single_shell_line(tmp_path, docker):
+    root = tmp_path / "demo's\t$HOME\n"
+    record = machine.create_machine(machine.Inventory(root), "sandbox", TARGET)
+    docker.containers[record.provider_id]["State"]["Status"] = "exited"
+    result = CliRunner().invoke(
+        app, ["machine", "--project", str(root), "status", record.name, "--details"]
+    )
+    assert result.exit_code == 0, result.output
+    command = result.stdout.split("machine --project ", 1)[1].rstrip("\n")
+    assert "\n" not in command and "\t" not in command
+    args = subprocess.check_output(["bash", "-c", "printf '%s\\0' " + command])
+    assert args.split(b"\0") == [
+        bytes(root),
+        b"shell",
+        record.qualified_id.encode(),
+        b"--start",
+        b"",
+    ]
+
+
 def test_shell_retry_stays_bound_to_the_original_inventory_and_machine(
     tmp_path, docker, monkeypatch
 ):

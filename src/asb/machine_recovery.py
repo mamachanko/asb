@@ -4,14 +4,30 @@ import os
 import shlex
 import shutil
 import sys
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
-from asb.machine import DeletionPlan, MachineRecord
+from asb.machine import DeletionPlan, MachineRecord, QualifiedMachineID
 
 if TYPE_CHECKING:
     from asb.hetzner_delete import HetznerDeletionPlan
+
+
+def _quote(argument: str) -> str:
+    # Keep control characters out of terminal output, even inside quoted paths.
+    if argument.isprintable():
+        return shlex.quote(argument)
+    parts = []
+    for printable, chars in groupby(argument, str.isprintable):
+        part = "".join(chars)
+        if printable:
+            parts.append(shlex.quote(part))
+        else:
+            escapes = "".join(f"\\{byte:03o}" for byte in os.fsencode(part))
+            parts.append(f"$'{escapes}'")
+    return "".join(parts)
 
 
 def asb_command(*args: str) -> str:
@@ -29,7 +45,7 @@ def asb_command(*args: str) -> str:
         prefix = (executable,)
     else:
         prefix = ("asb",)
-    return shlex.join((*prefix, *args))
+    return " ".join(_quote(arg) for arg in (*prefix, *args))
 
 
 def recovery_command(
@@ -39,7 +55,7 @@ def recovery_command(
 ) -> str:
     """Keep the original inventory and machine even when names are reused."""
     target = (
-        f"{record.inventory_id}:{record.machine_id}"
+        str(QualifiedMachineID(record.inventory_id, record.machine_id))
         if not isinstance(record, MachineRecord)
         else record.qualified_id
     )
@@ -50,7 +66,7 @@ def recovery_command(
 
 def resume_command(record: MachineRecord, host_key_console: Path | None = None) -> str:
     evidence = (
-        ("--host-key-console", str(host_key_console.absolute()))
+        ("--host-key-console", str(host_key_console.expanduser().absolute()))
         if host_key_console is not None
         else ()
     )
