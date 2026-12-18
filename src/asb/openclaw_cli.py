@@ -662,23 +662,28 @@ def open_gateway(
             if not _prepare_gateway(record, "unknown", status, title):
                 return None
             continue
-        stopped = power in ("exited", "created", "off")
-        if stopped:
-            if not start and not machine_cli.confirm_machine_start(
-                f"Start {MachineChoice(record).label} and open the {title}?",
-                "Start and connect",
-            ):
+        try:
+            stopped = power in ("exited", "created", "off")
+            if stopped:
+                if not start and not machine_cli.confirm_machine_start(
+                    f"Start {MachineChoice(record).label} and open the {title}?",
+                    "Start and connect",
+                ):
+                    return None
+                with inventory.locked_record(record, "start") as current:
+                    _start_for_inspection(inventory, current, True)
+                    power = observe_machine(current)
+            with waiting(f"Checking OpenClaw on {record.name}…"):
+                status = check_gateway(record, power, started=stopped)
+                availability = gateway_availability(record, power, status)
+            if availability == "healthy":
+                return launch(record)
+            if not _prepare_gateway(record, availability, status, title):
                 return None
-            with inventory.locked_record(record, "start") as current:
-                _start_for_inspection(inventory, current, True)
-                power = observe_machine(current)
-        with waiting(f"Checking OpenClaw on {record.name}…"):
-            status = check_gateway(record, power, started=stopped)
-            availability = gateway_availability(record, power, status)
-        if availability == "healthy":
-            return launch(record)
-        if not _prepare_gateway(record, availability, status, title):
-            return None
+        except MachineBusy as error:
+            status = OpenClawStatus(None, None, "unknown", str(error))
+            if not _prepare_gateway(record, "unknown", status, title):
+                return None
         start = False
 
 

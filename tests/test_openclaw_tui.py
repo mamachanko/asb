@@ -267,3 +267,33 @@ def test_tui_does_not_start_a_baseline_container(docker_tui):
         terminal.wait_for("needs setup", timeout=2)
         assert terminal.process.wait(timeout=3) == 1
     assert json.loads(state.read_text())["State"]["Status"] == "exited"
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_busy_after_confirmation_requires_new_consent(docker_tui, stopped):
+    import fcntl
+
+    tui, docker, state = docker_tui
+    if stopped:
+        stop_machine(state)
+        action = "Start and connect"
+    else:
+        state.write_text(
+            json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+        )
+        action = "Restore gateway"
+    with tui(docker.name) as terminal:
+        terminal.wait_for(action, frame=True)
+        with docker.path.with_suffix(".lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            terminal.click(action)
+            terminal.wait_for("busy", "Recheck", frame=True, timeout=3)
+        terminal.click("Recheck")
+        terminal.wait_for(action, "Cancel", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=4) == 0
+    data = json.loads(state.read_text())
+    if stopped:
+        assert data["State"]["Status"] == "exited"
+    else:
+        assert data["failed_gateway"]
