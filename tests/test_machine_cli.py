@@ -431,24 +431,21 @@ def test_delete_without_selector_in_scripts(deletion, flags):
 @pytest.mark.parametrize("flags", [[], ["--plan"]])
 def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    plan = deletion.plan
     deletion.candidates.extend(
-        [
-            SimpleNamespace(
-                id="b" * 32,
-                name="first",
-                backend="docker",
-                context="other",
-                inventory_id=deletion.plan.inventory_id,
-            ),
-            SimpleNamespace(
-                id=deletion.plan.machine_id,
-                qualified_id=f"{deletion.plan.inventory_id}:{deletion.plan.machine_id}",
-                inventory_id=deletion.plan.inventory_id,
-                name="sandbox",
-                backend="docker",
-                context="recorded",
-            ),
-        ]
+        machine.MachineRecord(
+            id=machine_id,
+            name=name,
+            context=context,
+            daemon_id=plan.target.daemon_id,
+            endpoint=plan.target.endpoint,
+            inventory_id=plan.inventory_id,
+            root=plan.root,
+        )
+        for machine_id, name, context in (
+            ("b" * 32, "first", "other"),
+            (plan.machine_id, plan.name, plan.target.context),
+        )
     )
     result = runner.invoke(app, ["machine", "delete", *flags], input="3\n2\n\n")
 
