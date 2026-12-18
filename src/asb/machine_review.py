@@ -7,6 +7,7 @@ from rich.text import Text
 from asb.hetzner_delete import HetznerDeletionPlan
 from asb.hetzner_map import location_name
 from asb.machine import DeletionPlan, MachineRecord
+from asb.machine_assessment import MachineAssessment
 from asb.terminal_ui import (
     Click,
     TypedText,
@@ -27,7 +28,9 @@ def machine_location(record: MachineRecord) -> str:
     return location_name(record.hetzner.location)
 
 
-def show_machines(rows: list[tuple[MachineRecord, str, str]], ids_command: str) -> None:
+def show_machines(
+    rows: list[tuple[MachineRecord, str, MachineAssessment]], ids_command: str
+) -> None:
     console = Console(highlight=False, markup=False)
     console.print(heading("Machines"))
     console.print()
@@ -38,8 +41,9 @@ def show_machines(rows: list[tuple[MachineRecord, str, str]], ids_command: str) 
         table.add_column("Backend", style=INFO)
         table.add_column("Location / engine", style=MUTED)
     table.add_column("Power")
+    table.add_column("Setup")
     table.add_column("Last check")
-    for record, state, check in rows:
+    for record, state, assessment in rows:
         name = Text(record.name)
         where = machine_location(record)
         backend = record.backend.capitalize()
@@ -48,15 +52,13 @@ def show_machines(rows: list[tuple[MachineRecord, str, str]], ids_command: str) 
             name.append(f"\n{backend} · {where}", MUTED)
         else:
             fields.extend((backend, where))
-        if record.reboot_pending:
-            check = "Reboot pending"
-        elif record.backend == "hetzner" and not record.setup_complete:
-            check = "Setup failed" if record.error else "Setup pending"
         power = GOOD if state == "Running" else WARN
-        health = {"Passed": GOOD, "Failed": DANGER, "Setup failed": DANGER}.get(
-            check, WARN
-        )
-        table.add_row(name, *fields, Text(state, power), Text(check, health))
+        check = assessment.last_check
+        health = {"Passed": GOOD, "Failed": DANGER}.get(check, WARN)
+        setup = Text(assessment.setup_label, GOOD if assessment.complete else WARN)
+        if assessment.reboot_pending:
+            setup.append("\nReboot pending", WARN)
+        table.add_row(name, *fields, Text(state, power), setup, Text(check, health))
     console.print(table)
     console.print()
     console.print(Text.assemble(("Stable IDs  ", MUTED), (ids_command, INFO)))

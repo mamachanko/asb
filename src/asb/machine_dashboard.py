@@ -18,7 +18,8 @@ from asb.machine import (
     machine_shell,
     observe_machine,
 )
-from asb.machine_recovery import resume_command, setup_diagnostic
+from asb.machine_assessment import assess
+from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
 from asb.terminal_ui import (
     Click,
     draw_frame,
@@ -88,6 +89,7 @@ def _location_panel(location: str, width: int) -> list[Text]:
 
 @dataclass(frozen=True)
 class _DockerVisit:
+    state: str
     provider: ReadinessCheck
     checked_at: str
     last_success_at: str | None
@@ -118,7 +120,7 @@ class _Dashboard:
             isinstance(self.view, HetznerVisit)
             and not self._ssh_unreachable
             and not self.view.ssh_identity_conflict
-            and not self.record.setup_complete
+            and (not self.record.setup_complete or self.record.reboot_pending)
         ):
             return setup_diagnostic(self.record)
         return None
@@ -138,11 +140,16 @@ class _Dashboard:
             if self.view.ssh.passed is True and self.record.shell_allowed:
                 actions = (("shell", "Open agent shell"), *actions)
             return actions
-        if self.record.backend == "hetzner":
+        if not isinstance(self.view, _DockerVisit):
             return actions
-        if not self.record.shell_allowed:
+        if self.record.shell_allowed:
+            actions = (("shell", "Open shell"), *actions)
+        action = assess(self.record).next_action(self.view.state)
+        if action == "resume":
             return (("resume", "Resume setup"), *actions)
-        return (("shell", "Open shell"), *actions)
+        if action == "doctor":
+            return (("doctor", "Check readiness"), *actions)
+        return actions
 
     def _refresh(self) -> None:
         self.view = None
@@ -155,6 +162,7 @@ class _Dashboard:
             else:
                 state = observe_machine(self.record)
                 self.view = _DockerVisit(
+                    state,
                     ReadinessCheck(
                         "Docker",
                         state == "running",
@@ -162,7 +170,7 @@ class _Dashboard:
                     ),
                     datetime.now(UTC).isoformat(timespec="seconds"),
                     self.record.checked_at
-                    if self.record.readiness == "ready"
+                    if assess(self.record).readiness == "ready"
                     else None,
                 )
         except MachineError as error:
@@ -220,6 +228,9 @@ class _Dashboard:
         )
         if height > 20:
             rows.append(Text())
+        assessment = assess(self.record)
+        if isinstance(view, _DockerVisit):
+            rows.append(Text(f"  Last readiness check    {assessment.last_check}", INK))
         rows.extend(
             (
                 Text.assemble(
@@ -228,13 +239,7 @@ class _Dashboard:
                 ),
                 Text.assemble(
                     ("  Saved setup             ", MUTED),
-                    (
-                        self.record.setup_detail
-                        if self.record.backend == "hetzner"
-                        or not self.record.setup_complete
-                        else "Completed",
-                        INK,
-                    ),
+                    (assessment.saved_setup, INK),
                 ),
             )
         )
@@ -359,7 +364,7 @@ class _Dashboard:
                 while size == output_size():
                     if select.select([fd], [], [], 0.25)[0]:
                         action = self._handle(read_event(fd))
-                        if action in ("shell", "resume", "close"):
+                        if action in ("shell", "resume", "doctor", "close"):
                             return action
                         if action in ("check", "select"):
                             self.focus = 0
@@ -397,11 +402,12 @@ def show_dashboard(
                 if code:
                     dashboard.notice += f" Shell exited with status {code}."
             action = dashboard.browse(refresh=True)
-        recovery = (
-            f"Resume with: {resume_command(dashboard.record)}"
-            if action == "resume"
-            else dashboard.recovery
-        )
+        if action == "resume":
+            recovery = f"Resume with: {resume_command(dashboard.record)}"
+        elif action == "doctor":
+            recovery = f"Check with: {recovery_command(dashboard.record, 'doctor')}"
+        else:
+            recovery = dashboard.recovery
         if recovery:
             Console().print(Text(recovery), soft_wrap=True)
     except KeyboardInterrupt:

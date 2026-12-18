@@ -11,6 +11,7 @@ from rich.text import Text
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
 from asb.machine import MachineRecord, MachineStatus, observe_status, recorded_status
+from asb.machine_assessment import assess
 from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
 from asb.machine_review import machine_location
 from asb.openclaw import OpenClawStatus, gateway_status
@@ -83,7 +84,7 @@ def show_status(
     with waiting("Checking gateway health…"):
         runtime = gateway_status(record, result.state)
     lines = _gateway_lines(record, result, runtime)
-    action = _next_step(record, result, runtime)
+    action = next_step(record, result, runtime)
     if action:
         lines.extend([Text(), Text(action, INFO)])
     for line in lines:
@@ -140,19 +141,18 @@ def _machine_lines(
             Text(f"   {label:<16}{value}", MUTED) for label, value in fields if value
         )
         lines.append(Text())
-    if record.reboot_pending:
-        lines.append(Text("!  Awaiting reboot verification", WARN))
-        if record.error and result.setup_detail:
-            lines.append(Text(f"   {result.setup_detail}", MUTED))
-    elif record.setup_complete and result.setup_detail is None:
+    assessment = assess(record)
+    if assessment.complete:
         lines.append(Text("✓  Saved setup   Complete", GOOD))
     else:
         lines.append(Text(f"!  Saved setup   Incomplete ({result.setup_step})", WARN))
-        lines.append(Text(f"   {record.setup_detail}", MUTED))
-    readiness = {"unknown": "Pending", "ready": "Passed", "failed": "Failed"}
-    check = "Not checked"
-    if result.checked_at:
-        check = f"{readiness[result.readiness]} · {_when(result.checked_at, details)}"
+    if assessment.reboot_pending:
+        lines.append(Text("!  Awaiting reboot verification", WARN))
+    if assessment.detail and (not assessment.reboot_pending or record.error):
+        lines.append(Text(f"   {assessment.detail}", MUTED))
+    check = assessment.last_check
+    if assessment.checked_at:
+        check += f" · {_when(assessment.checked_at, details)}"
     lines.append(Text(f"   Last readiness check   {check}"))
     if allocation:
         success = record.last_hetzner_success_at
@@ -189,7 +189,7 @@ def _gateway_lines(
     return lines
 
 
-def _next_step(
+def next_step(
     record: MachineRecord,
     result: MachineStatus,
     runtime: OpenClawStatus,
@@ -205,13 +205,14 @@ def _next_step(
         diagnostic = setup_diagnostic(record, result.state)
         if diagnostic:
             return diagnostic
-    if not record.setup_complete or result.setup_detail is not None:
-        return resume_command(record)
-    if result.state == "off":
+    action = assess(record).next_action(result.state)
+    if action == "resume":
+        return f"Resume with: {resume_command(record)}"
+    if action == "power_on":
         return "Start the server in Hetzner Console when needed."
-    if result.state == "exited":
+    if action == "start":
         return recovery_command(record, "shell", "--start")
-    if result.readiness == "failed":
+    if action == "doctor":
         return doctor
     return gateway_command(record, runtime)
 

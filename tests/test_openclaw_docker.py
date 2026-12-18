@@ -182,13 +182,16 @@ def test_colliding_name_and_id_retries_preserve_selection_and_start_consent(
     assert info["State"]["Status"] == "exited"
 
 
+@pytest.mark.parametrize("options", [(), ("--details",)])
 def test_suggested_doctor_reaches_the_machine_when_id_is_ambiguous(
-    guest_commands, colliding_machine
+    guest_commands, colliding_machine, options
 ):
     state = json.loads(colliding_machine.path.read_text())
     state.update(readiness="failed", checked_at="2025-01-02T03:04:05+00:00")
     colliding_machine.path.write_text(json.dumps(state))
-    report = guest_commands("status", "--details")
+    report = guest_commands("status", *options)
+    assert "Complete" in report.stdout and "Failed" in report.stdout
+    assert "openclaw --project" not in report.stdout
     command = shlex.split(report.stdout.strip().splitlines()[-1])
     assert command[-2:] == [
         "doctor",
@@ -199,20 +202,73 @@ def test_suggested_doctor_reaches_the_machine_when_id_is_ambiguous(
     assert "sandbox is ready" in doctor.stdout
 
 
-@pytest.mark.parametrize("options", [(), ("--details",)])
-def test_docker_baseline_needs_final_readiness_before_optional_install(
-    tmp_path, guest_commands, options
+@pytest.mark.parametrize("power", ["running", "exited"])
+def test_docker_baseline_needs_fresh_verification(
+    tmp_path, guest_commands, container, power
 ):
+    info, _ = container
+    info["State"]["Status"] = power
     record = Inventory(tmp_path).records()[0]
     state = json.loads(record.path.read_text())
-    state.update(step="baseline", readiness="unknown", checked_at=None)
+    state.update(
+        step="baseline",
+        readiness="ready",
+        checked_at="2025-01-02T03:04:05+00:00",
+        error="Previous verification interrupted",
+    )
     record.path.write_text(json.dumps(state))
-    report = guest_commands("status", *options)
-    assert report.exit_code == 0
-    assert "Incomplete (baseline)" in report.stdout
-    assert f"create --resume {record.inventory_id}:{record.id}" in report.stdout
-    assert "openclaw --project" not in report.stdout
-    assert json.loads(guest_commands("status", "--json").stdout)["setup_detail"] is None
+    before = record.path.read_bytes()
+    target = recovery_id(tmp_path)
+    action = "doctor" if power == "running" else "create --resume"
+    for options in ((), ("--details",)):
+        report = guest_commands("status", *options)
+        assert report.exit_code == 0
+        assert "Incomplete (baseline)" in report.stdout
+        assert "Previous verification interrupted" in report.stdout
+        assert f"{action} {target}" in report.stdout
+        assert "openclaw --project" not in report.stdout
+    saved = json.loads(guest_commands("status", "--json").stdout)
+    assert saved["setup_detail"] is None and saved["setup_step"] == "baseline"
+    assert saved["readiness"] == "ready"
+    listing = CliRunner().invoke(app, ["machine", "--project", str(tmp_path), "ls"])
+    assert "Verify" in listing.stdout and "Passed" in listing.stdout
+    assert record.path.read_bytes() == before
+    assert info["State"]["Status"] == power
+
+    check = guest_commands("doctor")
+    saved = json.loads(guest_commands("status", "--json").stdout)
+    if power == "running":
+        assert check.exit_code == 0, check.output
+        assert saved["setup_step"] == "ready" and saved["readiness"] == "ready"
+        assert json.loads(record.path.read_text())["error"] is None
+    else:
+        assert check.exit_code == 1
+        assert f"create --resume {target}" in check.stderr
+        assert saved["setup_step"] == "baseline" and saved["readiness"] == "failed"
+        assert info["State"]["Status"] == "exited"
+
+
+@pytest.mark.parametrize("step", ["baseline", "ready"])
+def test_failed_machine_check_preserves_setup_and_takes_priority(
+    tmp_path, guest_commands, container, step
+):
+    info, _ = container
+    info["HostConfig"]["Privileged"] = True
+    [record] = Inventory(tmp_path).records()
+    state = json.loads(record.path.read_text())
+    record.path.write_text(json.dumps({**state, "step": step}))
+
+    check = guest_commands("doctor")
+    assert check.exit_code == 1
+    assert "FAIL  isolation" in check.stdout
+    assert "openclaw --project" not in check.stderr
+    saved = json.loads(guest_commands("status", "--json").stdout)
+    assert saved["setup_step"] == step
+    assert saved["readiness"] == "failed"
+    for options in ((), ("--details",)):
+        report = guest_commands("status", *options)
+        assert f"doctor {record.qualified_id}" in report.stdout
+        assert "openclaw --project" not in report.stdout
 
 
 def test_status_and_doctor_wait_for_guest_installer_lock(tmp_path, guest_commands):
@@ -351,7 +407,13 @@ def test_failed_start_and_missing_launcher_keep_installed_release(
     assert launcher.exists() == (issue != "launcher is missing")
 
 
-def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, container):
+@pytest.mark.parametrize("step", ["baseline", "ready"])
+def test_doctor_isolates_failed_gateway_from_machine_readiness(
+    tmp_path, container, step
+):
+    [record] = Inventory(tmp_path).records()
+    state = json.loads(record.path.read_text())
+    record.path.write_text(json.dumps({**state, "step": step}))
     info, gateway = container
     info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
     gateway.update(installed=True, version="2026.11.12", passed=False, detail="Stopped")
@@ -360,6 +422,7 @@ def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, contain
     assert result.exit_code == 1, result.stdout
     assert "PASS  Operator shell" in result.stdout
     assert "FAIL  OpenClaw gateway · Stopped" in result.stdout
+    assert "failed readiness checks" not in result.stderr
     assert (
         f"asb openclaw --project {tmp_path} install {recovery_id(tmp_path)}"
         in result.stderr
@@ -370,6 +433,7 @@ def test_doctor_isolates_failed_gateway_from_machine_readiness(tmp_path, contain
     )
     status = CliRunner().invoke(app, [*machine, "status", "sandbox", "--json"])
     report = json.loads(status.stdout)
+    assert report["setup_step"] == "ready"
     assert report["readiness"] == "ready"
     assert report["openclaw"]["gateway"] == "unhealthy"
 
