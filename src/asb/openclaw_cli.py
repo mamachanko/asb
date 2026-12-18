@@ -763,8 +763,11 @@ def _launch_ui(record: MachineRecord) -> int:
         typer.echo(f"Press o to {action} or Ctrl+C to stop forwarding.")
 
     fd = sys.stdin.fileno()
-    saved = tty.setcbreak(fd, tty.TCSANOW)
+    saved = tty.tcgetattr(fd)
     try:
+        # Waiting for the terminal to drain can stall a failed handoff.
+        tty.setcbreak(fd, tty.TCSANOW)
         return open_ui(record, connected, fd)
     finally:
         tty.tcsetattr(fd, tty.TCSANOW, saved)
+        tty.tcflush(fd, tty.TCIFLUSH)
