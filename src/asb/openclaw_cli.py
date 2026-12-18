@@ -3,7 +3,9 @@
 import os
 import shlex
 import sys
+from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -28,11 +30,14 @@ from asb.machine_recovery import asb_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
     OpenClawStatus,
+    gateway_availability,
+    gateway_status,
     inspect_install,
     inspect_recovery,
     install_openclaw,
     openclaw_session,
     probe_gateway,
+    run_tui,
     start_for_install,
 )
 from asb.openclaw_logs import read_logs
@@ -45,10 +50,12 @@ from asb.openclaw_picker import (
 )
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
+from asb.setup_output import scrub_setup_detail
 from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     current_screen_fd,
     interactive_screen,
+    preserve_terminal,
     supports_interactive_screen,
 )
 from asb.waiting import waiting
@@ -560,6 +567,64 @@ def _install_on(
 
 
 @openclaw_app.command(cls=HelpCommand)
+def tui(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Open OpenClaw terminal chat through the machine's running gateway."""
+    if not machine_cli._terminal():
+        raise typer.BadParameter("OpenClaw chat requires an interactive terminal.")
+    picker = MachinePicker("Open terminal UI", "Open")
+    try:
+        _with_machine(ctx, picker, selector, start, open_tui)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def open_tui(record: MachineRecord, *, start: bool = False) -> int | None:
+    return open_gateway(record, start=start, launch=_launch_tui, title="terminal UI")
+
+
+def open_gateway(
+    record: MachineRecord,
+    *,
+    start: bool = False,
+    launch: Callable[[MachineRecord], int],
+    title: str,
+) -> int | None:
+    inventory = Inventory(record.root)
+    with waiting(f"Checking power for {record.name}…"):
+        inventory.recheck(record, require_unchanged=True)
+        power = observe_machine(record)
+    if power in ("exited", "created", "off"):
+        if not start and not machine_cli.confirm_machine_start(
+            f"Start {record.name} and open the {title}?", "Start and connect"
+        ):
+            return None
+        with inventory.locked_record(record, "start") as current:
+            _start_for_inspection(inventory, current, True)
+            power = observe_machine(current)
+    with waiting(f"Checking OpenClaw on {record.name}…"):
+        inventory.recheck(record, require_unchanged=True)
+        status = gateway_status(record, power)
+        inventory.recheck(record, require_unchanged=True)
+        if gateway_availability(record, power, status) != "healthy":
+            raise MachineError(
+                f"Cannot open the {title} on {record.name}. "
+                f"{scrub_setup_detail(status.detail)}"
+            )
+    return launch(record)
+
+
+def _launch_tui(record: MachineRecord) -> int:
+    with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
+        return run_tui(record, handoff=stop)
+
+
+@openclaw_app.command(cls=HelpCommand)
 def logs(
     ctx: typer.Context,
     selector: Selector = None,
@@ -586,6 +651,16 @@ def _logs(
     start: bool = False,
     follow: bool = False,
 ) -> None:
+    _with_machine(ctx, picker, selector, start, partial(show_logs, follow=follow))
+
+
+def _with_machine(
+    ctx: typer.Context,
+    picker: MachinePicker,
+    selector: str | None,
+    start: bool,
+    action,
+) -> None:
     with _report_error():
         changed = False
         while True:
@@ -595,11 +670,7 @@ def _logs(
             if record is None:
                 raise BackToMenu
             try:
-                code = show_logs(
-                    record,
-                    follow=follow,
-                    start=start,
-                )
+                code = action(record, start=start)
             except SelectionChanged:
                 if selector is not None:
                     raise

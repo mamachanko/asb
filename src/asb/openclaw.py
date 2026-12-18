@@ -3,6 +3,7 @@
 import json
 import shlex
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Literal, Protocol
@@ -20,7 +21,14 @@ from asb.hetzner_provision import (
     running_guest_session,
     start_guest,
 )
-from asb.machine import MachineError, MachineRecord, ReadinessCheck, operation_running
+from asb.machine import (
+    MachineError,
+    MachineRecord,
+    ReadinessCheck,
+    operation_running,
+    run_machine_command,
+    terminal_runner,
+)
 from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
@@ -354,3 +362,13 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
         return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     except MachineError as error:
         return OpenClawStatus(None, None, "unknown", str(error), "access")
+
+
+def run_tui(record: MachineRecord, *, handoff: Callable[[], None] | None) -> int:
+    return run_machine_command(
+        record,
+        ("/home/agent/.local/bin/openclaw", "tui"),
+        start=False,
+        terminal=True,
+        run=terminal_runner(handoff),
+    )

@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from simulated_guest import exec_guest
+from simulated_guest import exec_guest, run_tui
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 container = json.loads((root / "docker-status.json").read_text())
@@ -45,6 +45,9 @@ else:
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-2:] == ["/home/agent/.local/bin/openclaw", "tui"]:
+            assert "--tty" in command and "--interactive" in command
+            run_tui()
         if command[-3:] == ["codex", "login", "--device-auth"]:
             assert command[command.index("--workdir") + 1] == "/home/agent"
             print("Device flow")
