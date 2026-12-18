@@ -140,6 +140,27 @@ def test_dashboard_revokes_resume_consent_after_setup_finishes(status_inventory)
     assert docker.path.read_text() == ready
 
 
+def test_dashboard_delete_ignores_new_readiness_results(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root)) as terminal:
+        terminal.wait_for("Pending allocation", frame=True)
+        terminal.send(b"stopped")
+        terminal.wait_for("Filter: stopped", "Stopped", "Review deletion", frame=True)
+        saved = json.loads(docker.path.read_text())
+        saved.update(readiness="failed", checked_at="2026-01-01T10:00:00+00:00")
+        docker.path.write_text(json.dumps(saved))
+        terminal.click("Review deletion")
+        terminal.wait_for("▸ Cancel", "bind-mounted", frame=True, timeout=3)
+        saved.update(readiness="ready", checked_at="2026-01-01T10:01:00+00:00")
+        docker.path.write_text(json.dumps(saved))
+        terminal.send(b"\t\r")
+        terminal.wait_for("Deleted stopped.", "Pending allocation", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not docker.path.exists()
+    assert (cloud.parent / "provider-requests").read_text().count("container rm") == 1
+
+
 def test_dashboard_refuses_a_replacement_and_refreshes_removed_targets(
     status_inventory,
 ):

@@ -24,6 +24,7 @@ from asb.create_runtime import (
     preflight_hetzner,
     prompt_value,
 )
+from asb.deletion_approval import recheck_deletion_target
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import HetznerChoices, create_hetzner, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
@@ -992,7 +993,6 @@ def _delete_hetzner(
     *,
     preview: bool,
     yes: bool,
-    chosen: MachineRecord | None = None,
 ) -> str | None:
     typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
     typer.echo(f"  Project     {deletion.root}")
@@ -1024,7 +1024,7 @@ def _delete_hetzner(
         default=False,
     ):
         return "Cancelled."
-    return _apply_deletion(inventory, deletion, chosen=chosen)
+    return _apply_deletion(inventory, deletion)
 
 
 def _apply_deletion(
@@ -1032,10 +1032,9 @@ def _apply_deletion(
     deletion: DeletionPlan | HetznerDeletionPlan,
     *,
     visual: bool = False,
-    chosen: MachineRecord | None = None,
 ) -> str:
     try:
-        delete_machine(inventory, deletion, chosen=chosen)
+        delete_machine(inventory, deletion)
     except MachineError as error:
         if isinstance(deletion, DeletionPlan):
             raise
@@ -1101,11 +1100,11 @@ def _pick_permanent_deletion(inventory: Inventory) -> None:
     picker = MachinePicker(
         "Select a machine to delete", "Delete permanently", destructive=True
     )
-    chosen = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    chosen = picker.pick(inventory, load, initial=choices)
     if chosen is None:
         typer.echo("Cancelled.")
         return
-    typer.echo(_apply_deletion(inventory, plans[chosen.id], chosen=chosen))
+    typer.echo(_apply_deletion(inventory, plans[chosen.id]))
 
 
 @machine_app.command(cls=HelpCommand)
@@ -1249,7 +1248,6 @@ def _delete(
                 deletion,
                 plan=plan,
                 yes=yes,
-                chosen=correction,
                 can_go_back=chosen is not None,
             )
         except BackToMenu:
@@ -1267,7 +1265,6 @@ def _review_deletion(
     *,
     plan: bool,
     yes: bool,
-    chosen: MachineRecord | None = None,
     can_go_back: bool = False,
 ) -> str | None:
     if fd is not None:
@@ -1289,13 +1286,11 @@ def _review_deletion(
                 ],
                 output_size(),
             )
-            result = _apply_deletion(inventory, deletion, visual=True, chosen=chosen)
+            result = _apply_deletion(inventory, deletion, visual=True)
             screen.close()
             return result
     if isinstance(deletion, HetznerDeletionPlan):
-        return _delete_hetzner(
-            inventory, deletion, preview=plan, yes=yes, chosen=chosen
-        )
+        return _delete_hetzner(inventory, deletion, preview=plan, yes=yes)
     missing = deletion.state == "missing"
     action = "Remove the inventory record for" if missing else "Permanently delete"
     typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
@@ -1346,7 +1341,7 @@ def _review_deletion(
         default=False,
     ):
         return "Cancelled."
-    return _apply_deletion(inventory, deletion, chosen=chosen)
+    return _apply_deletion(inventory, deletion)
 
 
 def _choose_diagnostic(
@@ -1765,7 +1760,11 @@ def _dashboard_action(
     runtime: OpenClawStatus | None,
 ) -> str | None:
     """Return a dashboard notice, or None to keep the printed result visible."""
-    record = inventory.recheck(record, require_unchanged=True)
+    record = (
+        recheck_deletion_target(inventory, record)
+        if action == "delete"
+        else inventory.recheck(record, require_unchanged=True)
+    )
     if action in ("install", "recover", "change", "inspect", "logs"):
         from asb.openclaw_cli import dashboard_gateway
 
@@ -1786,7 +1785,6 @@ def _dashboard_action(
                 deletion,
                 plan=False,
                 yes=False,
-                chosen=record,
             )
     if action in ("shell", "admin", "login"):
         code = _access(

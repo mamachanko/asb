@@ -1,5 +1,76 @@
 import json
 
+import pytest
+
+
+@pytest.mark.parametrize("route", ["review", "correction", "picker"])
+def test_delete_refuses_to_stop_a_container_started_during_review(
+    status_inventory, route
+):
+    asb, cloud, docker, _ = status_inventory
+    provider = cloud.parent / "docker-status.json"
+    args = {"review": [docker.name], "correction": ["stoped", "-y"], "picker": ["-y"]}
+    with asb.dashboard("-p", str(docker.root), "delete", *args[route]) as terminal:
+        if route == "correction":
+            terminal.wait_for("Did you mean", "stopped", frame=True)
+            terminal.send(b"\r")
+        if route != "picker":
+            terminal.wait_for("Review deletion", "▸ Cancel", frame=True)
+            terminal.send(b"\t")
+            terminal.wait_for("▸ Delete", frame=True)
+        else:
+            terminal.wait_for("Delete permanently", "stopped", frame=True)
+            terminal.send(b"stopped\x1b[B")
+            terminal.wait_for("▸ stopped", frame=True)
+        info = json.loads(provider.read_text())
+        info["State"]["Status"] = "running"
+        provider.write_text(json.dumps(info))
+        terminal.send(b"\r")
+        terminal.wait_for("Error:", "confirm deletion again")
+        assert terminal.process.wait(timeout=5) == 1
+    requests = (cloud.parent / "provider-requests").read_text()
+    assert "container stop" not in requests
+    assert "container rm" not in requests
+    assert docker.path.exists()
+
+
+def test_scripted_delete_rechecks_power_before_stopping(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    (cloud.parent / "start-after-inspect").touch()
+    code, stdout, stderr = asb("-p", str(docker.root), "delete", docker.id, "--yes")
+    assert code == 1, stdout + stderr
+    assert "confirm deletion again" in stderr
+    requests = (cloud.parent / "provider-requests").read_text()
+    assert "container stop" not in requests and "container rm" not in requests
+    assert docker.path.exists()
+
+
+@pytest.mark.parametrize("change", ["external stop", "readiness"])
+def test_delete_picker_accepts_reduced_or_unchanged_impact(status_inventory, change):
+    asb, cloud, docker, _ = status_inventory
+    provider = cloud.parent / "docker-status.json"
+    stopped = provider.read_text()
+    if change == "external stop":
+        info = json.loads(stopped)
+        info["State"]["Status"] = "running"
+        provider.write_text(json.dumps(info))
+    with asb.dashboard("-p", str(docker.root), "delete", "-y") as terminal:
+        terminal.wait_for("Delete permanently", "stopped", frame=True)
+        terminal.send(b"stopped\x1b[B")
+        terminal.wait_for("▸ stopped", frame=True)
+        if change == "external stop":
+            provider.write_text(stopped)
+        else:
+            saved = json.loads(docker.path.read_text())
+            saved.update(readiness="failed", checked_at="2026-01-01T10:00:00+00:00")
+            docker.path.write_text(json.dumps(saved))
+        terminal.send(b"\r")
+        terminal.wait_for("Deleted stopped", timeout=3)
+        assert terminal.process.wait(timeout=5) == 0
+    assert "container stop" not in (cloud.parent / "provider-requests").read_text()
+    assert json.loads(provider.read_text()) is None
+    assert not docker.path.exists()
+
 
 def test_delete_yes_requires_navigation_even_for_one_machine(ready_hetzner):
     asb, cloud, _, machine_id = ready_hetzner

@@ -968,9 +968,14 @@ def test_missing_id_never_falls_back_to_replacement(
     original = docker.containers.pop(record.provider_id)
     replacement = {**original, "Id": "f" * 64}
     docker.containers[replacement["Id"]] = replacement
-    if not replaced_after_plan:
-        plan = machine.plan_deletion(inventory, record.name)
-        assert plan.state == "missing"
+    if replaced_after_plan:
+        docker.calls.clear()
+        with pytest.raises(machine.MachineError, match="Docker container changed"):
+            machine.delete_machine(inventory, plan)
+        assert record.path.exists()
+        assert deletion_effects(docker) == []
+    plan = machine.plan_deletion(inventory, record.name)
+    assert plan.state == "missing"
     assert plan.native_id == record.provider_id
     docker.calls.clear()
 

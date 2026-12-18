@@ -3457,6 +3457,30 @@ def test_hetzner_delete_forgets_missing_resources_with_the_verified_token(
     assert cloud_file.read_bytes() == before
 
 
+@pytest.mark.parametrize(("before", "after"), [("running", "off"), ("off", "running")])
+def test_hetzner_delete_rechecks_power_before_cleanup(ready_hetzner, before, after):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    cloud["servers"][0]["status"] = before
+    cloud_file.write_text(json.dumps(cloud))
+    with asb.dashboard("delete", machine_id, term="dumb") as terminal:
+        terminal.wait_for("Permanently delete sandbox")
+        cloud["servers"][0]["status"] = after
+        cloud_file.write_text(json.dumps(cloud))
+        terminal.send(b"y\n")
+        if after == "running":
+            terminal.wait_for("confirm deletion again")
+            assert terminal.process.wait(timeout=5) == 1
+            assert record.exists()
+            assert json.loads(cloud_file.read_text()) == cloud
+        else:
+            terminal.wait_for("Deleted sandbox", timeout=4)
+            assert terminal.process.wait(timeout=5) == 0
+            assert not record.exists()
+            assert json.loads(cloud_file.read_text())["servers"] == []
+
+
 def test_hetzner_delete_rechecks_firewall_after_interactive_confirmation(ready_hetzner):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, _ = _deletion_paths(cloud_file, machine_id)

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from asb.deletion_approval import verify_impact
 from asb.hetzner import (
     assigned_primary_ips,
     cloud_token,
@@ -393,10 +394,7 @@ def delete_hetzner(record: MachineRecord, preview: HetznerDeletionPlan) -> None:
     assert allocation is not None
     token = cloud_token()
     current = _inspect_deletion(record, token)
-    if current != preview:
-        raise MachineError(
-            "Hetzner machine changed. Preview and confirm deletion again."
-        )
+    verify_impact(preview, current)
     tofu = _OpenTofu(record, token, None)
     allocation.deletion = HetznerDeletionProgress(
         token_digest=_token_digest(record.id, token),
@@ -409,10 +407,7 @@ def delete_hetzner(record: MachineRecord, preview: HetznerDeletionPlan) -> None:
         with TemporaryDirectory(prefix="asb-delete-") as temporary:
             path = Path(temporary) / "destroy.tfplan"
             _prepare_destroy(tofu, path, preview)
-            if _inspect_deletion(record, token) != preview:
-                raise MachineError(
-                    "Hetzner machine changed. Preview and confirm deletion again."
-                )
+            verify_impact(current, _inspect_deletion(record, token))
             _save(record)
             try:
                 tofu._checked(
