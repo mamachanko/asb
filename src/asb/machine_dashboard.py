@@ -140,6 +140,8 @@ class _Dashboard:
             return actions
         if self.record.backend == "hetzner":
             return actions
+        if not self.record.shell_allowed:
+            return (("resume", "Resume setup"), *actions)
         return (("shell", "Open shell"), *actions)
 
     def _refresh(self) -> None:
@@ -401,6 +403,6 @@ def show_dashboard(
             else dashboard.recovery
         )
         if recovery:
-            Console(highlight=False, markup=False).print(recovery, soft_wrap=True)
+            Console().print(Text(recovery), soft_wrap=True)
     except KeyboardInterrupt:
         return

@@ -45,6 +45,8 @@ def asb_command(*args: str) -> str:
         prefix = (executable,)
     else:
         prefix = ("asb",)
+    if os.path.dirname(prefix[0]) and not os.path.isabs(prefix[0]):
+        prefix = (str(Path(prefix[0]).absolute()), *prefix[1:])
     return " ".join(_quote(arg) for arg in (*prefix, *args))
 
 

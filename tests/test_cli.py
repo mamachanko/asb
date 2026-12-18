@@ -135,6 +135,24 @@ def test_help_preserves_module_interpreter_options() -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires an executable symlink")
+@pytest.mark.parametrize("module", [False, True])
+def test_relative_launcher_survives_a_directory_change(tmp_path: Path, module: bool):
+    venv = tmp_path / "venv"
+    venv.symlink_to(Path(sys.executable).parent.parent, target_is_directory=True)
+    launcher = venv / "bin" / ("python" if module else "asb")
+    options = ("-P", "-m", "asb") if module else ()
+    result = run_cli(
+        ("--help",),
+        entry_point=(str(launcher.relative_to(tmp_path)), *options),
+        extra_env={"UV_RUN_RECURSION_DEPTH": "", "PATH": ""},
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    command = join((str(launcher), *options, "machine", "create"))
+    assert command in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires an executable symlink")
 @pytest.mark.parametrize("width", [40, 240])
 def test_help_uses_the_console_script_symlink(tmp_path: Path, width: int) -> None:
     launcher = tmp_path / "agent :rocket:"
