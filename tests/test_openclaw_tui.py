@@ -252,3 +252,14 @@ def test_terminal_ui_returns_to_the_text_openclaw_menu(docker_tui, status_invent
         )
         terminal.send(b"0\r")
         assert terminal.process.wait(timeout=5) == 0
+
+
+def test_tui_does_not_start_a_baseline_container(docker_tui):
+    tui, docker, state = docker_tui
+    stop_machine(state)
+    data = json.loads(docker.path.read_text())
+    docker.path.write_text(json.dumps({**data, "step": "baseline"}))
+    with tui(docker.name, "--start") as terminal:
+        terminal.wait_for("needs setup", timeout=2)
+        assert terminal.process.wait(timeout=3) == 1
+    assert json.loads(state.read_text())["State"]["Status"] == "exited"

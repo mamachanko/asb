@@ -144,11 +144,14 @@ def select_machine(
     visual: bool = True,
     changed: bool = False,
     installing: bool = False,
+    interface: bool = False,
 ) -> tuple[MachineRecord | None, bool]:
     if selector is None and not machine_cli._terminal():
         raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
 
     def eligible(record: MachineRecord) -> bool:
+        if interface:
+            return record.openclaw_interface_allowed
         return record.openclaw_install_allowed if installing else record.shell_allowed
 
     inventory = Inventory.discover(ctx.obj)
@@ -157,6 +160,8 @@ def select_machine(
             inventory, selector, picker.title
         )
         machine_cli._check_reboot(record)
+        if interface and record.shell_user != "agent":
+            raise MachineError(f"OpenClaw requires an agent account on {record.name}.")
         if not eligible(record):
             action = machine_cli._setup_action(record)
             raise MachineError(
@@ -743,7 +748,9 @@ def _logs(
     start: bool = False,
     follow: bool = False,
 ) -> None:
-    _with_machine(ctx, picker, selector, start, partial(show_logs, follow=follow))
+    _with_machine(
+        ctx, picker, selector, start, partial(show_logs, follow=follow), interface=False
+    )
 
 
 def _with_machine(
@@ -752,11 +759,15 @@ def _with_machine(
     selector: str | None,
     start: bool,
     action,
+    *,
+    interface: bool = True,
 ) -> None:
     with _report_error():
         changed = False
         while True:
-            record, corrected = select_machine(ctx, selector, picker, changed=changed)
+            record, corrected = select_machine(
+                ctx, selector, picker, changed=changed, interface=interface
+            )
             if corrected:
                 start = False
             if record is None:

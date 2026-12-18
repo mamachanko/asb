@@ -266,10 +266,7 @@ class _Dashboard:
             "created",
             "off",
         ):
-            if (
-                self.record.openclaw_install_allowed
-                and self.record.shell_user == "agent"
-            ):
+            if self.record.openclaw_interface_allowed:
                 actions = (
                     ("tui", "Open terminal UI"),
                     ("ui", "Open web UI"),
