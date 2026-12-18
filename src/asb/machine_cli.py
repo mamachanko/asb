@@ -24,7 +24,7 @@ from asb.create_runtime import (
     preflight_hetzner,
     prompt_value,
 )
-from asb.deletion_approval import recheck_deletion_target
+from asb.deletion_approval import DeletionImpactChanged, recheck_deletion_target
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import HetznerChoices, create_hetzner, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
@@ -1039,6 +1039,10 @@ def _delete_hetzner(
     return _apply_deletion(inventory, deletion)
 
 
+def _allocation_recovery(error: UncertainAllocationError) -> str:
+    return f"{error}\nRecover with: {resume_command(error.record)}"
+
+
 def _apply_deletion(
     inventory: Inventory,
     deletion: DeletionPlan | HetznerDeletionPlan,
@@ -1047,10 +1051,10 @@ def _apply_deletion(
 ) -> str:
     try:
         delete_machine(inventory, deletion)
+    except DeletionImpactChanged:
+        raise
     except UncertainAllocationError as error:
-        raise MachineError(
-            f"{error}\nRecover with: {resume_command(error.record)}"
-        ) from error
+        raise MachineError(_allocation_recovery(error)) from error
     except MachineError as error:
         if isinstance(deletion, DeletionPlan):
             raise
@@ -1080,8 +1084,7 @@ def _pick_permanent_deletion(inventory: Inventory) -> None:
                 try:
                     plan = plan_record_deletion(inventory, record)
                 except UncertainAllocationError as error:
-                    command = resume_command(error.record)
-                    reason = f"{error} Recover with: {command}"
+                    reason = _allocation_recovery(error).replace("\n", " ")
                     choices.append(
                         MachineChoice(record, unavailable=reason, failed=True)
                     )
@@ -1116,16 +1119,24 @@ def _pick_permanent_deletion(inventory: Inventory) -> None:
     picker = MachinePicker(
         "Select a machine to delete", "Delete permanently", destructive=True
     )
-    chosen = picker.pick(
-        inventory,
-        load,
-        initial=choices,
-        recheck=partial(recheck_deletion_target, inventory),
-    )
-    if chosen is None:
-        typer.echo("Cancelled.")
+    while True:
+        chosen = picker.pick(
+            inventory,
+            load,
+            initial=choices,
+            changed=choices is None,
+            recheck=partial(recheck_deletion_target, inventory),
+        )
+        if chosen is None:
+            typer.echo("Cancelled.")
+            return
+        try:
+            result = _apply_deletion(inventory, plans[chosen.id])
+        except DeletionImpactChanged:
+            choices = None
+            continue
+        typer.echo(result)
         return
-    typer.echo(_apply_deletion(inventory, plans[chosen.id]))
 
 
 @machine_app.command(cls=HelpCommand)
@@ -1256,8 +1267,7 @@ def _delete(
                 else plan_deletion(inventory, selector, stable_id_only=yes or picked)
             )
         except UncertainAllocationError as error:
-            command = resume_command(error.record)
-            raise MachineError(f"{error}\nRecover with: {command}") from error
+            raise MachineError(_allocation_recovery(error)) from error
         if deletion is None:
             screen.close()
             inventory_path = inventory.root / ".asb"

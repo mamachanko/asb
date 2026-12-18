@@ -1,6 +1,8 @@
 import json
 import re
 
+from terminal_fixtures import update_readiness
+
 
 def test_dashboard_checks_the_filtered_machine_and_holds_results(status_inventory):
     asb, cloud, docker, _ = status_inventory
@@ -146,13 +148,10 @@ def test_dashboard_delete_ignores_new_readiness_results(status_inventory):
         terminal.wait_for("Pending allocation", frame=True)
         terminal.send(b"stopped")
         terminal.wait_for("Filter: stopped", "Stopped", "Review deletion", frame=True)
-        saved = json.loads(docker.path.read_text())
-        saved.update(readiness="failed", checked_at="2026-01-01T10:00:00+00:00")
-        docker.path.write_text(json.dumps(saved))
+        update_readiness(docker, "failed")
         terminal.click("Review deletion")
         terminal.wait_for("▸ Cancel", "bind-mounted", frame=True, timeout=3)
-        saved.update(readiness="ready", checked_at="2026-01-01T10:01:00+00:00")
-        docker.path.write_text(json.dumps(saved))
+        update_readiness(docker, "ready", checked_at="2026-01-01T10:01:00+00:00")
         terminal.send(b"\t\r")
         terminal.wait_for("Deleted stopped.", "Pending allocation", frame=True)
         terminal.send(b"\x1b")

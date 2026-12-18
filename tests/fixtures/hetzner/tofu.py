@@ -104,6 +104,8 @@ if operation == "plan" and "-destroy" in args:
         arg.removeprefix("-out=") for arg in args if arg.startswith("-out=")
     )
     Path(plan_path).write_text(json.dumps({"resource_changes": changes}))
+    if cloud["mode"] == "replace-inventory-during-destroy-plan":
+        (root / ".asb/inventory.json").write_text(json.dumps({"id": "e" * 32}))
     if cloud["mode"] == "start-during-destroy-plan":
         cloud["servers"][0]["status"] = "running"
         cloud_file.write_text(json.dumps(cloud))
@@ -162,6 +164,8 @@ elif operation == "apply" and args[-1] != "purchase.tfplan":
                 ip["assignee_id"] = None
     if cloud["mode"] != "lost-destroy-state":
         save_state()
+    if cloud["mode"] == "replace-inventory-during-apply":
+        (root / ".asb/inventory.json").write_text(json.dumps({"id": "e" * 32}))
     cloud_file.write_text(json.dumps(cloud))
     if cloud["mode"] in {"partial-destroy", "lost-destroy-state"}:
         sys.exit(1)
