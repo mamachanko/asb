@@ -86,7 +86,7 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
 
-In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat as the agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat with an agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
 
 If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. Both commands check the live gateway independently of the last machine readiness check.
 
