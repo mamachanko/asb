@@ -17,8 +17,15 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from asb._guest_openclaw import _PORT, browser_pairing
+from asb.hetzner_provision import running_guest_session
 from asb.hetzner_visit import verify_hetzner_login
-from asb.machine import Inventory, MachineError, MachineRecord, run_machine_command
+from asb.machine import (
+    Inventory,
+    MachineError,
+    MachineRecord,
+    _verify_target,
+    run_machine_command,
+)
 from asb.openclaw import _guest_command, openclaw_session
 
 _HOST = "127.0.0.1"
@@ -110,6 +117,7 @@ async def _forward(
     connected: Callable[[str, bool], None],
     fd: int,
 ) -> int:
+    inventory = Inventory(record.root)
     wake = asyncio.Event()
     failed = False
 
@@ -129,11 +137,34 @@ async def _forward(
         elif not key:
             stop()
 
+    loop = asyncio.get_running_loop()
+    checked_at = loop.time()
+    checking = None
+
+    def check_provider() -> None:
+        if record.backend == "docker":
+            _verify_target(record.target)
+        else:
+            running_guest_session(record)
+
+    async def check_access() -> None:
+        nonlocal checking, checked_at
+        # SSH pins the verified address and host key. Share its allocation
+        # check during a burst of assets. A Docker context can move between
+        # execs, so only share an in-flight check of its endpoint and daemon.
+        if record.backend == "docker" or loop.time() - checked_at >= 1:
+            if checking is None or checking.done():
+                checking = asyncio.create_task(asyncio.to_thread(check_provider))
+            await checking
+            checked_at = loop.time()
+        inventory.require_unchanged(record)
+
     async def relay(client: socket.socket) -> None:
         # Exec owns both halves of this stream. No terminal or HTTP parsing
         # gets between the browser and the gateway.
         with client:
             try:
+                await check_access()
                 process = await asyncio.create_subprocess_exec(
                     *args,
                     env=env,
@@ -148,11 +179,10 @@ async def _forward(
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
-            except OSError:
+            except (MachineError, OSError):
                 stop()
 
     async def accept(listener: socket.socket) -> None:
-        loop = asyncio.get_running_loop()
         streams = set()
         try:
             while True:
@@ -168,7 +198,6 @@ async def _forward(
         listener.setblocking(False)
         port = listener.getsockname()[1]
         accepting = asyncio.create_task(accept(listener))
-        loop = asyncio.get_running_loop()
         loop.add_reader(fd, keypress)
         try:
             with tempfile.TemporaryDirectory(prefix="asb-ui-") as directory:
@@ -180,12 +209,13 @@ async def _forward(
                     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
                     try:
                         base, fragment = _handoff(record, port)
+                        checked_at = loop.time()
                     finally:
                         signal.signal(signal.SIGINT, previous)
                     await asyncio.to_thread(_check_ready, port)
                     if failed:
                         break
-                    Inventory(record.root).recheck(record, require_unchanged=True)
+                    inventory.require_unchanged(record)
                     opened = await _open_browser(base + "#" + fragment, directory)
                     connected(base, opened)
                     await wake.wait()

@@ -22,7 +22,9 @@ else:
     assert sys.argv[1:3] == ["--context", "recorded"]
     command = sys.argv[3:]
     if command == ["info", "--format", "{{.ID}}"]:
-        print("fixture-engine")
+        print(
+            container.get("engine", "fixture-engine") if container else "fixture-engine"
+        )
     elif command == ["container", "ls", "--all", "--no-trunc", "--quiet"]:
         if container:
             print(container["Id"])

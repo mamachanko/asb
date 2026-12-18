@@ -777,3 +777,48 @@ def test_aborted_browser_request_leaves_other_tabs_and_reopen_working(web_ui, ga
             assert not gateway.disconnected.is_set()
             tty.process.send_signal(signal.SIGINT)
             assert tty.process.wait(timeout=4) == 130
+
+
+def test_new_relay_refuses_replaced_target(web_ui, replace_target):
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        replace_target(docker)
+        assert_relay_refused(tty, port)
+
+
+def test_new_relay_refuses_changed_docker_context(web_ui, tmp_path):
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        state = tmp_path / "docker-status.json"
+        state.write_text(
+            json.dumps({**json.loads(state.read_text()), "engine": "replacement"})
+        )
+        assert_relay_refused(tty, port)
+
+
+def assert_relay_refused(tty, port):
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+        client.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        try:
+            assert not client.recv(1)
+        except ConnectionResetError:
+            pass
+    assert tty.process.wait(timeout=4) == 1
+
+
+def test_new_relay_refuses_changed_hetzner_address_after_idle(hetzner_ui):
+    import time
+
+    asb, cloud, _, machine_id = hetzner_ui
+    with asb.dashboard("ui", machine_id, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        state = json.loads(cloud.read_text())
+        state["servers"][0]["public_net"]["ipv4"]["ip"] = "192.0.2.21"
+        cloud.write_text(json.dumps(state))
+        time.sleep(1.1)
+        assert_relay_refused(tty, port)
