@@ -184,7 +184,11 @@ def install(
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
-    """Install or recover the OpenClaw gateway as agent."""
+    """Install or recover the OpenClaw gateway as agent.
+
+    Run asb oc install -r to choose an unfinished installation or an unhealthy gateway.
+    Recovery never starts a fresh installation.
+    """
     title = "Recover OpenClaw" if resume else "Install OpenClaw"
     if version and selector is not None:
         title += f" {version}"

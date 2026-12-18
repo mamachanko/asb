@@ -6,7 +6,16 @@ Run `uv run asb` in a terminal to choose a task. **Home** offers shell access, c
 
 Choose a row with the arrow keys and Enter, click it, or enter its number in a text terminal. Where space permits, each row shows the [command shortcut](#command-shortcuts). Esc clears a filter, backs up one choice or exits at Home. After reading a result, press Enter to return to Home or Esc to exit. Direct commands return to the calling terminal.
 
-Home uses the nearest inventory. Opening or leaving Home creates no files. Deletion always opens a review with Cancel selected, and each Hetzner purchase needs a new confirmation. See the [terminal style guide](docs/terminal-style.md) for screen examples and controls.
+Home uses the nearest inventory. Opening or leaving Home creates no files. Deleting a machine through Home always opens a review with Cancel selected. Each Hetzner purchase needs fresh confirmation.
+
+| To do this in a terminal | Run |
+| --- | --- |
+| Continue unfinished machine setup | `asb resume` |
+| Recover an interrupted OpenClaw installation or unhealthy gateway | `asb oc install -r` |
+| Review a machine before deleting it | `asb rm` |
+| Choose a machine and authorize deletion in one step | `asb rm -y` |
+
+With `asb rm -y`, choosing a machine authorizes permanent deletion. See [interactive controls](docs/interactive-cli.md) and [command shortcuts](#command-shortcuts) for more options.
 
 ## Create and enter a machine
 
