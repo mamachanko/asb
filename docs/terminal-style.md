@@ -56,7 +56,7 @@ When an operator leaves the machine or release choice open in a terminal, keep s
 
 Follow the creation progress style. Keep verified steps above the active operation and its elapsed time. Indent a short feed of actual activity below it and clear that feed on a step change. Filter credentials and sensitive output in every mode, including verbose output. When an operation is quiet, let the timer show that ASB is waiting.
 
-Identify the machine and show gateway readiness with the verified release, account, loopback port and boot status. Release the installation lock and discard buffered input before focusing **Open agent shell**. Offer **View logs** for a snapshot and **Finish** for a short result in scrollback. Restore the terminal before either handoff and return to the calling shell when the action ends. After interruption, say what was verified, what could still be running remotely and how to retry the same release.
+Identify the machine and show gateway readiness with the verified release, account, loopback port and boot status. Release the installation lock and discard buffered input before focusing **Open terminal UI**. Offer **Open web UI**, **Open agent shell**, **View logs** for a snapshot and **Finish** for a short result in scrollback. When an interface request led to installation, skip the result menu and open the requested interface after rechecking the machine and gateway. Restore the terminal before handoff and return to the calling shell or menu when the action ends. After interruption, say what was verified, what could still be running remotely and how to retry the same release.
 
 ## Two visits
 

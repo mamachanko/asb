@@ -75,6 +75,32 @@ def test_tui_requires_a_terminal_even_with_start(docker_tui):
     assert json.loads(state.read_text())["State"]["Status"] == "exited"
 
 
+def test_tui_installs_selected_release_then_enters_chat(ready_hetzner, tmp_path):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard("tui", group="oc") as terminal:
+        terminal.wait_for(
+            "Install OpenClaw on sandbox?", "▸ [Esc] Cancel", frame=True, timeout=4
+        )
+        terminal.click("Install and connect")
+        terminal.wait_for("Latest stable", "2026.11.12", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw chat as agent")
+        assert b"[Esc] Finish" not in terminal.output
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (tmp_path / ".openclaw/bin/openclaw").read_text() == "2026.11.12"
+
+
 def test_tui_selects_the_only_eligible_hetzner_guest(ready_hetzner):
     asb, _, _, _ = ready_hetzner
     with asb.dashboard("tui", group="openclaw") as terminal:
