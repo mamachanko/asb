@@ -36,6 +36,9 @@ else:
             time.sleep(0.05)
         time.sleep(container.get("delay", 0))
         print(json.dumps([container]))
+        if (root / "replace-inventory-after-inspect").exists():
+            identity = root / "chosen inventory" / ".asb" / "inventory.json"
+            identity.write_text(json.dumps({"id": "e" * 32}))
         if (root / "start-after-inspect").exists():
             container["State"]["Status"] = "running"
             (root / "docker-status.json").write_text(json.dumps(container))

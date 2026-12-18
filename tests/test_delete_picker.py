@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from terminal_fixtures import update_readiness
 
 
 @pytest.mark.parametrize("route", ["review", "correction", "picker"])
@@ -20,14 +21,24 @@ def test_delete_refuses_to_stop_a_container_started_during_review(
             terminal.wait_for("▸ Delete", frame=True)
         else:
             terminal.wait_for("Delete permanently", "stopped", frame=True)
-            terminal.send(b"stopped\x1b[B")
+            terminal.send(b"\x1b[B")
             terminal.wait_for("▸ stopped", frame=True)
         info = json.loads(provider.read_text())
         info["State"]["Status"] = "running"
         provider.write_text(json.dumps(info))
         terminal.send(b"\r")
-        terminal.wait_for("Error:", "confirm deletion again")
-        assert terminal.process.wait(timeout=5) == 1
+        if route == "picker":
+            frame = terminal.wait_for("Selection changed", "running", frame=True)
+            assert "▸ stopped" not in frame
+            start = len(terminal.output)
+            terminal.send(b"\r")
+            terminal.wait_for("Move then Enter", frame=True, from_byte=start)
+            terminal.send(b"\x1b")
+            terminal.wait_for("Cancelled.")
+            assert terminal.process.wait(timeout=5) == 0
+        else:
+            terminal.wait_for("Error:", "confirm deletion again")
+            assert terminal.process.wait(timeout=5) == 1
     requests = (cloud.parent / "provider-requests").read_text()
     assert "container stop" not in requests
     assert "container rm" not in requests
@@ -45,6 +56,20 @@ def test_delete_does_not_recreate_inventory_moved_during_review(status_inventory
         assert terminal.process.wait(timeout=5) == 1
     assert not directory.exists()
     assert (moved / "machines" / docker.path.name).exists()
+    assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
+def test_delete_rechecks_inventory_after_docker_inspection(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard(
+        "-p", str(docker.root), "delete", docker.name, term="dumb"
+    ) as terminal:
+        terminal.wait_for("Permanently delete stopped")
+        (cloud.parent / "replace-inventory-after-inspect").touch()
+        terminal.send(b"y\n")
+        terminal.wait_for("Inventory identity changed.")
+        assert terminal.process.wait(timeout=5) == 1
+    assert docker.path.exists()
     assert "container rm" not in (cloud.parent / "provider-requests").read_text()
 
 
@@ -75,9 +100,7 @@ def test_delete_picker_accepts_reduced_or_unchanged_impact(status_inventory, cha
         if change == "external stop":
             provider.write_text(stopped)
         else:
-            saved = json.loads(docker.path.read_text())
-            saved.update(readiness="failed", checked_at="2026-01-01T10:00:00+00:00")
-            docker.path.write_text(json.dumps(saved))
+            update_readiness(docker, "failed")
         terminal.send(b"\r")
         terminal.wait_for("Deleted stopped", timeout=3)
         assert terminal.process.wait(timeout=5) == 0
@@ -185,12 +208,15 @@ def test_delete_yes_stops_if_container_disappears_after_selection(status_invento
     asb, cloud, docker, _ = status_inventory
     with asb.dashboard("-p", str(docker.root), "delete", "-y") as terminal:
         terminal.wait_for("Delete permanently", "stopped", frame=True)
-        terminal.send(b"stopped\x1b[B")
+        terminal.send(b"\x1b[B")
         terminal.wait_for("▸ stopped", frame=True)
         (cloud.parent / "docker-status.json").write_text("null")
         terminal.send(b"\r")
-        terminal.wait_for("changed", timeout=2)
-        assert terminal.process.wait(timeout=5) == 1
+        frame = terminal.wait_for("Selection changed", "missing", frame=True)
+        assert "▸ stopped" not in frame
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
     assert docker.path.exists()
     assert "container rm" not in (cloud.parent / "provider-requests").read_text()
 

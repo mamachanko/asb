@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from asb.deletion_approval import verify_impact
+from asb.deletion_approval import recheck_deletion_target, verify_impact
 from asb.hetzner import (
     assigned_primary_ips,
     cloud_token,
@@ -25,7 +25,13 @@ from asb.hetzner_provision import (
     _token_digest,
     tofu_directory,
 )
-from asb.machine import HetznerDeletionProgress, MachineError, MachineRecord, _save
+from asb.machine import (
+    HetznerDeletionProgress,
+    Inventory,
+    MachineError,
+    MachineRecord,
+    _save,
+)
 from asb.machine_recovery import resume_command
 
 
@@ -389,26 +395,33 @@ def plan_hetzner_deletion(record: MachineRecord) -> HetznerDeletionPlan:
     return preview
 
 
+def _record_deletion(
+    record: MachineRecord, token: str, plan: HetznerDeletionPlan
+) -> MachineRecord:
+    record = recheck_deletion_target(Inventory(record.root), record)
+    assert record.hetzner is not None
+    record.hetzner.deletion = HetznerDeletionProgress(
+        token_digest=_token_digest(record.id, token),
+        server_id=plan.server_id,
+        firewall_id=plan.firewall_id,
+        primary_ips={ip.family: ip.native_id for ip in plan.primary_ips},
+    )
+    _save(record)
+    return record
+
+
 def delete_hetzner(record: MachineRecord, preview: HetznerDeletionPlan) -> None:
-    allocation = record.hetzner
-    assert allocation is not None
     token = cloud_token()
     current = _inspect_deletion(record, token)
     verify_impact(preview, current)
     tofu = _OpenTofu(record, token, None)
-    allocation.deletion = HetznerDeletionProgress(
-        token_digest=_token_digest(record.id, token),
-        server_id=preview.server_id,
-        firewall_id=preview.firewall_id,
-        primary_ips={ip.family: ip.native_id for ip in preview.primary_ips},
-    )
     apply_error = None
     if preview.requires_destroy:
         with TemporaryDirectory(prefix="asb-delete-") as temporary:
             path = Path(temporary) / "destroy.tfplan"
             _prepare_destroy(tofu, path, preview)
             verify_impact(current, _inspect_deletion(record, token))
-            _save(record)
+            record = _record_deletion(record, token, current)
             try:
                 tofu._checked(
                     "apply", "-input=false", "-no-color", str(path), timeout=600
@@ -416,7 +429,7 @@ def delete_hetzner(record: MachineRecord, preview: HetznerDeletionPlan) -> None:
             except MachineError as error:
                 apply_error = error
     else:
-        _save(record)
+        record = _record_deletion(record, token, current)
     final = _inspect_deletion(record, token)
     if final.requires_destroy:
         detail = f"{apply_error} " if apply_error else ""
@@ -437,6 +450,7 @@ def delete_hetzner(record: MachineRecord, preview: HetznerDeletionPlan) -> None:
             "OpenTofu still records resources after apply. "
             "Inspect its state and retry deletion."
         )
+    recheck_deletion_target(Inventory(record.root), record)
     _remove_local_state(record)
 
 

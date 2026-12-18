@@ -834,14 +834,18 @@ def _verify_target(target: DockerTarget) -> None:
         )
 
 
+def _verified_docker_command(record: MachineRecord, *args: str) -> list[str]:
+    _verify_target(record.target)
+    return ["docker", "--context", record.context, *args]
+
+
 def _docker(
     record: MachineRecord,
     *args: str,
     timeout: int = 60,
     progress: SetupProgress | None = None,
 ) -> str:
-    _verify_target(record.target)
-    command = ["docker", "--context", record.context, *args]
+    command = _verified_docker_command(record, *args)
     if progress:
         return _run(command, timeout=timeout, output=progress.output)
     return _run(command, timeout=timeout)
@@ -1044,7 +1048,11 @@ def delete_machine(
     inventory: Inventory,
     plan: "DeletionPlan | HetznerDeletionPlan",
 ) -> None:
-    from asb.deletion_approval import approved_record, verify_impact
+    from asb.deletion_approval import (
+        approved_record,
+        recheck_deletion_target,
+        verify_impact,
+    )
 
     with approved_record(inventory, plan) as record:
         if not isinstance(plan, DeletionPlan):
@@ -1056,16 +1064,18 @@ def delete_machine(
         assert isinstance(current, DeletionPlan)
         verify_impact(plan, current)
         if record.provider_id is None:
+            record = recheck_deletion_target(inventory, record)
             record = replace(record, provider_id=plan.native_id, step="allocated")
             _save(record)
         if current.state != "missing":
             try:
-                _remove_container(record, current.native_id, current.state)
+                _remove_container(inventory, record, current.native_id, current.state)
             except MachineError:
                 if _inspect(record) is not None:
                     raise
         if _inspect(record) is not None:
             raise MachineError("Container is still present; preserving its record.")
+        recheck_deletion_target(inventory, record)
         try:
             record.path.unlink()
         except OSError as exc:
@@ -1077,9 +1087,18 @@ def delete_machine(
             ) from exc
 
 
-def _remove_container(record: MachineRecord, native_id: str, state: str) -> None:
+def _remove_container(
+    inventory: Inventory, record: MachineRecord, native_id: str, state: str
+) -> None:
+    from asb.deletion_approval import recheck_deletion_target
+
+    def mutate(*args: str, timeout: int = 60) -> None:
+        command = _verified_docker_command(record, "container", *args, native_id)
+        recheck_deletion_target(inventory, record)
+        _run(command, timeout=timeout)
+
     if state == "running":
-        _docker(record, "container", "stop", "--time", "10", native_id, timeout=30)
+        mutate("stop", "--time", "10", timeout=30)
         info = _inspect(record)
         if info is None:
             return
@@ -1089,7 +1108,7 @@ def _remove_container(record: MachineRecord, native_id: str, state: str) -> None
             f"Container state is {state}. Resolve it with Docker first. "
             "Record preserved."
         )
-    _docker(record, "container", "rm", native_id)
+    mutate("rm")
 
 
 def validate_name(name: str) -> None:

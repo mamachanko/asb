@@ -23,7 +23,14 @@ def recheck_deletion_target(
 ) -> MachineRecord:
     """Keep the identity and name shown when the operator selected the machine."""
     current = inventory.recheck(chosen)
-    if current.name != chosen.name:
+    if current.name != chosen.name or (
+        current.hetzner is not None
+        and chosen.hetzner is not None
+        and (
+            current.hetzner.primary_ip_ids != chosen.hetzner.primary_ip_ids
+            or current.hetzner.deletion != chosen.hetzner.deletion
+        )
+    ):
         raise SelectionChanged("Selection changed. Choose a machine again.")
     return current
 
@@ -58,6 +65,10 @@ def _matches_provider(
     return record.backend == "hetzner"
 
 
+class DeletionImpactChanged(MachineError):
+    """The picker can offer a new choice because no deletion has begun."""
+
+
 def verify_impact(
     approved: "DeletionPlan | HetznerDeletionPlan",
     current: "DeletionPlan | HetznerDeletionPlan",
@@ -76,4 +87,6 @@ def verify_impact(
         ):
             return
         resource = "Hetzner machine"
-    raise MachineError(f"{resource} changed. Preview and confirm deletion again.")
+    raise DeletionImpactChanged(
+        f"{resource} changed. Record preserved. Preview and confirm deletion again."
+    )
