@@ -2,11 +2,12 @@
 
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
 
-from simulated_guest import exec_guest
+from simulated_guest import exec_guest, run_tui
 
 root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 container = json.loads((root / "docker-status.json").read_text())
@@ -21,7 +22,9 @@ else:
     assert sys.argv[1:3] == ["--context", "recorded"]
     command = sys.argv[3:]
     if command == ["info", "--format", "{{.ID}}"]:
-        print("fixture-engine")
+        print(
+            container.get("engine", "fixture-engine") if container else "fixture-engine"
+        )
     elif command == ["container", "ls", "--all", "--no-trunc", "--quiet"]:
         if container:
             print(container["Id"])
@@ -51,19 +54,36 @@ else:
         assert command[command.index("--user") + 1] == "agent"
         assert container["Id"] in command
         assert container["State"]["Status"] == "running"
+        if command[-2:] == ["/home/agent/.local/bin/openclaw", "tui"]:
+            assert "--tty" in command and "--interactive" in command
+            run_tui()
         if command[-3:] == ["codex", "login", "--device-auth"]:
             assert command[command.index("--workdir") + 1] == "/home/agent"
             print("Device flow")
             sys.exit(7)
+        if command[-1].endswith(" status docker") and container.get("fresh"):
+            print(
+                json.dumps(
+                    {
+                        "installed": False,
+                        "version": None,
+                        "passed": None,
+                        "detail": "Not installed",
+                    }
+                )
+            )
+            sys.exit(0)
         if command[-1].endswith(" preflight docker") and container.get("fresh"):
             print(json.dumps({"version": None}))
             sys.exit(0)
         if command[-1].endswith(" restore docker 2026.11.12"):
             assert container["failed_gateway"]
-            container["failed_gateway"] = False
+            container["failed_gateway"] = container.get("restore_failure", False)
             (root / "docker-status.json").write_text(json.dumps(container))
             sys.exit(0)
         if command[-1].endswith(" install docker 2026.11.12"):
+            if container.pop("fresh", False):
+                (root / "docker-status.json").write_text(json.dumps(container))
             print("asb:start-service", flush=True)
             print('{"token": "private-credential"}', flush=True)
             print("asb:health", flush=True)
@@ -72,12 +92,26 @@ else:
                     break
                 time.sleep(0.05)
             sys.exit(0)
+        if command[-1].endswith(" dashboard docker"):
+            _, _, program, *args = shlex.split(command[-1])
+            exec_guest(root, program, *args)
+        if "gateway_port" in container and "python3" in command:
+            program = command[command.index("python3") + 2]
+            os.execv(
+                sys.executable,
+                [sys.executable, "-c", program, str(container["gateway_port"])],
+            )
         if "logs" in command:
             program, *args = command[command.index("python3") + 2 :]
             exec_guest(root, program, *args)
         failed = container.get("failed_gateway") and command[-1].endswith(
             " status docker"
         )
+        if command[-1].endswith(" status docker") and container.pop(
+            "warming_up", False
+        ):
+            failed = True
+            (root / "docker-status.json").write_text(json.dumps(container))
         print(
             json.dumps(
                 {

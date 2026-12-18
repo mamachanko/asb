@@ -16,7 +16,12 @@ from asb.machine import (
     observe_machine,
 )
 from asb.machine_picker import MachineChoice, MachinePicker
-from asb.openclaw import gateway_availability, gateway_status
+from asb.openclaw import (
+    GatewayAvailability,
+    OpenClawStatus,
+    gateway_availability,
+    gateway_status,
+)
 from asb.openclaw_releases import suggested_releases
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import clear_screen_input, current_screen_fd
@@ -28,7 +33,13 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
     clear_screen_input(fd)
     choice = choose_menu(
         "Install OpenClaw",
-        ("Open agent shell", "View logs", "Finish"),
+        (
+            "Open terminal UI",
+            "Open web UI",
+            "Open agent shell",
+            "View logs",
+            "Finish",
+        ),
         detail=[
             machine,
             Text(),
@@ -39,7 +50,7 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
         cancel_on_row=True,
         require_detail=True,
     )
-    return {0: "shell", 1: "logs"}.get(choice, "finish")
+    return {0: "tui", 1: "ui", 2: "shell", 3: "logs"}.get(choice, "finish")
 
 
 def confirm_start(machine: str) -> bool:
@@ -63,13 +74,21 @@ def confirm_start(machine: str) -> bool:
 
 
 def _menu(
-    title: str, choices: list[str], *, detail: str = "", cancel: str = "Cancel"
+    title: str,
+    choices: list[str],
+    *,
+    detail: str = "",
+    cancel: str = "Cancel",
+    target: str = "",
 ) -> int | None:
+    if target:
+        detail = f"{target}\n{detail}"
     if current_screen_fd() is not None:
         return choose_menu(
             title,
             choices,
             detail=detail.splitlines(),
+            require_detail=bool(target),
             cancel_label=cancel,
             cancel_on_row=cancel in choices,
         )
@@ -87,6 +106,56 @@ def _menu(
         if 1 <= choice <= len(choices):
             return choice - 1
         typer.echo("Choose a listed number.", err=True)
+
+
+def choose_gateway_action(
+    machine: str, title: str, availability: GatewayAvailability, status: OpenClawStatus
+) -> str | None:
+    if availability == "absent":
+        choice = _menu(
+            "Install OpenClaw?",
+            ["Cancel", "Install and connect"],
+            target=machine,
+            detail=f"Choose a release to install before opening the {title}.",
+        )
+        return "install" if choice == 1 else None
+    if availability == "interrupted":
+        assert status.interrupted is not None
+        choices = ["Cancel", "Resume installation"]
+        detail = "Choose a release"
+        if requested := status.interrupted.requested:
+            choices.append("Change release")
+            detail = f"Resume {requested}"
+        choice = _menu(
+            "OpenClaw installation incomplete",
+            choices,
+            target=machine,
+            detail=f"{detail} before opening the {title}.",
+        )
+        return {1: "resume", 2: "change"}.get(choice)
+    if availability == "unhealthy":
+        choice = _menu(
+            "Unhealthy gateway",
+            ["Cancel", "Restore gateway", "View gateway logs"],
+            target=machine,
+            detail=(
+                f"{scrub_setup_detail(status.detail)}\n"
+                f"Restore OpenClaw {status.version} before opening the {title}."
+            ),
+        )
+        return {1: "resume", 2: "logs"}.get(choice)
+    detail = (
+        "Installation running. Wait for it to finish."
+        if availability == "busy"
+        else status.detail
+    )
+    choice = _menu(
+        f"Cannot open the {title}",
+        ["Cancel", "Recheck"],
+        target=machine,
+        detail=scrub_setup_detail(detail),
+    )
+    return "recheck" if choice == 1 else None
 
 
 _STARTED = "The machine started. Cancelling leaves it running."

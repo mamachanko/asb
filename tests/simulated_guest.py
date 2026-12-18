@@ -19,6 +19,17 @@ def exec_guest(home, program, *args):
     os.execv(sys.executable, guest_command(home, program, *args))
 
 
+def run_tui():
+    import tty
+
+    assert sys.stdin.isatty() and sys.stdout.isatty()
+    tty.setcbreak(sys.stdin.fileno())
+    print("OpenClaw chat as agent", flush=True)
+    message = sys.stdin.readline().strip()
+    print(f"Guest received {message}")
+    sys.exit(7 if message == "/fail" else 0)
+
+
 if __name__ == "__main__":
     command = shlex.split(sys.argv[1])
     exec_guest(Path.home(), *command[command.index("-c") + 1 :])

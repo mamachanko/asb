@@ -159,16 +159,27 @@ def interactive_screen() -> Iterator[int]:
 
 
 @contextmanager
-def _key_input(fd: int) -> Iterator[None]:
+def preserve_terminal() -> Iterator[None]:
+    if os.name != "posix":
+        yield
+        return
     import termios
-    import tty
 
+    fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     try:
-        tty.setcbreak(fd)
         yield
     finally:
         termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+
+
+@contextmanager
+def _key_input(fd: int) -> Iterator[None]:
+    import tty
+
+    with preserve_terminal():
+        tty.setcbreak(fd)
+        yield
 
 
 def return_to_menu(label: str) -> bool:

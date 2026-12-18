@@ -768,7 +768,40 @@ def assert_gateway_listeners(lines):
         assert "pid=" in line
 
 
-def test_installed_openclaw(disposable_machine):
+def check_control_ui(installed_asb, project, name):
+    import pty
+
+    from pty_terminal import Terminal
+
+    browser = Path(__file__).parent / "fixtures/ui_browser.py"
+    env = {**os.environ, "BROWSER": shlex.join((sys.executable, str(browser), "%s"))}
+    master, child = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [str(installed_asb), "oc", "ui", name],
+            cwd=project,
+            env=env,
+            stdin=child,
+            stdout=child,
+            stderr=child,
+            start_new_session=True,
+        ) as process:
+            try:
+                terminal = Terminal(process, master)
+                output = terminal.wait_for("http://127.0.0.1:", "Ctrl+C", timeout=120)
+                assert "Could not open" not in output
+                assert "bootstrapToken" not in output and "#token=" not in output
+                process.send_signal(signal.SIGINT)
+                assert process.wait(timeout=10) == 130
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+    finally:
+        os.close(child)
+        os.close(master)
+
+
+def test_installed_openclaw(disposable_machine, installed_asb):
     name, project, cli, follow_logs, restart, control = disposable_machine
 
     def status():
@@ -789,6 +822,7 @@ def test_installed_openclaw(disposable_machine):
     assert "PASS  OpenClaw gateway" in cli("machine", "doctor", name).stdout
     assert cli("openclaw", "logs", name).stdout.strip()
     follow_logs()
+    check_control_ui(installed_asb, project, name)
 
     def shell(script):
         return cli(

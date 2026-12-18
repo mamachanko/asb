@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from simulated_guest import exec_guest
+from simulated_guest import exec_guest, run_tui
 
 HOST_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHpj4ghnVu6aNHGpnGO2WFo7SCEM2p0kVUVV7ZuuirII"
@@ -197,6 +197,18 @@ else:
     ):
         _, _, program, *args = shlex.split(command)
         exec_guest(fixture, program, *args)
+    elif command.endswith(" dashboard"):
+        assert role == "agent"
+        _, _, program, *args = shlex.split(command)
+        exec_guest(fixture, program, *args)
+    elif "gateway_port" in state and command.startswith("exec python3 "):
+        assert role == "agent"
+        _, _, _, program, _ = shlex.split(command)
+        (fixture / "active-ssh").write_text(str(os.getpid()))
+        os.execv(
+            sys.executable,
+            [sys.executable, "-c", program, str(state["gateway_port"])],
+        )
     elif command.endswith(" preflight"):
         assert role == "agent"
         print(json.dumps({"version": "2026.11.12"}))
@@ -235,6 +247,9 @@ else:
     elif command == "true":
         assert role == "agent"
         record("startup")
+    elif command == "exec /home/agent/.local/bin/openclaw tui":
+        assert role == "agent" and "-tt" in sys.argv
+        run_tui()
     elif command == "exec /home/agent/.local/bin/codex login --device-auth":
         assert role == "agent"
         print("Follow the device sign-in instructions")

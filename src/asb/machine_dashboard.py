@@ -266,6 +266,12 @@ class _Dashboard:
             "created",
             "off",
         ):
+            if self.record.openclaw_interface_allowed:
+                actions = (
+                    ("tui", "Open terminal UI"),
+                    ("ui", "Open web UI"),
+                    *actions,
+                )
             if self.record.setup_complete:
                 actions = (("login", "Sign in to Codex"), *actions)
             return (
