@@ -1031,53 +1031,24 @@ def plan_record_deletion(
 def delete_machine(
     inventory: Inventory,
     plan: "DeletionPlan | HetznerDeletionPlan",
-    *,
-    chosen: MachineRecord | None = None,
 ) -> None:
-    if inventory.root != plan.root:
-        raise MachineError("Deletion project changed; preview and confirm again.")
-    initial = chosen or next(
-        (item for item in inventory.records() if item.id == plan.machine_id), None
-    )
-    if initial is None:
-        raise MachineError("Machine record disappeared; preview and confirm again.")
-    if initial.id != plan.machine_id or initial.root != plan.root:
-        raise MachineError("Machine selection changed; preview and confirm again.")
-    with inventory.locked_record(initial, "delete") as record:
+    from asb.deletion_approval import approved_record, verify_impact
+
+    with approved_record(inventory, plan) as record:
         if not isinstance(plan, DeletionPlan):
             from asb.hetzner_delete import delete_hetzner
 
-            if record.backend != "hetzner":
-                raise MachineError("Machine record changed; preview and confirm again.")
-            _verify_inventory(inventory, plan.inventory_id)
             delete_hetzner(record, plan)
             return
-        if (
-            record.name != plan.name
-            or record.inventory_id != plan.inventory_id
-            or record.target != plan.target
-            or record.provider_id != plan.recorded_id
-        ):
-            raise MachineError("Machine record changed; preview and confirm again.")
-        _verify_inventory(inventory, plan.inventory_id)
-        info = _inspect(record)
-        state = "missing" if info is None else info["State"]["Status"]
-        if (chosen is not None and state != plan.state) or (
-            info is not None
-            and (info["Id"] != plan.native_id or plan.state == "missing")
-        ):
-            raise MachineError("Docker container changed; preview and confirm again.")
+        current = plan_record_deletion(inventory, record)
+        assert isinstance(current, DeletionPlan)
+        verify_impact(plan, current)
         if record.provider_id is None:
-            if info is None:
-                raise MachineError(
-                    "Cannot verify the planned allocation. Its record was preserved. "
-                    "Preview again after recovering the allocation."
-                )
             record = replace(record, provider_id=plan.native_id, step="allocated")
             _save(record)
-        if info is not None:
+        if current.state != "missing":
             try:
-                _remove_container(record, plan.native_id, info["State"]["Status"])
+                _remove_container(record, current.native_id, current.state)
             except MachineError:
                 if _inspect(record) is not None:
                     raise

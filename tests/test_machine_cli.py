@@ -174,7 +174,7 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         resolved.append(selector)
         return plan
 
-    def execute(selected, confirmed, *, chosen):
+    def execute(selected, confirmed):
         assert selected is inventory
         assert confirmed is plan
         deleted.append(confirmed)
