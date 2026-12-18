@@ -70,7 +70,7 @@ else:
             sys.exit(0)
         if command[-1].endswith(" restore docker 2026.11.12"):
             assert container["failed_gateway"]
-            container["failed_gateway"] = False
+            container["failed_gateway"] = container.get("restore_failure", False)
             (root / "docker-status.json").write_text(json.dumps(container))
             sys.exit(0)
         if command[-1].endswith(" install docker 2026.11.12"):

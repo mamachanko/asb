@@ -33,14 +33,30 @@ def test_docker_tui_opens_as_agent_in_the_calling_terminal(docker_tui):
         assert termios.tcgetattr(terminal.master) == mode
 
 
-def test_tui_requires_a_live_gateway_before_handoff(docker_tui):
+def test_tui_log_inspection_does_not_authorize_recovery(
+    docker_tui, docker_log_launcher
+):
+    docker_log_launcher.write_text("#!/bin/sh\necho 'diagnostic guest-only-secret'\n")
     tui, docker, state = docker_tui
     state.write_text(
         json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
     )
     with tui(docker.qualified_id) as terminal:
-        terminal.wait_for("Gateway health check failed")
-        assert terminal.process.wait(timeout=5) == 1
+        choices = terminal.wait_for(
+            "Gateway health check failed", "Restore gateway", frame=True
+        )
+        assert "View gateway logs" in choices
+        assert "Change release" not in choices
+        terminal.click("View gateway logs")
+        terminal.wait_for("diagnostic [redacted]", "[Enter] Recovery")
+        start = len(terminal.output)
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "Restore gateway", "▸ [Esc] Cancel", frame=True, from_byte=start
+        )
+        terminal.send(b"\r")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
         assert b"OpenClaw chat" not in terminal.output
     assert json.loads(state.read_text())["failed_gateway"]
 
@@ -200,3 +216,21 @@ def test_tui_cannot_open_an_agent_session_on_an_operator_only_machine(docker_tui
         terminal.wait_for("requires an agent account")
         assert terminal.process.wait(timeout=5) == 1
     assert json.loads(state.read_text())["State"]["Status"] == "exited"
+
+
+def test_tui_can_recheck_unverified_container_ownership(docker_tui):
+    tui, docker, state = docker_tui
+    original = state.read_text()
+    container = json.loads(original)
+    container["Config"]["Labels"] = {}
+    state.write_text(json.dumps(container))
+    with tui(docker.name, term="dumb") as terminal:
+        choices = terminal.wait_for("Container ownership", timeout=3)
+        terminal.wait_for("2. Recheck", timeout=2)
+        assert "Install and connect" not in choices
+        state.write_text(original)
+        terminal.send(b"2\n")
+        terminal.wait_for("OpenClaw chat as agent")
+        terminal.send(b"hello\n")
+        terminal.wait_for("Guest received hello")
+        assert terminal.process.wait(timeout=5) == 0

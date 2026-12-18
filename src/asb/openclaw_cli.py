@@ -29,6 +29,7 @@ from asb.machine_picker import MachineChoice, MachinePicker
 from asb.machine_recovery import asb_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
+    GatewayAvailability,
     OpenClawStatus,
     check_gateway,
     gateway_availability,
@@ -43,20 +44,20 @@ from asb.openclaw import (
 from asb.openclaw_logs import read_logs
 from asb.openclaw_picker import (
     RecoveryPicker,
+    choose_gateway_action,
     choose_release,
-    confirm_install,
     confirm_start,
     gateway_ready,
     retry_release,
 )
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
-from asb.setup_output import scrub_setup_detail
 from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     current_screen_fd,
     interactive_screen,
     preserve_terminal,
+    return_to_menu,
     supports_interactive_screen,
 )
 from asb.waiting import waiting
@@ -592,6 +593,7 @@ def tui(
 
     Run in an interactive terminal. Omit the machine name or ID to choose a target.
     If OpenClaw is absent, choose a release to install and continue into chat.
+    Resume an interrupted install or restore the installed gateway to connect.
     ASB checks gateway health before connecting as agent. Exit chat to return here.
     """
     if not machine_cli._terminal():
@@ -617,47 +619,54 @@ def open_gateway(
     if record.shell_user != "agent":
         raise MachineError(f"OpenClaw requires an agent account on {record.name}.")
     inventory = Inventory(record.root)
-    with waiting(f"Checking power for {record.name}…"):
+    while True:
         inventory.recheck(record, require_unchanged=True)
-        power = observe_machine(record)
-    stopped = power in ("exited", "created", "off")
-    if stopped:
-        if not start and not machine_cli.confirm_machine_start(
-            f"Start {record.name} and open the {title}?", "Start and connect"
-        ):
-            return None
-        with inventory.locked_record(record, "start") as current:
-            _start_for_inspection(inventory, current, True)
-            power = observe_machine(current)
-    with waiting(f"Checking OpenClaw on {record.name}…"):
-        status = check_gateway(record, power, started=stopped)
-        availability = gateway_availability(record, power, status)
-    if availability == "absent":
-        if not _prepare_gateway(record, status, title):
-            return None
+        try:
+            with waiting(f"Checking power for {record.name}…"):
+                power = observe_machine(record)
+        except MachineError as error:
+            status = OpenClawStatus(None, None, "unknown", str(error))
+            if not _prepare_gateway(record, "unknown", status, title):
+                return None
+            continue
+        stopped = power in ("exited", "created", "off")
+        if stopped:
+            if not start and not machine_cli.confirm_machine_start(
+                f"Start {record.name} and open the {title}?", "Start and connect"
+            ):
+                return None
+            with inventory.locked_record(record, "start") as current:
+                _start_for_inspection(inventory, current, True)
+                power = observe_machine(current)
         with waiting(f"Checking OpenClaw on {record.name}…"):
-            inventory.recheck(record, require_unchanged=True)
-            power = observe_machine(record)
-            status = check_gateway(record, power, started=False)
+            status = check_gateway(record, power, started=stopped)
             availability = gateway_availability(record, power, status)
-    if availability != "healthy":
-        raise MachineError(
-            f"Cannot open the {title} on {record.name}. "
-            f"{scrub_setup_detail(status.detail)}"
-        )
-    return launch(record)
+        if availability == "healthy":
+            return launch(record)
+        if not _prepare_gateway(record, availability, status, title):
+            return None
+        start = False
 
 
 def _prepare_gateway(
     record: MachineRecord,
+    availability: GatewayAvailability,
     status: OpenClawStatus,
     title: str,
 ) -> bool:
     try:
         with interactive_screen() if supports_interactive_screen() else nullcontext():
-            if not confirm_install(record.name, title):
+            action = choose_gateway_action(record.name, title, availability, status)
+            if action is None:
                 return False
-            _install_selected(record, "install", status)
+            if action == "recheck":
+                return True
+            if action != "logs":
+                _install_selected(record, action, status)
+                return True
+        if show_logs(record) is None:
+            return False
+        return return_to_menu("Recovery")
     except _Interrupted as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(130) from error
@@ -665,7 +674,6 @@ def _prepare_gateway(
         if exit.exit_code:
             raise
         return False
-    return True
 
 
 def _launch_tui(record: MachineRecord) -> int:
@@ -778,6 +786,7 @@ def ui(
 
     Run in an interactive terminal. Omit the machine name or ID to choose a target.
     If OpenClaw is absent, choose a release to install and continue to the browser.
+    Resume an interrupted install or restore the installed gateway to connect.
     ASB pairs the browser through a private local tunnel. Press o to reopen the
     browser or retry a failed launch. Press Ctrl+C to stop forwarding. This leaves
     the gateway running and the browser paired.

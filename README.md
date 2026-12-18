@@ -88,7 +88,14 @@ For a fresh scripted install, supply both the machine and `--version`. Use an ex
 
 In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat as the agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
 
-If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. If ASB confirms OpenClaw is missing, choose **Install and connect** and select a release. ASB checks the same machine and gateway again, then opens the requested interface directly. Cancelling leaves the interface closed.
+If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. Both commands check the live gateway independently of the last machine readiness check.
+
+- If OpenClaw is missing, choose **Install and connect** and select a release.
+- If installation was interrupted, choose **Resume installation** to retry the saved release. Before runtime verification, **Change release** lets you correct it. ASB asks you to choose a release if none was saved.
+- If the gateway is unhealthy, **Restore gateway** keeps the installed version, configuration and credentials. To investigate first, choose **View gateway logs** and press Enter to return. You still need to choose **Restore gateway** to authorize recovery.
+- If installation is running or ASB cannot verify the guest, wait for the work to finish or resolve the reported problem, then choose **Recheck**.
+
+After installation or recovery, ASB checks the same machine and gateway again and opens the requested interface directly. Cancelling leaves the interface closed.
 
 In a terminal, `asb openclaw install` and `asb openclaw logs` check which machines are accessible. Type to filter, press A to see unavailable machines and R to retry checks. If any check fails, choose explicitly even if only one machine is available. Press Esc at the release choice to return to the filtered list when you picked a machine. In a text terminal, use the numbered choices.
 

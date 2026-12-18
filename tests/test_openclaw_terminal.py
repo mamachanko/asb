@@ -1420,3 +1420,80 @@ def test_dashboard_and_picker_hide_restore_while_local_install_runs(
         gate.unlink()
         installer.wait_for("gateway is ready.")
         assert installer.process.wait(timeout=3) == 0
+
+
+def test_tui_resumes_interrupted_install_at_saved_release(interrupted_install):
+    asb, runtime = interrupted_install
+    with asb.dashboard("tui", "sandbox", group="oc") as tty:
+        tty.wait_for(
+            "Resume installation", "2026.11.3-beta.1", "▸ [Esc] Cancel", frame=True
+        )
+        tty.click("Resume installation")
+        tty.wait_for("OpenClaw chat as agent")
+        tty.send(b"hello\r")
+        tty.wait_for("Guest received hello")
+        assert tty.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.3-beta.1"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_tui_can_choose_a_release_before_runtime_verification(
+    interrupted_install, tmp_path, legacy
+):
+    asb, runtime = interrupted_install
+    if legacy:
+        (runtime / ".asb-managed").write_text("")
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard("tui", group="oc", term="dumb") as tty:
+        choices = tty.wait_for("Resume installation", "Choice")
+        if legacy:
+            assert "None" not in choices
+            tty.send(b"2\n")
+        else:
+            assert "3. Change release" in choices
+            tty.send(b"3\n")
+        tty.wait_for("Latest stable")
+        tty.send(b"1\n")
+        tty.wait_for("OpenClaw chat as agent")
+        tty.send(b"hello\n")
+        tty.wait_for("Guest received hello")
+        assert tty.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.12"
+
+
+def test_tui_rechecks_busy_and_unverifiable_guests_before_recovery(interrupted_install):
+    import fcntl
+
+    asb, runtime = interrupted_install
+    marker = runtime / ".asb-managed"
+    directory = runtime.parent / ".local/share/asb/openclaw"
+    directory.mkdir(parents=True)
+    with (directory / "install.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with asb.dashboard("tui", "sandbox", group="oc") as tty:
+            busy = tty.wait_for(
+                "Installation running", "Recheck", frame=True, timeout=4
+            )
+            assert (
+                "Resume installation" not in busy and "Install and connect" not in busy
+            )
+            marker.write_text("requested invalid")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            tty.click("Recheck")
+            unknown = tty.wait_for("Cannot verify the requested", "Recheck", frame=True)
+            assert (
+                "Resume installation" not in unknown
+                and "Install and connect" not in unknown
+            )
+            marker.write_text("requested 2026.11.3-beta.1")
+            tty.click("Recheck")
+            tty.wait_for("Resume installation", "2026.11.3-beta.1", frame=True)
+            tty.send(b"\x1b")
+            tty.wait_for("Cancelled.")
+            assert tty.process.wait(timeout=5) == 0
+            assert b"OpenClaw chat" not in tty.output
+    assert not (runtime / "bin").exists()

@@ -16,7 +16,12 @@ from asb.machine import (
     observe_machine,
 )
 from asb.machine_picker import MachineChoice, MachinePicker
-from asb.openclaw import gateway_availability, gateway_status
+from asb.openclaw import (
+    GatewayAvailability,
+    OpenClawStatus,
+    gateway_availability,
+    gateway_status,
+)
 from asb.openclaw_releases import suggested_releases
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import clear_screen_input, current_screen_fd
@@ -95,15 +100,50 @@ def _menu(
         typer.echo("Choose a listed number.", err=True)
 
 
-def confirm_install(machine: str, title: str) -> bool:
-    return (
-        _menu(
+def choose_gateway_action(
+    machine: str, title: str, availability: GatewayAvailability, status: OpenClawStatus
+) -> str | None:
+    if availability == "absent":
+        choice = _menu(
             f"Install OpenClaw on {machine}?",
             ["Cancel", "Install and connect"],
             detail=f"Choose a release to install before opening the {title}.",
         )
-        == 1
+        return "install" if choice == 1 else None
+    if availability == "interrupted":
+        assert status.interrupted is not None
+        choices = ["Cancel", "Resume installation"]
+        detail = "Choose a release"
+        if requested := status.interrupted.requested:
+            choices.append("Change release")
+            detail = f"Resume {requested}"
+        choice = _menu(
+            f"OpenClaw installation incomplete on {machine}",
+            choices,
+            detail=f"{detail} before opening the {title}.",
+        )
+        return {1: "resume", 2: "change"}.get(choice)
+    if availability == "unhealthy":
+        choice = _menu(
+            f"Unhealthy gateway on {machine}",
+            ["Cancel", "Restore gateway", "View gateway logs"],
+            detail=(
+                f"{scrub_setup_detail(status.detail)}\n"
+                f"Restore OpenClaw {status.version} before opening the {title}."
+            ),
+        )
+        return {1: "resume", 2: "logs"}.get(choice)
+    detail = (
+        "Installation running. Wait for it to finish."
+        if availability == "busy"
+        else status.detail
     )
+    choice = _menu(
+        f"Cannot open the {title} on {machine}",
+        ["Cancel", "Recheck"],
+        detail=scrub_setup_detail(detail),
+    )
+    return "recheck" if choice == 1 else None
 
 
 _STARTED = "The machine started. Cancelling leaves it running."

@@ -415,16 +415,70 @@ def test_start_requires_consent_before_opening_browser(web_ui, tmp_path):
         assert json.loads(state.read_text())["State"]["Status"] == "running"
 
 
-def test_failed_gateway_check_blocks_browser(web_ui, tmp_path):
+@pytest.fixture
+def unhealthy_web_ui(web_ui, tmp_path):
     asb, docker = web_ui
     state = tmp_path / "docker-status.json"
     state.write_text(
         json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
     )
+    return asb, docker, state
+
+
+def test_ui_stops_when_recovery_fails(unhealthy_web_ui, tmp_path):
+    asb, docker, state = unhealthy_web_ui
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "restore_failure": True})
+    )
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
-        tty.wait_for("Gateway health check failed", timeout=4)
-        assert tty.process.wait(timeout=3) == 1
+        tty.wait_for("Restore gateway", frame=True)
+        tty.click("Restore gateway")
+        tty.wait_for("Gateway health check failed", "Retry:")
+        assert tty.process.wait(timeout=4) == 1
     assert not (tmp_path / "attempted").exists()
+
+
+@pytest.mark.parametrize("change", ["machine", "inventory"])
+def test_ui_wont_restore_on_a_replacement(unhealthy_web_ui, tmp_path, change):
+    asb, docker, state = unhealthy_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Restore gateway", frame=True)
+        replacement = "f" * 32
+        if change == "machine":
+            record = json.loads(docker.path.read_text())
+            docker.path.unlink()
+            docker.path.with_name(f"{replacement}.json").write_text(
+                json.dumps({**record, "id": replacement})
+            )
+        else:
+            (docker.root / ".asb/inventory.json").write_text(
+                json.dumps({"id": replacement, "version": 1})
+            )
+        tty.click("Restore gateway")
+        tty.wait_for("changed")
+        assert tty.process.wait(timeout=4) == 1
+    assert json.loads(state.read_text())["failed_gateway"]
+    assert not (tmp_path / "attempted").exists()
+
+
+def test_ui_restores_installed_gateway_then_opens_browser(unhealthy_web_ui, tmp_path):
+    asb, docker, state = unhealthy_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for(
+            "Gateway health check failed",
+            "Restore gateway",
+            "2026.11.12",
+            "▸ [Esc] Cancel",
+            frame=True,
+            timeout=4,
+        )
+        tty.click("Restore gateway")
+        tty.wait_for("http://127.0.0.1:", "Ctrl+C")
+        assert (tmp_path / "opened").exists()
+        assert b"OpenClaw chat" not in tty.output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+    assert not json.loads(state.read_text())["failed_gateway"]
 
 
 def test_termination_releases_browser_handoff(web_ui, tmp_path):
