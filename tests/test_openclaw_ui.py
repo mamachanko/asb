@@ -747,3 +747,16 @@ def test_restore_needs_visible_machine_and_installed_release(unhealthy_web_ui):
         tty.send(b"\x1b")
         assert tty.process.wait(timeout=4) == 0
     assert json.loads(state.read_text())["failed_gateway"]
+
+
+def test_release_picker_returns_to_gateway_choice(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Install and connect", frame=True)
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", "[Esc] Back", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("Install and connect", "▸ [Esc] Cancel", frame=True, timeout=3)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == 0
+    assert not (tmp_path / "attempted").exists()

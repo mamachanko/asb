@@ -709,7 +709,8 @@ def _prepare_gateway(
     except typer.Exit as exit:
         if exit.exit_code:
             raise
-        return False
+        # Back from release selection returns to a fresh gateway assessment.
+        return True
 
 
 def _launch_tui(record: MachineRecord) -> int:
