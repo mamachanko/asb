@@ -117,7 +117,7 @@ If ASB recorded a pending reboot on a previously completed machine, run `asb mac
 
 Use the command shown by status to resume an incomplete machine. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original Hetzner project or key.
 
-For Docker, `baseline` means setup completed and readiness verification can be retried. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
+For Docker, `baseline` means the software is installed. Resume setup to finish readiness verification before installing OpenClaw. For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host.
 
 Use `--json` for a single JSON object on stdout. Interactive prompts and guidance go to stderr.
 

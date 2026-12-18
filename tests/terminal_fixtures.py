@@ -21,6 +21,11 @@ from pty_terminal import Terminal
 from asb import machine, machine_cli
 
 
+def recovery_id(root):
+    [record] = (root / ".asb/machines").glob("*.json")
+    return f"{json.loads(record.read_text())['inventory_id']}:{record.stem}"
+
+
 @pytest.fixture
 def catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)

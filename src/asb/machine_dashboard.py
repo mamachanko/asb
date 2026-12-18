@@ -112,6 +112,17 @@ class _Dashboard:
     def _ssh_unreachable(self) -> bool:
         return isinstance(self.view, HetznerVisit) and self.view.ssh_unreachable
 
+    @property
+    def recovery(self) -> str | None:
+        if (
+            isinstance(self.view, HetznerVisit)
+            and not self._ssh_unreachable
+            and not self.view.ssh_identity_conflict
+            and not self.record.setup_complete
+        ):
+            return setup_diagnostic(self.record)
+        return None
+
     def _actions(self) -> tuple[tuple[str, str], ...]:
         if self._ssh_unreachable:
             return (("check", "Retry SSH"), ("close", "Close"))
@@ -121,7 +132,7 @@ class _Dashboard:
                 not self.record.setup_complete
                 and self.view.provider.passed is True
                 and not self.view.ssh_identity_conflict
-                and setup_diagnostic(self.record) is None
+                and self.recovery is None
             ):
                 actions = (("resume", "Resume setup"), *actions)
             if self.view.ssh.passed is True and self.record.shell_allowed:
@@ -135,7 +146,7 @@ class _Dashboard:
         self.view = None
         try:
             self.records[self.selected] = self.inventory.resolve(
-                self.record.id, stable_id_only=True
+                self.record.qualified_id
             )
             if self.record.backend == "hetzner":
                 self.view = observe_hetzner_visit(self.record)
@@ -280,8 +291,8 @@ class _Dashboard:
                 notice = SSH_RECOVERY
             elif self.view.ssh_identity_conflict:
                 notice = SSH_IDENTITY_RECOVERY
-            elif not self.record.setup_complete:
-                notice = setup_diagnostic(self.record) or notice
+            elif self.recovery:
+                notice = "Close for recovery instructions."
         action_rows = 1 if self._actions_fit(width) else len(self._actions())
         footer_rows = action_rows + 2 + bool(notice)
         self.too_small = width < 28 or height < len(lines) + footer_rows + bool(details)
@@ -384,10 +395,12 @@ def show_dashboard(
                 if code:
                     dashboard.notice += f" Shell exited with status {code}."
             action = dashboard.browse(refresh=True)
-        if action == "resume":
-            command = resume_command(dashboard.record)
-            Console(highlight=False, markup=False).print(
-                f"Resume with: {command}", soft_wrap=True
-            )
+        recovery = (
+            f"Resume with: {resume_command(dashboard.record)}"
+            if action == "resume"
+            else dashboard.recovery
+        )
+        if recovery:
+            Console(highlight=False, markup=False).print(recovery, soft_wrap=True)
     except KeyboardInterrupt:
         return

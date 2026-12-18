@@ -18,17 +18,13 @@ from time import monotonic, sleep
 from urllib import request
 
 import pytest
+from terminal_fixtures import recovery_id
 from typer.testing import CliRunner
 
 from asb import machine
 from asb.cli import app
 
 runner = CliRunner()
-
-
-def recovery_id(root):
-    [record] = (root / ".asb/machines").glob("*.json")
-    return f"{json.loads(record.read_text())['inventory_id']}:{record.stem}"
 
 
 def simulate_catalog(
@@ -1736,7 +1732,14 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
         assert "Resume setup" not in frame
         assert "Open agent shell" not in frame
         assert "Ready for agent shell" not in frame
+        assert "Close for recovery" in frame
+        position = len(terminal.output)
         terminal.send(b"\x1b")
+        terminal.wait_for(
+            f"--project {shlex.quote(str(cloud.parent))} "
+            f"doctor {recovery_id(cloud.parent)}",
+            from_byte=position,
+        )
     code, stdout, stderr = asb("doctor", "sandbox")
     assert code == 1, stdout + stderr
     assert "FAIL  Host" in stdout
@@ -2619,7 +2622,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     guest = tmp_path / "guest.json"
     guest.write_text(json.dumps({"mode": "disconnect", "commands": []}))
     code, stdout, stderr = asb(
-        "create", "--resume", "sandbox", "--host-key-console", str(console)
+        "create", "--resume", "sandbox", "--host-key-console", "~/host-key.txt"
     )
     assert code == 1, stdout + stderr
     assert "Connection closed during package verification" in stderr

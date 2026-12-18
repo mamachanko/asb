@@ -497,11 +497,7 @@ def shell_inventory(monkeypatch: pytest.MonkeyPatch) -> list[machine.MachineReco
         )
         for name, digit in (("one", "a"), ("two", "b"))
     ]
-    monkeypatch.setattr(
-        machine_cli.Inventory,
-        "discover",
-        lambda _: SimpleNamespace(records=lambda: records),
-    )
+    monkeypatch.setattr(machine_cli.Inventory, "records", lambda _: records)
     monkeypatch.setattr(machine_cli, "observe_machine", lambda record: "running")
     return records
 
@@ -528,6 +524,11 @@ def test_admin_shell_suggests_an_unambiguous_selector_and_keeps_start(
 
     assert result.exit_code == 2, result.output
     assert f"machine shell {first.id} --start --admin" in result.stderr
+
+    second.name = first.id
+    result = runner.invoke(app, ["machine", "shell", "--start", "--admin"])
+    assert result.exit_code == 2, result.output
+    assert f"machine shell {first.qualified_id} --start --admin" in result.stderr
 
 
 @pytest.mark.parametrize("admin", [False, True])

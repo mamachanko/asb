@@ -52,6 +52,26 @@ class MachineError(Exception):
     """A machine operation could not be completed safely."""
 
 
+@dataclass(frozen=True)
+class QualifiedMachineID:
+    inventory_id: str
+    machine_id: str
+
+    def __str__(self) -> str:
+        return f"{self.inventory_id}:{self.machine_id}"
+
+    @classmethod
+    def parse(cls, selector: str) -> "QualifiedMachineID | None":
+        inventory_id, _, machine_id = selector.partition(":")
+        if ID_PATTERN.fullmatch(inventory_id) and ID_PATTERN.fullmatch(machine_id):
+            return cls(inventory_id, machine_id)
+        return None
+
+
+def is_machine_id(selector: str) -> bool:
+    return bool(ID_PATTERN.fullmatch(selector) or QualifiedMachineID.parse(selector))
+
+
 class ContainerStopped(MachineError):
     """A command requires an already running container."""
 
@@ -206,7 +226,7 @@ class MachineRecord:
 
     @property
     def qualified_id(self) -> str:
-        return f"{self.inventory_id}:{self.id}"
+        return str(QualifiedMachineID(self.inventory_id, self.id))
 
     @property
     def native_name(self) -> str:
@@ -419,8 +439,19 @@ class Inventory:
         return self.root / ".asb" / "machines" / f"{machine_id}.json"
 
     def records(self) -> list[MachineRecord]:
+        directory = self.root / ".asb" / "machines"
+        try:
+            paths = sorted(
+                path for path in directory.iterdir() if path.name.endswith(".json")
+            )
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise MachineError(
+                f"Cannot read machine directory {directory}: {exc}"
+            ) from exc
         records = []
-        for path in sorted((self.root / ".asb" / "machines").glob("*.json")):
+        for path in paths:
             try:
                 value = json.loads(path.read_text())
                 if not isinstance(value, dict) or value.get("version") != 1:
@@ -485,12 +516,12 @@ class Inventory:
 
     def matches(self, selector: str, *, stable_id_only: bool) -> list[MachineRecord]:
         if ":" in selector:
-            inventory_id, _, machine_id = selector.partition(":")
-            if not is_machine_id(selector):
+            target = QualifiedMachineID.parse(selector)
+            if target is None:
                 raise MachineError("Invalid inventory ID or machine ID.")
-            _verify_inventory(self, inventory_id)
-            records = [r for r in self.records() if r.id == machine_id]
-            if any(r.inventory_id != inventory_id for r in records):
+            _verify_inventory(self, target.inventory_id)
+            records = [r for r in self.records() if r.id == target.machine_id]
+            if any(r.inventory_id != target.inventory_id for r in records):
                 raise MachineError("Machine belongs to a different inventory.")
             return records
         return [
@@ -504,6 +535,15 @@ class Inventory:
         if len(matches) != 1:
             raise MachineError(f"No unique recorded machine matches {selector!r}.")
         return matches[0]
+
+    def display_selector(self, record: MachineRecord) -> str:
+        """Prefer the name for interactive labels and examples when unambiguous."""
+        others = [other for other in self.records() if other.id != record.id]
+        if not any(other.id == record.name for other in others):
+            return record.name
+        if not any(other.name == record.id for other in others):
+            return record.id
+        return record.qualified_id
 
     def suggest_name(self) -> str:
         names = {record.name for record in self.records()}
@@ -876,11 +916,6 @@ def _verify_inventory(inventory: Inventory, inventory_id: str) -> None:
     identity = _read_inventory_identity(inventory.root / ".asb" / "inventory.json")
     if identity != inventory_id:
         raise MachineError("Inventory identity changed.")
-
-
-def is_machine_id(selector: str) -> bool:
-    parts = selector.split(":")
-    return len(parts) <= 2 and all(ID_PATTERN.fullmatch(part) for part in parts)
 
 
 def plan_deletion(

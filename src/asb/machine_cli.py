@@ -656,20 +656,9 @@ def _choose_machine(
         return candidates[0]
     if not _terminal():
         record = candidates[0]
-        selector = record.name
-        if inventory is not None:
-            others = [other for other in inventory.records() if other.id != record.id]
-            if any(other.id == record.name for other in others):
-                selector = (
-                    None
-                    if any(other.name == record.id for other in others)
-                    else record.id
-                )
-        if selector is None:
-            typer.echo("Run the command in a terminal to choose a machine.", err=True)
-        else:
-            example = _command(ctx, command, selector, *options)
-            typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
+        selector = inventory.display_selector(record) if inventory else record.name
+        example = _command(ctx, command, selector, *options)
+        typer.echo(f"Choose a machine by name or ID. Example: {example}", err=True)
         raise typer.Exit(2)
 
     if visual and supports_interactive_screen():
@@ -1016,10 +1005,7 @@ def status(
             show_status(
                 record,
                 details=details,
-                ambiguous=any(
-                    other.id == record.name and other.id != record.id
-                    for other in inventory.records()
-                ),
+                ambiguous=inventory.display_selector(record) != record.name,
             )
             return
         result = observe_status(record)
@@ -1036,7 +1022,7 @@ def status(
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     setup = (
         f"Incomplete ({result.setup_step})"
-        if result.setup_detail is not None
+        if not record.setup_complete or result.setup_detail is not None
         else f"Completed ({result.setup_step})"
     )
     if record.reboot_pending:
@@ -1073,13 +1059,12 @@ def status(
         typer.echo(
             f"Gateway               {runtime.gateway.capitalize()} · {runtime.detail}"
         )
-    action = gateway_command(record, runtime)
-    if action:
-        typer.echo(action)
     if result.setup_detail is not None:
         typer.echo(f"{'Setup detail':<22}{result.setup_detail}")
-        with _report_error():
-            typer.echo(_setup_action(record, result.state))
+    if not record.setup_complete or result.setup_detail is not None:
+        typer.echo(_setup_action(record, result.state))
+    elif action := gateway_command(record, runtime):
+        typer.echo(action)
 
 
 def _open_machine_shell(
