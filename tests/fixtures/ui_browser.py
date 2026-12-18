@@ -2,6 +2,7 @@
 
 import html
 import re
+import socket
 import sys
 import urllib.request
 from pathlib import Path
@@ -10,6 +11,13 @@ from urllib.parse import parse_qs, urlsplit
 simulated = sys.argv[2:] == ["--simulated"]
 if simulated:
     Path("attempted").touch()
+    if Path("fail-launch").exists():
+        sys.exit("browser-secret")
+    if Path("stall-launch").exists():
+        port = int(Path("stall-launch").read_text())
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as child:
+            child.recv(1)
+        sys.exit(1)
 browser = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 uri = urlsplit(sys.argv[1])
 assert uri.scheme == "file" and not uri.fragment

@@ -142,6 +142,110 @@ def occupied(request):
             yield True
 
 
+@pytest.fixture
+def fresh_web_ui(web_ui, tmp_path):
+    asb, docker = web_ui
+    asb.environment.pop("CI", None)
+    state = tmp_path / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "fresh": True}))
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    return asb, docker
+
+
+def test_ui_installs_then_opens_the_browser_without_a_second_choice(
+    fresh_web_ui, tmp_path
+):
+    asb, docker = fresh_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for(
+            "Install OpenClaw on stopped?", "Control UI", frame=True, timeout=4
+        )
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("http://127.0.0.1:", "Ctrl+C")
+        assert (tmp_path / "opened").exists()
+        assert b"[Esc] Finish" not in tty.output
+        assert b"OpenClaw chat" not in tty.output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+
+
+def test_ui_cancels_before_install_in_a_text_terminal(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, group="oc", term="dumb"
+    ) as tty:
+        tty.wait_for("Install OpenClaw on stopped?", "Cancel", "Choice")
+        tty.send(b"\r")
+        tty.wait_for("Cancelled.")
+        assert tty.process.wait(timeout=4) == 0
+        assert b"Latest stable" not in tty.output
+    assert not (tmp_path / "attempted").exists()
+
+
+def test_ui_rejects_inventory_change_during_release_choice(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Install and connect", frame=True)
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", frame=True)
+        (docker.root / ".asb/inventory.json").write_text(
+            json.dumps({"id": "f" * 32, "version": 1})
+        )
+        tty.send(b"\r")
+        tty.wait_for("changed")
+        assert tty.process.wait(timeout=4) == 1
+        assert b"Recording the requested" not in tty.output
+    assert not (tmp_path / "attempted").exists()
+
+
+def test_ui_does_not_open_after_install_verification_fails(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    state = tmp_path / "docker-status.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+    )
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Install and connect", frame=True)
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Gateway health check failed", "Retry:")
+        assert tty.process.wait(timeout=4) == 1
+        assert b"OpenClaw chat" not in tty.output
+    assert not (tmp_path / "attempted").exists()
+
+
+@pytest.mark.parametrize("from_menu", [False, True])
+def test_guided_install_can_open_the_browser_instead_of_chat(
+    web_ui, tmp_path, from_menu
+):
+    asb, docker = web_ui
+    asb.environment.pop("CI", None)
+    args = () if from_menu else ("install", docker.name)
+    with asb.dashboard("-p", str(docker.root), *args, group="oc") as tty:
+        if from_menu:
+            tty.wait_for("▸ Install OpenClaw", frame=True)
+            tty.send(b"\r")
+        tty.wait_for("▸ Open terminal UI", "Open web UI", frame=True)
+        tty.click("Open web UI")
+        tty.wait_for("http://127.0.0.1:", "Ctrl+C", timeout=4)
+        assert (tmp_path / "opened").exists()
+        position = len(tty.output)
+        tty.process.send_signal(signal.SIGINT)
+        if from_menu:
+            tty.wait_for(
+                "▸ Install OpenClaw", frame=True, from_byte=position, timeout=3
+            )
+            tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == (0 if from_menu else 130)
+
+
 def test_browser_connects_through_displayed_address(web_ui, tmp_path, occupied):
     asb, docker = web_ui
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
@@ -239,7 +343,9 @@ def test_ssh_failure_closes_active_websocket(hetzner_ui, gateway):
             socket.create_connection(address, timeout=1)
 
 
-def test_shutdown_closes_active_websocket_and_allows_repeat_run(web_ui, gateway):
+def test_shutdown_closes_active_websocket_and_allows_repeat_run(
+    web_ui, gateway, tmp_path, docker_log_launcher
+):
     asb, docker = web_ui
     for _ in range(2):
         gateway.disconnected.clear()
@@ -250,6 +356,20 @@ def test_shutdown_closes_active_websocket_and_allows_repeat_run(web_ui, gateway)
             port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
             address = ("127.0.0.1", port)
             with websocket(address) as stream:
+                launcher = docker_log_launcher.read_text()
+                for token in ("fresh-secret", "another-secret"):
+                    docker_log_launcher.write_text(
+                        launcher.replace("pair-secret", token)
+                    )
+                    offset = len(tty.output)
+                    tty.send(b"o")
+                    reopened = tty.wait_for("o to reopen", "Ctrl+C", from_byte=offset)
+                    assert "secret" not in reopened and "bootstrap" not in reopened
+                    url = (tmp_path / "opened").read_text()
+                    assert url.startswith(f"http://127.0.0.1:{port}/#")
+                    assert parse_qs(urlsplit(url).fragment)["bootstrapToken"] == [token]
+                    assert not gateway.disconnected.is_set()
+                docker_log_launcher.write_text(launcher)
                 tty.process.send_signal(signal.SIGINT)
                 assert tty.process.wait(timeout=4) == 130
                 assert not stream.read(1)
@@ -410,3 +530,89 @@ def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tm
         tty.wait_for("[Esc] Close", "Open web UI", frame=True)
         tty.send(b"\x1b")
         assert tty.process.wait(timeout=5) == 0
+
+
+def test_retry_browser_after_failed_launch(web_ui, tmp_path):
+    asb, docker = web_ui
+    fail = tmp_path / "fail-launch"
+    fail.touch()
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        mode = termios.tcgetattr(tty.master)
+        offset = 0
+        for attempt in range(2):
+            output = tty.wait_for(
+                "Could not open", "o to retry", "Ctrl+C", from_byte=offset
+            )
+            assert "secret" not in output and "bootstrap" not in output
+            assert not (tmp_path / "opened").exists()
+            base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
+            offset = len(tty.output)
+            if attempt == 1:
+                fail.unlink()
+            tty.send(b"o")
+        output = tty.wait_for("o to reopen", "Ctrl+C", from_byte=len(tty.output))
+        assert base in output and "secret" not in output and "bootstrap" not in output
+        assert (tmp_path / "opened").read_text().startswith(base + "#")
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+        assert termios.tcgetattr(tty.master) == mode
+
+
+def test_control_c_interrupts_a_stalled_retry(web_ui, tmp_path):
+    asb, docker = web_ui
+    fail = tmp_path / "fail-launch"
+    fail.touch()
+    with (
+        socket.create_server(("127.0.0.1", 0)) as opener,
+        asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty,
+    ):
+        mode = termios.tcgetattr(tty.master)
+        tty.wait_for("o to retry", "Ctrl+C")
+        fail.unlink()
+        (tmp_path / "stall-launch").write_text(str(opener.getsockname()[1]))
+        tty.send(b"o")
+        opener.settimeout(5)
+        with opener.accept()[0] as child:
+            tty.process.send_signal(signal.SIGINT)
+            assert tty.process.wait(timeout=4) == 130
+            assert termios.tcgetattr(tty.master) == mode
+            child.settimeout(1)
+            assert not child.recv(1)
+
+
+def test_control_c_interrupts_guest_pairing(web_ui, docker_log_launcher):
+    asb, docker = web_ui
+    with (
+        socket.create_server(("127.0.0.1", 0)) as guest,
+        asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty,
+    ):
+        mode = termios.tcgetattr(tty.master)
+        tty.wait_for("o to reopen")
+        docker_log_launcher.write_text(f"""#!{sys.executable}
+import socket
+with socket.create_connection({guest.getsockname()!r}, timeout=10) as wait:
+    wait.recv(1)
+""")
+        tty.send(b"o")
+        guest.settimeout(4)
+        with guest.accept()[0]:
+            tty.process.send_signal(signal.SIGINT)
+            assert tty.process.wait(timeout=3) == 130
+            assert termios.tcgetattr(tty.master) == mode
+
+
+def test_reopen_rechecks_tunnel_after_pairing(web_ui, tmp_path, docker_log_launcher):
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("o to reopen")
+        (tmp_path / "attempted").unlink()
+        state = tmp_path / "docker-status.json"
+        stopped = json.loads(state.read_text())
+        stopped["State"]["Status"] = "exited"
+        with docker_log_launcher.open("a") as launcher:
+            launcher.write(
+                f"echo {shlex.quote(json.dumps(stopped))} > {shlex.quote(str(state))}\n"
+            )
+        tty.send(b"o")
+        assert tty.process.wait(timeout=5) == 1
+        assert not (tmp_path / "attempted").exists()

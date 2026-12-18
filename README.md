@@ -86,7 +86,9 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
 
-In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Press Enter to **Open agent shell**, choose **View logs** for recent entries, or press Esc to **Finish** with a summary. If you started from the menu, you can return there after leaving the shell or reading the logs. Supplying both inputs or using a text-only terminal leaves the summary inline.
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat as the agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
+
+If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. If ASB confirms OpenClaw is missing, choose **Install and connect** and select a release. ASB checks the same machine and gateway again, then opens the requested interface directly. Cancelling leaves the interface closed.
 
 In a terminal, `asb openclaw install` and `asb openclaw logs` check which machines are accessible. Type to filter, press A to see unavailable machines and R to retry checks. If any check fails, choose explicitly even if only one machine is available. Press Esc at the release choice to return to the filtered list when you picked a machine. In a text terminal, use the numbered choices.
 
@@ -126,7 +128,7 @@ ASB opens the Control UI in your default browser. The terminal shows the machine
 
 On Docker, ASB forwards through the recorded container without publishing a port. On Hetzner, ASB checks the server and its current address, then connects as `agent` over SSH using the recorded host key. SSH agent forwarding stays off. The gateway stays on guest loopback and no firewall changes are needed.
 
-Closing the tab leaves forwarding active. Press **Ctrl+C** in the terminal to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
+Closing the tab leaves forwarding active. Press lowercase **o** in the terminal to reopen the Control UI or retry a failed browser launch. No Enter is needed. ASB uses a fresh pairing link on the same local address. Press **Ctrl+C** to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
 
 If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 

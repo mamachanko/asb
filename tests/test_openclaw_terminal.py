@@ -238,13 +238,13 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
             "OpenClaw gateway is ready",
             "OpenClaw 2026.11.12",
             "agent · loopback port 18789 · enabled at boot",
-            "▸ Open agent shell",
+            "▸ Open terminal UI",
             frame=True,
         )
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (44, 152))
-        terminal.wait_for("▸ Open agent shell", frame=True, from_byte=position)
-        terminal.send(b"\r")
+        terminal.wait_for("▸ Open terminal UI", frame=True, from_byte=position)
+        terminal.click("Open agent shell")
         terminal.wait_for("agent /home/agent sandbox")
         assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
             b"agent /home/"
@@ -336,12 +336,12 @@ def test_short_ready_menu_waits_for_visible_target_before_handoff(docker_install
         terminal.send(b"\r")
         terminal.wait_for("Resize", from_byte=position, frame=True)
         termios.tcsetwinsize(terminal.master, (18, 80))
-        terminal.wait_for("stopped · Docker", "▸ Open agent shell", frame=True)
+        terminal.wait_for("stopped · Docker", "▸ Open terminal UI", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
 
 
-def test_guided_docker_result_waits_for_fresh_input_and_finishes(
+def test_guided_docker_result_waits_for_fresh_enter_to_open_chat(
     tmp_path, docker_install
 ):
     gate = tmp_path / "hold-install"
@@ -356,7 +356,9 @@ def test_guided_docker_result_waits_for_fresh_input_and_finishes(
             "stopped · Docker",
             "OpenClaw 2026.11.12",
             "agent · loopback port 18789 · enabled at boot",
-            "▸ Open agent shell",
+            "▸ Open terminal UI",
+            "Open web UI",
+            "Open agent shell",
             "View logs",
             "[Esc] Finish",
             frame=True,
@@ -365,9 +367,11 @@ def test_guided_docker_result_waits_for_fresh_input_and_finishes(
         assert "stopped is ready" not in frame
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (44, 152))
-        terminal.wait_for("▸ Open agent shell", frame=True, from_byte=position)
-        terminal.send(b"\x1b")
-        terminal.wait_for("stopped OpenClaw gateway is ready.")
+        terminal.wait_for("▸ Open terminal UI", frame=True, from_byte=position)
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw chat as agent")
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
@@ -394,7 +398,7 @@ def test_guided_docker_logs_return_after_the_snapshot(
         "echo 'recent entry guest-only-secret'\n"
     )
     with docker_install(width=152, height=44) as terminal:
-        terminal.wait_for("▸ Open agent shell", "View logs", frame=True)
+        terminal.wait_for("▸ Open terminal UI", "View logs", frame=True)
         terminal.click("View logs")
         terminal.wait_for("recent entry [redacted]", timeout=5)
         assert terminal.process.wait(timeout=5) == 0
@@ -505,8 +509,8 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         terminal.wait_for("✓  Verifying the OpenClaw gateway")
         assert b"\x1b[?2004l" in terminal.output
         assert b"Choose a machine" not in terminal.output
-        terminal.wait_for("▸ Open agent shell", frame=True)
-        terminal.send(b"\x1b[B\x1b[B")
+        terminal.wait_for("▸ Open terminal UI", frame=True)
+        terminal.send(b"\x1b[B" * 4)
         terminal.wait_for("▸ [Esc] Finish", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("stopped OpenClaw gateway is ready.")

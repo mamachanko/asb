@@ -5,11 +5,13 @@ import errno
 import html
 import http.client
 import json
+import os
 import signal
 import socket
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -37,7 +39,9 @@ def _check_ready(port: int) -> None:
 
 
 def _handoff(record: MachineRecord, port: int) -> str:
-    session = openclaw_session(Inventory(record.root).recheck(record))
+    session = openclaw_session(
+        Inventory(record.root).recheck(record, require_unchanged=True)
+    )
     if session is None:
         raise MachineError("The selected machine is unavailable.")
     command = _guest_command("dashboard", docker=record.backend == "docker")
@@ -76,6 +80,7 @@ async def _open_browser(url: str, directory: str) -> bool:
         "-c",
         "import sys, webbrowser; sys.exit(not webbrowser.get().open(sys.argv[1]))",
         path.as_uri(),
+        start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
@@ -87,7 +92,9 @@ async def _open_browser(url: str, directory: str) -> bool:
         return False
     finally:
         if opener.returncode is None:
-            opener.kill()
+            # webbrowser can itself be waiting on a launcher subprocess.
+            with suppress(ProcessLookupError):
+                os.killpg(opener.pid, signal.SIGKILL)
             await opener.wait()
 
 
@@ -105,8 +112,26 @@ async def _forward(
     args: list[str],
     env: dict[str, str] | None,
     connected: Callable[[str, bool], None],
+    fd: int,
 ) -> int:
-    failed = asyncio.Event()
+    wake = asyncio.Event()
+    failed = False
+
+    def stop() -> None:
+        nonlocal failed
+        failed = True
+        wake.set()
+
+    def keypress() -> None:
+        try:
+            key = os.read(fd, 1)
+        except OSError:
+            stop()
+            return
+        if key == b"o":
+            wake.set()
+        elif not key:
+            stop()
 
     async def relay(client: socket.socket) -> None:
         # Exec owns both halves of this stream. No terminal or HTTP parsing
@@ -122,13 +147,13 @@ async def _forward(
                 )
                 try:
                     if await process.wait():
-                        failed.set()
+                        stop()
                 finally:
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
             except OSError:
-                failed.set()
+                stop()
 
     async def accept(listener: socket.socket) -> None:
         loop = asyncio.get_running_loop()
@@ -141,27 +166,43 @@ async def _forward(
                 streams.add(task)
                 task.add_done_callback(streams.discard)
         except OSError:
-            failed.set()
+            stop()
 
     with _listener() as listener:
         listener.setblocking(False)
         port = listener.getsockname()[1]
         base = f"http://{_HOST}:{port}/"
         accepting = asyncio.create_task(accept(listener))
+        loop = asyncio.get_running_loop()
+        loop.add_reader(fd, keypress)
         try:
-            await asyncio.to_thread(_check_ready, port)
-            fragment = _handoff(record, port)
-            Inventory(record.root).recheck(record, require_unchanged=True)
             with tempfile.TemporaryDirectory(prefix="asb-ui-") as directory:
-                opened = await _open_browser(base + "#" + fragment, directory)
-                connected(base, opened)
-                await failed.wait()
+                while not failed:
+                    wake.clear()
+                    await asyncio.to_thread(_check_ready, port)
+                    # asyncio defers SIGINT until the next await. Interrupt the
+                    # synchronous guest command immediately.
+                    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+                    try:
+                        fragment = _handoff(record, port)
+                    finally:
+                        signal.signal(signal.SIGINT, previous)
+                    await asyncio.to_thread(_check_ready, port)
+                    if failed:
+                        break
+                    Inventory(record.root).recheck(record, require_unchanged=True)
+                    opened = await _open_browser(base + "#" + fragment, directory)
+                    connected(base, opened)
+                    await wake.wait()
                 raise MachineError("Control UI forwarding failed.")
         finally:
+            loop.remove_reader(fd)
             accepting.cancel()
 
 
-def open_ui(record: MachineRecord, connected: Callable[[str, bool], None]) -> int:
+def open_ui(
+    record: MachineRecord, connected: Callable[[str, bool], None], fd: int
+) -> int:
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
@@ -171,7 +212,7 @@ def open_ui(record: MachineRecord, connected: Callable[[str, bool], None]) -> in
             for sig in (signal.SIGTERM, signal.SIGHUP)
         }
         try:
-            return asyncio.run(_forward(record, args, env, connected))
+            return asyncio.run(_forward(record, args, env, connected, fd))
         except KeyboardInterrupt:
             return 130
         finally:

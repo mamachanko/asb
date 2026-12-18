@@ -28,7 +28,13 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
     clear_screen_input(fd)
     choice = choose_menu(
         "Install OpenClaw",
-        ("Open agent shell", "View logs", "Finish"),
+        (
+            "Open terminal UI",
+            "Open web UI",
+            "Open agent shell",
+            "View logs",
+            "Finish",
+        ),
         detail=[
             machine,
             Text(),
@@ -39,7 +45,7 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
         cancel_on_row=True,
         require_detail=True,
     )
-    return {0: "shell", 1: "logs"}.get(choice, "finish")
+    return {0: "tui", 1: "ui", 2: "shell", 3: "logs"}.get(choice, "finish")
 
 
 def confirm_start(machine: str) -> bool:
@@ -87,6 +93,17 @@ def _menu(
         if 1 <= choice <= len(choices):
             return choice - 1
         typer.echo("Choose a listed number.", err=True)
+
+
+def confirm_install(machine: str, title: str) -> bool:
+    return (
+        _menu(
+            f"Install OpenClaw on {machine}?",
+            ["Cancel", "Install and connect"],
+            detail=f"Choose a release to install before opening the {title}.",
+        )
+        == 1
+    )
 
 
 _STARTED = "The machine started. Cancelling leaves it running."

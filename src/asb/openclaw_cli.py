@@ -44,6 +44,7 @@ from asb.openclaw_logs import read_logs
 from asb.openclaw_picker import (
     RecoveryPicker,
     choose_release,
+    confirm_install,
     confirm_start,
     gateway_ready,
     retry_release,
@@ -102,12 +103,12 @@ def openclaw_tasks(ctx: typer.Context, *, interfaces: bool = False) -> tuple[Tas
         Task(
             install_picker.title,
             f"{command} install",
-            lambda: _install(ctx, install_picker),
+            lambda: _install(ctx, install_picker, from_menu=True),
         ),
         Task(
             recover_picker.title,
             f"{command} install -r",
-            lambda: _install(ctx, recover_picker, resume=True),
+            lambda: _install(ctx, recover_picker, resume=True, from_menu=True),
         ),
         Task("View gateway logs", f"{command} logs", lambda: _logs(ctx, log_picker)),
     )
@@ -214,6 +215,9 @@ def install(
 ) -> None:
     """Install or recover the OpenClaw gateway as agent.
 
+    On the guided success screen, press Enter to open the terminal UI or Esc to
+    finish. Supply both the machine and version to install without opening a UI.
+
     Run asb oc install -r to choose an unfinished installation or an unhealthy gateway.
     Recovery never starts a fresh installation.
     """
@@ -244,6 +248,7 @@ def _install(
     version: str | None = None,
     verbose: bool = False,
     start: bool = False,
+    from_menu: bool = False,
 ) -> None:
     if version is not None and version not in TAGS and not exact_release(version):
         raise typer.BadParameter(
@@ -344,9 +349,11 @@ def _install(
             raise typer.Exit(
                 machine_cli._open_machine_shell(record, start=False, terminal=True)
             )
-        if action == "logs":
-            code = show_logs(record)
-            if code is None:
+        if handoff := {"tui": open_tui, "ui": show_ui, "logs": show_logs}.get(action):
+            code = handoff(record)
+            if code is None or (
+                from_menu and action in ("tui", "ui") and code in (0, 130)
+            ):
                 raise BackToMenu
             raise typer.Exit(code)
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
@@ -376,29 +383,36 @@ def dashboard_gateway(
                         return "Cancelled."
                 return f"Started {record.name}."
             assert runtime is not None
-            expected = runtime.recovery
-            resume = action != "install"
-            if resume and expected is None:
-                raise SelectionChanged("OpenClaw recovery changed.")
-            version = None
-            if action in ("install", "change") or expected == InstallState():
-                version = choose_release(record.name, back=True)
-            with inventory.locked_record(record, INSTALL_OPERATION) as current:
-                detail = _install_on(
-                    inventory,
-                    current,
-                    version,
-                    start=False,
-                    guided=True,
-                    verbose=False,
-                    resume=resume,
-                    expect_absent=not resume,
-                    expected=expected,
-                )
+            detail = _install_selected(record, action, runtime)
     except _Interrupted as error:
         raise MachineError(str(error)) from error
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
     return None
+
+
+def _install_selected(
+    record: MachineRecord, action: str, runtime: OpenClawStatus
+) -> str:
+    inventory = Inventory(record.root)
+    expected = runtime.recovery
+    resume = action != "install"
+    if resume and expected is None:
+        raise SelectionChanged("OpenClaw recovery changed.")
+    version = None
+    if action in ("install", "change") or expected == InstallState():
+        version = choose_release(record.name, back=True)
+    with inventory.locked_record(record, INSTALL_OPERATION) as current:
+        return _install_on(
+            inventory,
+            current,
+            version,
+            start=False,
+            guided=True,
+            verbose=False,
+            resume=resume,
+            expect_absent=not resume,
+            expected=expected,
+        )
 
 
 def _start_for_inspection(
@@ -605,6 +619,7 @@ def tui(
     """Chat through the machine's running gateway in the native OpenClaw TUI.
 
     Run in an interactive terminal. Omit the machine name or ID to choose a target.
+    If OpenClaw is absent, choose a release to install and continue into chat.
     ASB checks gateway health before connecting as agent. Exit chat to return here.
     """
     if not machine_cli._terminal():
@@ -644,12 +659,41 @@ def open_gateway(
             power = observe_machine(current)
     with waiting(f"Checking OpenClaw on {record.name}…"):
         status = check_gateway(record, power, started=stopped)
-        if gateway_availability(record, power, status) != "healthy":
-            raise MachineError(
-                f"Cannot open the {title} on {record.name}. "
-                f"{scrub_setup_detail(status.detail)}"
-            )
+        availability = gateway_availability(record, power, status)
+    if availability == "absent":
+        if not _prepare_gateway(record, status, title):
+            return None
+        with waiting(f"Checking OpenClaw on {record.name}…"):
+            inventory.recheck(record, require_unchanged=True)
+            power = observe_machine(record)
+            status = check_gateway(record, power, started=False)
+            availability = gateway_availability(record, power, status)
+    if availability != "healthy":
+        raise MachineError(
+            f"Cannot open the {title} on {record.name}. "
+            f"{scrub_setup_detail(status.detail)}"
+        )
     return launch(record)
+
+
+def _prepare_gateway(
+    record: MachineRecord,
+    status: OpenClawStatus,
+    title: str,
+) -> bool:
+    try:
+        with interactive_screen() if supports_interactive_screen() else nullcontext():
+            if not confirm_install(record.name, title):
+                return False
+            _install_selected(record, "install", status)
+    except _Interrupted as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(130) from error
+    except typer.Exit as exit:
+        if exit.exit_code:
+            raise
+        return False
+    return True
 
 
 def _launch_tui(record: MachineRecord) -> int:
@@ -761,8 +805,10 @@ def ui(
     """Open the Control UI in your default browser.
 
     Run in an interactive terminal. Omit the machine name or ID to choose a target.
-    ASB pairs the browser through a private local tunnel. Press Ctrl+C to stop
-    forwarding. This leaves the gateway running and the browser paired.
+    If OpenClaw is absent, choose a release to install and continue to the browser.
+    ASB pairs the browser through a private local tunnel. Press o to reopen the
+    browser or retry a failed launch. Press Ctrl+C to stop forwarding. This leaves
+    the gateway running and the browser paired.
     """
     if not machine_cli._terminal():
         raise typer.BadParameter("The Control UI requires an interactive terminal.")
@@ -778,12 +824,23 @@ def show_ui(record: MachineRecord, *, start: bool = False) -> int | None:
 
 
 def _launch_ui(record: MachineRecord) -> int:
+    import tty
+
     from asb.openclaw_ui import open_ui
 
     def connected(address: str, opened: bool) -> None:
         if not opened:
             typer.echo("Could not open the default browser.", err=True)
         typer.echo(f"{record.name} · Control UI · {address}")
-        typer.echo("Press Ctrl+C to stop forwarding.")
+        action = "reopen the browser" if opened else "retry"
+        typer.echo(f"Press o to {action} or Ctrl+C to stop forwarding.")
 
-    return open_ui(record, connected)
+    fd = sys.stdin.fileno()
+    saved = tty.tcgetattr(fd)
+    try:
+        # Waiting for the terminal to drain can stall a failed handoff.
+        tty.setcbreak(fd, tty.TCSANOW)
+        return open_ui(record, connected, fd)
+    finally:
+        tty.tcsetattr(fd, tty.TCSANOW, saved)
+        tty.tcflush(fd, tty.TCIFLUSH)
