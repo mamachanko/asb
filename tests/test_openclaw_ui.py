@@ -9,7 +9,7 @@ import socket
 import sys
 import termios
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -801,12 +801,12 @@ def test_new_relay_refuses_changed_docker_context(web_ui, tmp_path):
 
 
 def assert_relay_refused(tty, port):
-    with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+    with (
+        socket.create_connection(("127.0.0.1", port), timeout=3) as client,
+        suppress(ConnectionResetError),
+    ):
         client.sendall(b"GET / HTTP/1.0\r\n\r\n")
-        try:
-            assert not client.recv(1)
-        except ConnectionResetError:
-            pass
+        assert not client.recv(1)
     assert tty.process.wait(timeout=4) == 1
 
 
