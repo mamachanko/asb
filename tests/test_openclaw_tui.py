@@ -200,3 +200,21 @@ def test_tui_cannot_open_an_agent_session_on_an_operator_only_machine(docker_tui
         terminal.wait_for("requires an agent account")
         assert terminal.process.wait(timeout=5) == 1
     assert json.loads(state.read_text())["State"]["Status"] == "exited"
+
+
+def test_terminal_ui_returns_to_the_text_openclaw_menu(docker_tui, status_inventory):
+    _, docker, _ = docker_tui
+    asb, _, _, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root), group="oc", term="dumb") as terminal:
+        terminal.wait_for("4. Open terminal UI", "Choice:", timeout=2)
+        terminal.send(b"4\r")
+        terminal.wait_for("Opening OpenClaw on stopped", "OpenClaw chat as agent")
+        terminal.send(b"hello\r")
+        terminal.wait_for(
+            "Guest received hello",
+            "4. Open terminal UI",
+            "Choice:",
+            from_byte=len(terminal.output),
+        )
+        terminal.send(b"0\r")
+        assert terminal.process.wait(timeout=5) == 0

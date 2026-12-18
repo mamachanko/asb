@@ -10,7 +10,7 @@ Run `asb` in a terminal to choose a task. Run `asb -h` to see commands and flags
 | `asb machine` or `asb m` | The dashboard, with actions for the selected machine |
 | `asb openclaw` or `asb oc` | Installation, recovery, [terminal and browser access](#openclaw-access) and gateway logs |
 
-After a task launched from Home or the dashboard, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
+After an inline result, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
 
 ## Choosing a machine
 
@@ -86,7 +86,7 @@ Run either command in an interactive terminal on your computer. Both work with D
 | `asb openclaw tui [NAME_OR_ID]` | OpenClaw’s native terminal chat as the machine’s `agent` account |
 | `asb openclaw ui [NAME_OR_ID]` | The full OpenClaw Control UI in your default browser |
 
-Both commands follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine.
+Both commands follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
 
 After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs** or **Finish**. Press Esc to finish. Scripted installs end with a summary.
 

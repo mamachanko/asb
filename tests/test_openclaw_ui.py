@@ -479,6 +479,59 @@ def test_never_passes_shared_credentials_to_browser(
         assert tty.process.wait(timeout=4) == 130
 
 
+def test_stopping_forwarding_returns_to_the_openclaw_menu(
+    web_ui, status_inventory, tmp_path
+):
+    asb, docker = web_ui
+    _, _, _, other = status_inventory
+    other.path.write_text("invalid")
+    with asb.dashboard("-p", str(docker.root), group="openclaw") as tty:
+        tty.wait_for("Open web UI", frame=True, timeout=2)
+        tty.click("Open web UI")
+        tty.wait_for("Could not check 1", "Filter:", "stopped", frame=True)
+        tty.send(b"stop\r")
+        tty.wait_for("stopped", "http://127.0.0.1:", "Ctrl+C")
+        assert (tmp_path / "opened").exists()
+        tty.process.send_signal(signal.SIGINT)
+        tty.wait_for("▸ Open web UI", "[Esc] Exit", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Filter: stop", "▸ stopped", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("[Esc] Cancel", "▸ stopped", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("▸ Open web UI", "[Esc] Exit", frame=True)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+
+
+def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tmp_path):
+    asb, docker = web_ui
+    state = tmp_path / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["State"]["Status"] = "exited"
+    state.write_text(json.dumps(data))
+    with asb.dashboard("-p", str(docker.root)) as tty:
+        tty.wait_for("Pending allocation", frame=True)
+        tty.send(b"stop")
+        tty.wait_for("Filter: stop", "Stopped", "Open web UI", frame=True, timeout=3)
+        tty.click("Open web UI")
+        tty.wait_for("Start stopped and open the Control UI?", "▸ Cancel", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("Filter: stop", "Cancelled.", "Stopped", frame=True)
+        assert not (tmp_path / "attempted").exists()
+        tty.click("Open web UI")
+        tty.wait_for("Start and connect", frame=True)
+        tty.click("Start and connect")
+        tty.wait_for("stopped", "http://127.0.0.1:", "Ctrl+C")
+        assert (tmp_path / "opened").exists()
+        tty.process.send_signal(signal.SIGINT)
+        tty.wait_for("Filter: stop", "Healthy", "▸  stopped", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("[Esc] Close", "Open web UI", frame=True)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+
+
 def test_retry_browser_after_failed_launch(web_ui, tmp_path):
     asb, docker = web_ui
     fail = tmp_path / "fail-launch"
