@@ -203,6 +203,23 @@ def test_command_help_uses_root_layout(
     assert "\x1b" not in result.stdout and "╭" not in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("command", "example", "guidance"),
+    [
+        (("rm",), "asb rm -y", "stable ASB ID"),
+        (("oc", "install"), "asb oc install -r", "unfinished installation"),
+    ],
+)
+def test_shortcut_help_explains_omitted_target(command, example, guidance):
+    result = run_cli((*command, "-h"), extra_env={"COLUMNS": "60"})
+
+    assert result.returncode == 0, result.stderr
+    help_text = " ".join(result.stdout.split())
+    assert example in help_text
+    assert guidance in help_text
+    assert result.stderr == ""
+
+
 @pytest.mark.parametrize("command", [(), ("machine",), ("machine", "create")])
 def test_help_accents_usage_in_yellow(command: tuple[str, ...], tmp_path: Path) -> None:
     result = run_terminal_cli(

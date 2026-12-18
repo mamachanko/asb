@@ -1,14 +1,16 @@
-# Interactive CLI design
+# Interactive CLI
 
-[Issue #96](https://github.com/mamachanko/asb/issues/96) tracks these agreed changes for a future release. The [README](../README.md) describes the current CLI.
+Run `asb` in a terminal to choose a task. Run `asb -h` to see commands and flags. The [README](../README.md) covers setup and scripting, and [issue #96](https://github.com/mamachanko/asb/issues/96) records the design decisions.
 
 ## Starting a task
 
-In a terminal, bare `asb` will offer tasks. Operators can open a shell, create a machine, resume setup, manage machines, install or recover OpenClaw, read gateway logs, sign in to Codex or review deletion. Bare `asb openclaw` will offer installation, recovery and logs. Where space permits, show the shortest equivalent command beside each menu action. Explicit help stays available through `-h` and `--help`.
+| Command | What opens |
+| --- | --- |
+| `asb` | Home, with shortcuts beside each task where space permits |
+| `asb machine` or `asb m` | The dashboard, with actions for the selected machine |
+| `asb openclaw` or `asb oc` | Installation, recovery and gateway logs |
 
-Bare `asb machine` will keep the dashboard. Actions will run against the selected machine, including resuming setup directly. Offer agent and admin shells, status, readiness checks, Codex sign-in, OpenClaw installation or recovery, gateway logs and deletion review where applicable.
-
-After a task launched from the root menu or dashboard finishes, return to that menu with fresh state. A direct command returns to the calling terminal.
+After a task launched from Home or the dashboard, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
 
 ## Choosing a machine
 

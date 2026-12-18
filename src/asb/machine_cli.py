@@ -1122,7 +1122,12 @@ def delete(
         ),
     ] = False,
 ) -> None:
-    """Permanently delete a machine and its files."""
+    """Permanently delete a machine and its files.
+
+    Run asb rm to review a machine before deleting it.
+    With asb rm -y, your choice authorizes deletion.
+    In scripts, pass a stable ASB ID with --yes.
+    """
     if selector is None and not plan and not yes:
         return deletion_task(ctx).run()
     _delete(ctx, selector, plan=plan, yes=yes)
