@@ -59,7 +59,7 @@ _SERVER = "hcloud_server.machine"
 _FIREWALL = "hcloud_firewall.ssh"
 _PLAN = "purchase.tfplan"
 # renovate: datasource=terraform-provider depName=hetznercloud/hcloud
-_PROVIDER_VERSION = "1.71.0"
+_PROVIDER_VERSION = "1.72.0"
 
 
 class OfferChanged(MachineError):
