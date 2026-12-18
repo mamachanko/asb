@@ -23,6 +23,20 @@ def simulate(args, **options):
         return "mips" if (home / "unsupported").exists() else "x86_64"
     if Path(command).name == "llama-server":
         return "version: 13435"
+    if command == "/usr/bin/curl" and "127.0.0.1:8081" in args[-1]:
+        (home / "model-request").touch()
+        if args[-1].endswith("/health"):
+            if (home / "load-failure").exists():
+                time.monotonic = lambda: 10**12
+                return '{"error": "guest-local-secret"}'
+            return '{"status":"ok"}'
+        if args[-1].endswith("/v1/models"):
+            if (home / "wrong-model").exists():
+                return '{"data":[{"id":"guest-local-secret"}]}'
+            return '{"data":[{"id":"lfm1200"}]}'
+        if (home / "empty-text").exists():
+            return '{"model":"lfm1200","choices":[{"message":{"content":" "}}]}'
+        return '{"model":"lfm1200","choices":[{"message":{"content":"ok"}}]}'
     if command == "/usr/bin/curl" and "stdout" in options:
         import os
         import tarfile
@@ -140,10 +154,30 @@ def simulate(args, **options):
             f"FragmentPath={unit}\nUnitFileState=enabled\n"
             f"ActiveState={active}\nControlGroup=/gateway"
         )
+    if command == "/usr/bin/sv" and args[-1].endswith("/asb-local-model"):
+        if args[0] == "up":
+            (home / "model-running").touch()
+            process = home / "proc/456"
+            if not process.exists():
+                import shlex
+
+                process.mkdir()
+                script = (Path(args[-1]) / "run").read_text()
+                argv = shlex.split(script.splitlines()[-1])[1:]
+                (process / "cmdline").write_bytes(("\0".join(argv) + "\0").encode())
+                (process / "exe").symlink_to(next(home.rglob("llama-server")))
+            return ""
+        return "run: asb-local-model: (pid 456) 30s"
     if command == "/usr/bin/sv" and args[0] == "status":
         return "run: openclaw: (pid 123) 30s"
     if command == "/usr/bin/ss":
         if args[-1] == "sport = :8081":
+            if (home / "model-running").exists():
+                pid = 789 if (home / "foreign-listener").exists() else 456
+                return (
+                    "LISTEN 0 128 127.0.0.1:8081 0.0.0.0:* "
+                    f'users:(("llama-server",pid={pid},fd=3))'
+                )
             return "LISTEN 0 128 127.0.0.1:8081" if (home / "occupied").exists() else ""
         if not (home / "starts").exists():
             return ""
@@ -196,14 +230,17 @@ request.build_opener = lambda *args: Ready()
 if (home / "shared").exists() or (home / "oom").exists():
     time.monotonic = iter([0, 1000]).__next__
 
-if (home / "interrupt-runit").exists():
+if (home / "services").exists():
     import os
 
     rename = Path.rename
 
     def interrupt_after_publication(path, target):
         rename(path, target)
-        if target == home / "services/openclaw":
+        if target == home / "services/asb-local-model":
+            (target / "supervise").mkdir()
+            (target / "supervise/ok").touch()
+        if target == home / "services/openclaw" and (home / "interrupt-runit").exists():
             os._exit(9)
 
     Path.rename = interrupt_after_publication

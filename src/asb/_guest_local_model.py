@@ -5,11 +5,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -282,6 +284,21 @@ def check_runtime(archive: Path, arch: str, package: Asset | None) -> None:
         raise ModelError("Unsupported llama.cpp runtime on this machine.") from error
 
 
+def check_owner(owner: dict) -> None:
+    receipt = ROOT / "owner.json"
+    if (
+        ROOT.is_symlink()
+        or receipt.is_symlink()
+        or not receipt.is_file()
+        or json.loads(receipt.read_bytes()) != owner
+    ):
+        raise ModelError("Cannot verify ownership of the local model files.")
+
+
+def owner_record(digest: str) -> dict:
+    return {"schema": 1, "runtime": digest, "model": MODEL.digest}
+
+
 def prepare(lock_fd: int) -> None:
     arch = run("/usr/bin/uname", "-m")
     if arch not in ARCHIVES:
@@ -294,20 +311,13 @@ def prepare(lock_fd: int) -> None:
         size,
         digest,
     )
-    receipt = ROOT / "owner.json"
-    owner = {"schema": 1, "runtime": archive.digest, "model": MODEL.digest}
+    owner = owner_record(archive.digest)
     if os.path.lexists(ROOT):
-        if (
-            ROOT.is_symlink()
-            or receipt.is_symlink()
-            or not receipt.is_file()
-            or json.loads(receipt.read_bytes()) != owner
-        ):
-            raise ModelError("Cannot verify ownership of the local model files.")
+        check_owner(owner)
     else:
         with tempfile.TemporaryDirectory(dir=GATEWAY) as temp:
             staging = Path(temp)
-            (staging / receipt.name).write_text(json.dumps(owner))
+            (staging / "owner.json").write_text(json.dumps(owner))
             staging.rename(ROOT)
     report_memory()
     package = OPENMP[arch]
@@ -339,11 +349,122 @@ def prepare(lock_fd: int) -> None:
         MODEL.download(lock_fd)
 
 
+RUNIT = HOME / "services/asb-local-model"
+UNIT = HOME / ".config/systemd/user/asb-local-model.service"
+ALIAS = "lfm1200"
+SERVER_ARGS = [
+    str(SERVER),
+    "-m",
+    str(WEIGHTS),
+    "--alias",
+    ALIAS,
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8081",
+    "-c",
+    "32768",
+    "-np",
+    "1",
+    "-t",
+    "2",
+    "--poll",
+    "0",
+    "--jinja",
+    "--no-ui",
+]
+RUN_SCRIPTS = {
+    "run": f"#!/bin/sh\nexec 2>&1\nexec {shlex.join(SERVER_ARGS)}\n",
+    "log/run": "#!/bin/sh\nexec /usr/bin/svlogd -tt main\n",
+}
+
+
+def publish_runit() -> None:
+    with tempfile.TemporaryDirectory(dir=RUNIT.parent, prefix=".asb-") as temp:
+        staging = Path(temp) / RUNIT.name
+        (staging / "log/main").mkdir(parents=True)
+        for name, script in RUN_SCRIPTS.items():
+            path = staging / name
+            path.write_text(script)
+            path.chmod(0o700)
+        staging.rename(RUNIT)
+
+
+def start_runit() -> None:
+    if not os.path.lexists(RUNIT):
+        publish_runit()
+    check_runit()
+    for _ in range(15):
+        if (RUNIT / "supervise/ok").exists():
+            break
+        time.sleep(1)
+    run("/usr/bin/sv", "up", RUNIT)
+
+
+def check_listener(backend: str) -> str | None:
+    listeners = run("/usr/bin/ss", "-H", "-ltnp", "sport = :8081").splitlines()
+    if not listeners:
+        return None
+    conflict = ModelError("Cannot verify ownership of the listener on port 8081.")
+    pids = re.findall(r"\bpid=([0-9]+)", listeners[0])
+    if (
+        len(listeners) != 1
+        or listeners[0].split()[3:4] != ["127.0.0.1:8081"]
+        or len(pids) != 1
+        or backend != "docker"
+    ):
+        raise conflict
+    pid = pids[0]
+    status = run("/usr/bin/sv", "status", RUNIT)
+    if not re.match(rf"run: [^;]*: \(pid {pid}\)", status) or "want down" in status:
+        raise conflict
+    process = Path("/proc") / pid
+    if (
+        process.stat().st_uid != os.getuid()
+        or not (process / "exe").samefile(SERVER)
+        or (process / "cmdline").read_bytes().split(b"\0")[:-1]
+        != [os.fsencode(arg) for arg in SERVER_ARGS]
+    ):
+        raise conflict
+    return pid
+
+
+def check_runit() -> None:
+    conflict = ModelError("Cannot verify ownership of the local model runit service.")
+    arch = run("/usr/bin/uname", "-m")
+    if arch not in ARCHIVES:
+        raise conflict
+    check_owner(owner_record(ARCHIVES[arch][-1]))
+    for path in (RUNIT.parent, RUNIT, RUNIT / "log", RUNIT / "log/main"):
+        if path.is_symlink() or not path.is_dir():
+            raise conflict
+    for name, script in RUN_SCRIPTS.items():
+        path = RUNIT / name
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.read_bytes() != script.encode()
+            or not os.access(path, os.X_OK)
+        ):
+            raise conflict
+    for directory, subdir in ((RUNIT, "log"), (RUNIT / "log", "main")):
+        for path in directory.iterdir():
+            if path.name not in {"run", "supervise", subdir} or path.is_symlink():
+                raise conflict
+    logs = RUNIT / "log/main"
+    if (logs / "current").is_symlink() or os.path.lexists(logs / "config"):
+        raise conflict
+
+
 def check_service(backend: str) -> None:
-    service = HOME / "services/asb-local-model"
-    unit = HOME / ".config/systemd/user/asb-local-model.service"
-    if os.path.lexists(service) or os.path.lexists(unit):
+    if os.path.lexists(UNIT) or RUNIT.parent.is_symlink():
         raise ModelError("An independent local model service already exists.")
+    if os.path.lexists(RUNIT):
+        if backend != "docker":
+            raise ModelError("An independent runit service already exists.")
+        check_runit()
+        check_listener(backend)
+        return
     if backend == "hetzner" and run(
         "/usr/bin/systemctl",
         "--user",
@@ -351,11 +472,70 @@ def check_service(backend: str) -> None:
         "-p",
         "FragmentPath",
         "--value",
-        unit.name,
+        UNIT.name,
     ):
         raise ModelError("A local model service is already loaded.")
     if run("/usr/bin/ss", "-H", "-ltn", "sport = :8081"):
         raise ModelError("Another service is using port 8081.")
+
+
+def model_request(endpoint: str, payload: dict | None = None) -> dict:
+    args = [
+        "/usr/bin/curl",
+        "--disable",
+        "--noproxy",
+        "*",
+        "--silent",
+        "--fail",
+        "--max-filesize",
+        "1048576",
+        "--max-time",
+        "25" if payload else "3",
+    ]
+    if payload:
+        args.extend(["--json", json.dumps(payload)])
+    response = json.loads(run(*args, f"http://127.0.0.1:8081/{endpoint}"))
+    if not isinstance(response, dict):
+        raise ModelError("Invalid starter model response.")
+    return response
+
+
+def verify_service(backend: str) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        pid = check_listener(backend)
+        try:
+            if pid and model_request("health").get("status") == "ok":
+                break
+        except subprocess.SubprocessError:
+            pass  # llama.cpp returns HTTP 503 while loading the model.
+        time.sleep(1)
+    else:
+        raise ModelError("Starter model service failed to become ready on 8081.")
+
+    models = model_request("v1/models").get("data")
+    if not isinstance(models, list) or [model["id"] for model in models] != [ALIAS]:
+        raise ModelError("The starter model is not loaded.")
+    reply = model_request(
+        "v1/chat/completions",
+        {
+            "model": ALIAS,
+            "messages": [
+                {"role": "user", "content": "Reply with the single word pong."}
+            ],
+            "max_tokens": 16,
+            "temperature": 0,
+        },
+    )
+    content = reply["choices"][0]["message"]["content"]
+    if (
+        reply.get("model") != ALIAS
+        or not isinstance(content, str)
+        or not content.strip()
+    ):
+        raise ModelError("The starter model did not return text.")
+    if check_listener(backend) != pid:
+        raise ModelError("Starter model listener changed during verification.")
 
 
 def install(backend: str) -> None:
@@ -369,6 +549,22 @@ def install(backend: str) -> None:
         check_selection(read_config())
         check_service(backend)
         prepare(lock.fileno())
+        if backend == "docker":
+            print("asb:model-service", flush=True)
+            try:
+                check_service(backend)
+                start_runit()
+                verify_service(backend)
+            except (
+                OSError,
+                ValueError,
+                LookupError,
+                TypeError,
+                subprocess.SubprocessError,
+            ) as error:
+                raise ModelError(
+                    "Could not start or verify the starter model service."
+                ) from error
 
 
 if __name__ == "__main__":

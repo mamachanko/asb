@@ -904,7 +904,7 @@ def install_local_model(
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
-    """Prepare verified starter model files on a machine with a healthy gateway.
+    """Set up the starter model on a machine with a healthy gateway.
 
     Downloads experimental LFM2.5 1.2B Instruct (731 MB) plus a CPU runtime.
     First replies can take over ten minutes. Omit the target in a terminal to pick.
@@ -966,5 +966,8 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
                 err=True,
             )
             raise typer.Exit(130) from error
+    if record.backend == "docker":
+        typer.echo(f"{record.name} starter model service ready. OpenClaw unchanged.")
+        return 0
     typer.echo(f"{record.name} starter model files prepared. Inference is not active.")
     return 0

@@ -617,3 +617,76 @@ def test_container_exiting_on_start_never_counts_as_verified(tmp_path, container
     assert "Completed: Starting sandbox" not in result.stderr
     assert "Checking OpenClaw ownership" not in result.stderr
     assert result.stdout == ""
+
+
+@pytest.fixture
+def docker_model(tmp_path, guest_commands):
+    runner = CliRunner()
+    args = ["oc", "-p", str(tmp_path)]
+    (tmp_path / "services").mkdir()
+    interrupt = tmp_path / "interrupt-runit"
+    interrupt.touch()
+    gateway = [*args, "install", "sandbox", "--version", "2026.11.12"]
+    assert runner.invoke(app, gateway).exit_code == 1
+    interrupt.unlink()
+    (tmp_path / "services/openclaw/supervise").mkdir()
+    (tmp_path / "services/openclaw/supervise/ok").touch()
+    (tmp_path / "proc/123").mkdir(parents=True)
+    (tmp_path / "starts").touch()
+    restored = runner.invoke(app, gateway)
+    assert restored.exit_code == 0, restored.output
+    (tmp_path / "proc/self").mkdir()
+    (tmp_path / "proc/self/cgroup").write_text("0::/")
+    (tmp_path / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 0 kB")
+    return lambda: runner.invoke(app, [*args, "local-model", "install", "sandbox"])
+
+
+def test_docker_model_runs_privately_before_activation(tmp_path, docker_model):
+    result = docker_model()
+    assert result.exit_code == 0, result.output
+    assert "service" in result.stdout
+    assert (tmp_path / "services/asb-local-model/run").is_file()
+
+
+def test_docker_model_refuses_foreign_listener_on_start(tmp_path, docker_model):
+    (tmp_path / "foreign-listener").touch()
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert "8081" in result.stderr and not result.stdout
+    assert not (tmp_path / "model-request").exists()
+
+
+@pytest.mark.parametrize("failure", ["wrong-model", "empty-text", "load-failure"])
+def test_failed_inference_keeps_verified_downloads(tmp_path, docker_model, failure):
+    fault = tmp_path / failure
+    fault.touch()
+    config = tmp_path / ".openclaw/openclaw.json"
+    before = config.read_bytes()
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert "starter model" in result.stderr.lower() and "Retry:" in result.stderr
+    assert not result.stdout
+    assert "guest-local-secret" not in result.output
+    assert config.read_bytes() == before
+    assert next(tmp_path.rglob("*.gguf")).read_bytes() == b"weights"
+
+    fault.unlink()
+    (tmp_path / "downloads").unlink()
+    retry = docker_model()
+    assert retry.exit_code == 0, retry.output
+    assert not (tmp_path / "downloads").exists()
+
+
+@pytest.mark.parametrize("filename", ["run", "log/run", "log/main/config", "notes"])
+def test_docker_model_refuses_changed_runit_service(tmp_path, docker_model, filename):
+    (tmp_path / "empty-text").touch()
+    assert docker_model().exit_code == 1
+    (tmp_path / "empty-text").unlink()
+    (tmp_path / "model-request").unlink()
+    changed = tmp_path / "services/asb-local-model" / filename
+    changed.write_text("operator file")
+    retry = docker_model()
+    assert retry.exit_code == 1, retry.output
+    assert "ownership" in retry.stderr
+    assert not (tmp_path / "model-request").exists()
+    assert changed.read_text() == "operator file"

@@ -127,7 +127,9 @@ The experimental starter model is LFM2.5 1.2B Instruct Q4_K_M (731 MB) with the 
 
 ASB checks gateway health, the default agent’s model choice and free space before downloading. It reports guest memory and swap, including container limits. Allow 4 GB of RAM and 2 GiB of swap on small machines. ASB leaves swap and machine size unchanged. If you already chose a model, ASB keeps it and skips the download.
 
-Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB checks SHA-256 digests before using downloads and includes a private OpenMP library when needed. After an interruption wait for remote work to finish, then repeat the command to reuse verified files. Preparing the files alone leaves inference inactive and the agent configuration unchanged.
+Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB checks SHA-256 digests before using downloads and includes a private OpenMP library when needed. After an interruption wait for remote work to finish, then repeat the command to reuse verified files.
+
+On Docker, runit starts llama.cpp as `agent` on `127.0.0.1:8081` inside the container and brings it back after restart. ASB checks the supervised process, loaded model and a short local reply. A service failure keeps the verified files for retry. This check leaves the gateway configuration unchanged and does not start a conversation.
 
 ### Chat in the terminal
 

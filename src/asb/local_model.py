@@ -29,6 +29,10 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> None:
                     "Warning: 4 GB RAM recommended. Use 2 GiB swap on small machines.",
                     immediate=True,
                 )
+        elif line == "asb:model-service":
+            progress.output(
+                "Starting and verifying the starter model service", immediate=True
+            )
         elif line == "asb:download:libgomp1.deb":
             progress.output("Downloading the OpenMP library", immediate=True)
         elif line == "asb:download:llama-b13435.tar.gz":

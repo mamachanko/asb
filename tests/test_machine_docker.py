@@ -900,3 +900,28 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
     assert status()["gateway"] == "healthy"
     assert status()["version"] == OPENCLAW_TEST_VERSION
     assert shell(snapshot).splitlines()[0] == before.splitlines()[0]
+
+    if record["backend"] == "docker":
+        cli("oc", "local-model", "install", name, timeout=1900)
+
+        def check_starter_model():
+            lines = shell("""
+ss -H -ltnp 'sport = :8081'
+pid=$(cat services/asb-local-model/supervise/pid)
+test "$(stat -c %U /proc/$pid)" = agent
+runtime=.local/share/asb/openclaw/local-model/llama-b13435
+test "/proc/$pid/exe" -ef "$runtime/llama-server"
+echo "$pid"
+curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
+""").splitlines()
+            listener, pid, *models = lines
+            assert listener.split()[3] == "127.0.0.1:8081"
+            assert f"pid={pid}," in listener
+            assert [item["id"] for item in json.loads("".join(models))["data"]] == [
+                "lfm1200"
+            ]
+
+        check_starter_model()
+        restart()
+        wait_healthy()
+        check_starter_model()
