@@ -560,10 +560,12 @@ def _pick_setup(
         choices = []
         errors = []
         for record in inventory.records(errors=errors):
-            if record.setup_complete:
+            if record.setup_complete and not record.reboot_pending:
                 continue
             if record.hetzner:
                 blocked = setup_diagnostic(record)
+                if record.setup_complete and blocked:
+                    blocked = f"Reboot pending. {blocked}"
                 if blocked:
                     choices.append(MachineChoice(record, unavailable=blocked))
                     continue
