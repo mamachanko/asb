@@ -1800,7 +1800,7 @@ def _dashboard_action(
         if action == "delete"
         else inventory.require_unchanged(record)
     )
-    if action in ("install", "recover", "change", "inspect", "logs"):
+    if action in ("install", "recover", "change", "inspect", "logs", "tui", "ui"):
         from asb.openclaw_cli import dashboard_gateway
 
         return dashboard_gateway(record, action, runtime)

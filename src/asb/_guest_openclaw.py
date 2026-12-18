@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 from urllib import request
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 _INSTALLER_REVISION = "d8f98b6c6bcc6296fef81a2347bf6121138738d6"
 _INSTALLER_CHECKSUMS = {
@@ -764,6 +765,24 @@ def read_logs(workload: Workload, *options: str) -> int:
     return 1
 
 
+def browser_pairing(link: str) -> tuple[str, dict[str, str]]:
+    if not isinstance(link, str):
+        raise ValueError
+    parsed = urlsplit(link)
+    path = parsed.path or "/"
+    if not re.fullmatch(r"/[a-zA-Z0-9._~/-]*", path) or "//" in path:
+        raise ValueError
+    if any(segment in (".", "..") for segment in path.split("/")):
+        raise ValueError
+    fields = parse_qs(parsed.fragment)
+    if len(fields["bootstrapToken"]) != 1:
+        raise ValueError
+    pairing = {"bootstrapToken": fields["bootstrapToken"][0]}
+    if fields.get("bootstrapProfile") == ["owner"]:
+        pairing["bootstrapProfile"] = "owner"
+    return path, pairing
+
+
 def main(action: str) -> int:
     try:
         os.umask(0o077)
@@ -773,6 +792,23 @@ def main(action: str) -> int:
                 return read_logs(workload, *sys.argv[3:])
             except KeyboardInterrupt:
                 return 130
+        if action == "dashboard":
+            command = [workload.launcher, "dashboard", "--json"]
+            result = subprocess.run(
+                [*command, "--browser-only"], capture_output=True, timeout=30
+            )
+            # Older releases include shared credentials in JSON. Only the
+            # one-time browser link may leave the guest.
+            if result.returncode and b"--browser-only" in result.stderr + result.stdout:
+                result = subprocess.run(command, capture_output=True, timeout=30)
+            if result.returncode:
+                return 1
+            try:
+                path, fields = browser_pairing(json.loads(result.stdout)["browserUrl"])
+                print(path + "#" + urlencode(fields))
+            except (ValueError, KeyError, TypeError):
+                return 1
+            return 0
         if action == "status":
             print(json.dumps(workload.status()))
         elif action in ("preflight", "prepare", "correct", "install", "restore"):

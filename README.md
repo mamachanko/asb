@@ -12,6 +12,8 @@ Home uses the nearest inventory. Opening or leaving Home creates no files. Delet
 | --- | --- |
 | Continue unfinished machine setup | `asb resume` |
 | Recover an interrupted OpenClaw installation or unhealthy gateway | `asb oc install -r` |
+| Chat through a machine’s OpenClaw gateway | `asb oc tui` |
+| Open the OpenClaw Control UI in your browser | `asb oc ui` |
 | Review a machine before deleting it | `asb rm` |
 | Choose a machine and authorize deletion in one step | `asb rm -y` |
 
@@ -68,9 +70,9 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 
 ## Install the OpenClaw gateway
 
-Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw** or **View gateway logs**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
+Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw**, **View gateway logs**, **Open terminal UI** or **Open web UI**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
 
-Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
+Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Exiting chat or stopping browser forwarding with Ctrl+C returns you to the menu with the same task selected. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
 
 Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
@@ -84,7 +86,16 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
 
-In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Press Enter to **Open agent shell**, choose **View logs** for recent entries, or press Esc to **Finish** with a summary. If you started from the menu, you can return there after leaving the shell or reading the logs. Supplying both inputs or using a text-only terminal leaves the summary inline.
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat with an agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
+
+If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. Both commands check the live gateway independently of the last machine readiness check.
+
+- If OpenClaw is missing, choose **Install and connect** and select a release.
+- If installation was interrupted, choose **Resume installation** to retry the saved release. Before runtime verification, **Change release** lets you correct it. ASB asks you to choose a release if none was saved.
+- If the gateway is unhealthy, **Restore gateway** keeps the installed version, configuration and credentials. To investigate first, choose **View gateway logs** and press Enter to return. You still need to choose **Restore gateway** to authorize recovery.
+- If installation is running or ASB cannot verify the guest, wait for the work to finish or resolve the reported problem, then choose **Recheck**.
+
+After installation or recovery, ASB checks the same machine and gateway again and opens the requested interface directly. Cancelling leaves the interface closed.
 
 In a terminal, `asb openclaw install` and `asb openclaw logs` check which machines are accessible. Type to filter, press A to see unavailable machines and R to retry checks. If any check fails, choose explicitly even if only one machine is available. Press Esc at the release choice to return to the filtered list when you picked a machine. In a text terminal, use the numbered choices.
 
@@ -108,7 +119,23 @@ Once the runtime is verified, use the same recovery command even if the gateway 
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
+### Chat in the terminal
+
+Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive terminal. Use a recorded name or machine ID. To choose a machine in another project, run `asb oc -p PATH tui`. ASB uses the gateway logs picker and skips it when all checks succeed and just one machine is eligible.
+
+Confirm startup for a stopped machine or pass `--start`. If you accept a suggested correction to a name, ASB asks again before starting that machine. Once the gateway is healthy, ASB runs [OpenClaw’s native TUI](https://docs.openclaw.ai/cli/tui) as `agent` on Docker or Hetzner. OpenClaw handles agent selection, sessions and onboarding. You can connect before signing in to a model provider. Exit the TUI to return to your prompt and leave the gateway running.
+
 To check the gateway without a model or provider login, open `asb machine shell sandbox`. Run `openclaw gateway health` and `openclaw logs --limit 3 --plain` as `agent`.
+
+### Open the Control UI
+
+In an interactive terminal, run `asb openclaw ui sandbox` (or `asb oc ui` to choose a machine). Use a name or ID, put `--project PATH` before `ui` to choose another inventory, and confirm startup or pass `--start` for a stopped machine.
+
+ASB opens the Control UI in your default browser. The terminal shows the machine and local address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy.
+
+On Docker, ASB forwards through the recorded container without publishing a port. On Hetzner, ASB checks the server and its current address, then connects as `agent` over SSH using the recorded host key. SSH agent forwarding stays off. The gateway stays on guest loopback and no firewall changes are needed.
+
+Closing the tab leaves forwarding active. Press lowercase **o** in the terminal to reopen the Control UI or retry a failed browser launch. No Enter is needed. ASB uses a fresh pairing link on the same local address. Press **Ctrl+C** to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
 
 If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 
@@ -145,7 +172,9 @@ For example, select an unfinished machine and choose **Resume setup**. When the 
 
 ASB rechecks the selected machine before acting. Starting a stopped machine needs separate consent. **Review deletion** always opens the ordinary review with Cancel selected. After deletion ASB refreshes the list, clears a filter with no remaining matches and exits when the inventory is empty.
 
-The dashboard checks OpenClaw only on the selected machine. Choose **Install OpenClaw** when it’s absent. For an interrupted installation, **Resume installation** retries the requested version and **Change release** lets you correct it. If there’s no saved release, ASB asks you to choose one. **Restore gateway** repairs an unhealthy gateway while keeping its installed version, configuration and credentials. Use **View gateway logs** to read recent entries. Press Enter after a result to refresh health on the same machine.
+The dashboard checks OpenClaw only on the selected machine. Choose **Open terminal UI** for chat or **Open web UI** for the Control UI. ASB uses that machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the refreshed dashboard with your filter and machine selection intact.
+
+Choose **Install OpenClaw** when it’s absent. For an interrupted installation, **Resume installation** retries the requested version and **Change release** lets you correct it. If there’s no saved release, ASB asks you to choose one. **Restore gateway** repairs an unhealthy gateway while keeping its installed version, configuration and credentials. Use **View gateway logs** to read recent entries. Press Enter after a result to refresh health on the same machine.
 
 On a stopped machine, **Start and inspect** asks before starting. Cancelling later leaves the machine running. Reading logs also asks before starting a stopped machine. If the gateway check fails, resolve the reported problem and choose **Check again** before installing or recovering.
 

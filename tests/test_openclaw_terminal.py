@@ -238,13 +238,13 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
             "OpenClaw gateway is ready",
             "OpenClaw 2026.11.12",
             "agent · loopback port 18789 · enabled at boot",
-            "▸ Open agent shell",
+            "▸ Open terminal UI",
             frame=True,
         )
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (44, 152))
-        terminal.wait_for("▸ Open agent shell", frame=True, from_byte=position)
-        terminal.send(b"\r")
+        terminal.wait_for("▸ Open terminal UI", frame=True, from_byte=position)
+        terminal.click("Open agent shell")
         terminal.wait_for("agent /home/agent sandbox")
         assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
             b"agent /home/"
@@ -336,12 +336,12 @@ def test_short_ready_menu_waits_for_visible_target_before_handoff(docker_install
         terminal.send(b"\r")
         terminal.wait_for("Resize", from_byte=position, frame=True)
         termios.tcsetwinsize(terminal.master, (18, 80))
-        terminal.wait_for("stopped · Docker", "▸ Open agent shell", frame=True)
+        terminal.wait_for("stopped · Docker", "▸ Open terminal UI", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
 
 
-def test_guided_docker_result_waits_for_fresh_input_and_finishes(
+def test_guided_docker_result_waits_for_fresh_enter_to_open_chat(
     tmp_path, docker_install
 ):
     gate = tmp_path / "hold-install"
@@ -356,7 +356,9 @@ def test_guided_docker_result_waits_for_fresh_input_and_finishes(
             "stopped · Docker",
             "OpenClaw 2026.11.12",
             "agent · loopback port 18789 · enabled at boot",
-            "▸ Open agent shell",
+            "▸ Open terminal UI",
+            "Open web UI",
+            "Open agent shell",
             "View logs",
             "[Esc] Finish",
             frame=True,
@@ -365,9 +367,11 @@ def test_guided_docker_result_waits_for_fresh_input_and_finishes(
         assert "stopped is ready" not in frame
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (44, 152))
-        terminal.wait_for("▸ Open agent shell", frame=True, from_byte=position)
-        terminal.send(b"\x1b")
-        terminal.wait_for("stopped OpenClaw gateway is ready.")
+        terminal.wait_for("▸ Open terminal UI", frame=True, from_byte=position)
+        terminal.send(b"\r")
+        terminal.wait_for("OpenClaw chat as agent")
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
@@ -394,7 +398,7 @@ def test_guided_docker_logs_return_after_the_snapshot(
         "echo 'recent entry guest-only-secret'\n"
     )
     with docker_install(width=152, height=44) as terminal:
-        terminal.wait_for("▸ Open agent shell", "View logs", frame=True)
+        terminal.wait_for("▸ Open terminal UI", "View logs", frame=True)
         terminal.click("View logs")
         terminal.wait_for("recent entry [redacted]", timeout=5)
         assert terminal.process.wait(timeout=5) == 0
@@ -505,8 +509,8 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         terminal.wait_for("✓  Verifying the OpenClaw gateway")
         assert b"\x1b[?2004l" in terminal.output
         assert b"Choose a machine" not in terminal.output
-        terminal.wait_for("▸ Open agent shell", frame=True)
-        terminal.send(b"\x1b[B\x1b[B")
+        terminal.wait_for("▸ Open terminal UI", frame=True)
+        terminal.send(b"\x1b[B" * 4)
         terminal.wait_for("▸ [Esc] Finish", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("stopped OpenClaw gateway is ready.")
@@ -974,6 +978,10 @@ def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
             "asb oc install",
             "asb oc install -r",
             "asb oc logs",
+            "Open terminal UI",
+            "asb oc tui",
+            "Open web UI",
+            "asb oc ui",
             "[Esc] Exit",
             frame=True,
             timeout=2,
@@ -1043,6 +1051,8 @@ def test_openclaw_text_menu_reads_logs_in_chosen_inventory(
             "1. Install OpenClaw",
             "2. Recover OpenClaw",
             "3. View gateway logs",
+            "4. Open terminal UI",
+            "5. Open web UI",
             "0. Exit",
             timeout=2,
         )
@@ -1069,7 +1079,14 @@ def test_openclaw_menu_leaves_stopped_guest_untouched_on_escape(status_inventory
 
 
 @pytest.mark.parametrize(
-    "task", ["Install OpenClaw", "Recover OpenClaw", "View gateway logs"]
+    "task",
+    [
+        "Install OpenClaw",
+        "Recover OpenClaw",
+        "View gateway logs",
+        "Open terminal UI",
+        "Open web UI",
+    ],
 )
 def test_openclaw_menu_keeps_selection_when_backing_out(two_guests, task):
     asb, _, _ = two_guests
@@ -1291,8 +1308,9 @@ def test_dashboard_blocks_recovery_during_an_active_install(
             assert terminal.process.wait(timeout=5) == 0
 
 
-def test_dashboard_refuses_to_restore_on_a_replacement_machine(
-    status_inventory, docker_install, tmp_path
+@pytest.mark.parametrize("task", ["Restore gateway", "Open terminal UI", "Open web UI"])
+def test_dashboard_refuses_gateway_actions_on_a_replacement_machine(
+    status_inventory, docker_install, tmp_path, task
 ):
     asb, _, docker, other = status_inventory
     other.path.unlink()
@@ -1306,7 +1324,7 @@ def test_dashboard_refuses_to_restore_on_a_replacement_machine(
         record["provider_id"] = data["Id"] = "e" * 64
         docker.path.write_text(json.dumps(record))
         state.write_text(json.dumps(data))
-        terminal.click("Restore gateway")
+        terminal.click(task)
         terminal.wait_for("Selection changed", "[Enter] Dashboard")
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
@@ -1416,3 +1434,103 @@ def test_dashboard_and_picker_hide_restore_while_local_install_runs(
         gate.unlink()
         installer.wait_for("gateway is ready.")
         assert installer.process.wait(timeout=3) == 0
+
+
+def test_tui_resumes_interrupted_install_at_saved_release(interrupted_install):
+    asb, runtime = interrupted_install
+    with asb.dashboard("tui", "sandbox", group="oc") as tty:
+        tty.wait_for(
+            "Resume installation", "2026.11.3-beta.1", "▸ [Esc] Cancel", frame=True
+        )
+        tty.click("Resume installation")
+        tty.wait_for("OpenClaw chat as agent")
+        tty.send(b"hello\r")
+        tty.wait_for("Guest received hello")
+        assert tty.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.3-beta.1"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_tui_can_choose_a_release_before_runtime_verification(
+    interrupted_install, tmp_path, legacy
+):
+    asb, runtime = interrupted_install
+    if legacy:
+        (runtime / ".asb-managed").write_text("")
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard("tui", group="oc", term="dumb") as tty:
+        choices = tty.wait_for("Resume installation", "Choice")
+        if legacy:
+            assert "None" not in choices
+            tty.send(b"2\n")
+        else:
+            assert "3. Change release" in choices
+            tty.send(b"3\n")
+        tty.wait_for("Latest stable")
+        tty.send(b"1\n")
+        tty.wait_for("OpenClaw chat as agent")
+        tty.send(b"hello\n")
+        tty.wait_for("Guest received hello")
+        assert tty.process.wait(timeout=5) == 0
+    assert (runtime / "bin/openclaw").read_text() == "2026.11.12"
+
+
+def test_tui_rechecks_busy_and_unverifiable_guests_before_recovery(interrupted_install):
+    import fcntl
+
+    asb, runtime = interrupted_install
+    marker = runtime / ".asb-managed"
+    directory = runtime.parent / ".local/share/asb/openclaw"
+    directory.mkdir(parents=True)
+    with (directory / "install.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with asb.dashboard("tui", "sandbox", group="oc") as tty:
+            busy = tty.wait_for(
+                "Installation running", "Recheck", frame=True, timeout=4
+            )
+            assert (
+                "Resume installation" not in busy and "Install and connect" not in busy
+            )
+            marker.write_text("requested invalid")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            tty.click("Recheck")
+            unknown = tty.wait_for("Cannot verify the requested", "Recheck", frame=True)
+            assert (
+                "Resume installation" not in unknown
+                and "Install and connect" not in unknown
+            )
+            marker.write_text("requested 2026.11.3-beta.1")
+            tty.click("Recheck")
+            tty.wait_for("Resume installation", "2026.11.3-beta.1", frame=True)
+            tty.send(b"\x1b")
+            tty.wait_for("Cancelled.")
+            assert tty.process.wait(timeout=5) == 0
+            assert b"OpenClaw chat" not in tty.output
+    assert not (runtime / "bin").exists()
+
+
+def test_dashboard_opens_chat_on_filtered_machine_and_refreshes(two_guests, tmp_path):
+    asb, _, state = two_guests
+    other = tmp_path / "guest.json"
+    initial = other.read_text()
+    data = json.loads(state.read_text())
+    state.write_text(json.dumps({**data, "failed_gateway": False}))
+    with asb.dashboard() as terminal:
+        terminal.wait_for("Healthy", "Open terminal UI", frame=True, timeout=3)
+        terminal.send(b"alp")
+        terminal.wait_for("Filter: alp", "▸  alpha", frame=True)
+        terminal.click("Open terminal UI")
+        terminal.wait_for("Opening OpenClaw on alpha", "OpenClaw chat as agent")
+        state.write_text(json.dumps(data))
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
+        terminal.wait_for("Filter: alp", "▸  alpha", "Unhealthy", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("[Esc] Close", "Restore gateway", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert other.read_text() == initial

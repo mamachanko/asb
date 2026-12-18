@@ -300,6 +300,10 @@ class MachineRecord:
         return self.shell_allowed and (self.backend == "hetzner" or self.setup_complete)
 
     @property
+    def openclaw_interface_allowed(self) -> bool:
+        return self.openclaw_install_allowed and self.shell_user == "agent"
+
+    @property
     def setup_complete(self) -> bool:
         return self.step == "ready"
 

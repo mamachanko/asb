@@ -117,7 +117,12 @@ def simulate(args, **options):
     raise AssertionError((command, args))
 
 
+_run_command = subprocess.run
+
+
 def run(args, **options):
+    if args[1] == "dashboard":
+        return _run_command(args, **options)
     if args[1] == "./install-cli.sh" and (home / "fail-installer").exists():
         partial = home / ".openclaw/bin/openclaw"
         partial.parent.mkdir(exist_ok=True)

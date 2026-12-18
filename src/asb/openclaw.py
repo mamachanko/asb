@@ -3,6 +3,8 @@
 import json
 import shlex
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Literal, Protocol
@@ -20,7 +22,15 @@ from asb.hetzner_provision import (
     running_guest_session,
     start_guest,
 )
-from asb.machine import MachineError, MachineRecord, ReadinessCheck, operation_running
+from asb.machine import (
+    Inventory,
+    MachineError,
+    MachineRecord,
+    ReadinessCheck,
+    operation_running,
+    run_machine_command,
+    terminal_runner,
+)
 from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
@@ -354,3 +364,32 @@ def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:
         return OpenClawStatus(None, None, "unknown", str(error), "ssh")
     except MachineError as error:
         return OpenClawStatus(None, None, "unknown", str(error), "access")
+
+
+def check_gateway(
+    record: MachineRecord, power: str, *, started: bool
+) -> OpenClawStatus:
+    """Give the installed service time to boot after starting a machine."""
+    inventory = Inventory(record.root)
+    deadline = time.monotonic() + 30
+    while True:
+        inventory.recheck(record, require_unchanged=True)
+        status = gateway_status(record, power)
+        inventory.recheck(record, require_unchanged=True)
+        if (
+            not started
+            or gateway_availability(record, power, status) != "unhealthy"
+            or time.monotonic() >= deadline
+        ):
+            return status
+        time.sleep(1)
+
+
+def run_tui(record: MachineRecord, *, handoff: Callable[[], None] | None) -> int:
+    return run_machine_command(
+        record,
+        ("/home/agent/.local/bin/openclaw", "tui"),
+        start=False,
+        terminal=True,
+        run=terminal_runner(handoff),
+    )
