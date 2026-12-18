@@ -719,7 +719,7 @@ test "$(cat /proc/sys/vm/swappiness)" = 10
         else:
             cli("machine", "create", "--backend", backend, "--name", name, timeout=1800)
         try:
-            yield name, cli, follow_logs, restart, control
+            yield name, project, cli, follow_logs, restart, control
         finally:
             if cpx02_swap:
                 cli(
@@ -745,7 +745,7 @@ def assert_gateway_listeners(lines):
 
 
 def test_installed_openclaw(disposable_machine):
-    name, cli, follow_logs, restart, control = disposable_machine
+    name, project, cli, follow_logs, restart, control = disposable_machine
 
     def status():
         return json.loads(cli("machine", "status", name, "--json").stdout)["openclaw"]
@@ -818,7 +818,21 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
         assert status()["gateway"] == "unhealthy"
         diagnosis = cli("machine", "doctor", name, expected=1)
         assert "FAIL  OpenClaw gateway" in diagnosis.stdout
-        assert "openclaw logs" in diagnosis.stderr
+        [path] = (project / ".asb/machines").glob("*.json")
+        record = json.loads(path.read_text())
+        target = f"{record['inventory_id']}:{record['id']}"
+        for label, action in (
+            ("Inspect OpenClaw logs with: ", "logs"),
+            ("Recover OpenClaw with: ", "install"),
+        ):
+            command = diagnosis.stderr.split(label, 1)[1].splitlines()[0]
+            assert shlex.split(command)[-5:] == [
+                "openclaw",
+                "--project",
+                str(project.resolve()),
+                action,
+                target,
+            ]
     finally:
         control("stop")
         shell("mv .openclaw/backup.json .openclaw/openclaw.json")
