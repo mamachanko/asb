@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from asb.hetzner_delete import HetznerDeletionPlan
     from asb.openclaw import OpenClawStatus
 
-IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
+IMAGE = "ubuntu@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
 HETZNER_IMAGE = "ubuntu-24.04"
 CODEX_VERSION = "0.172.0"
 LEGACY_BASELINE = "ubuntu24-operator-v1"
