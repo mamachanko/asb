@@ -84,7 +84,7 @@ class MachinePicker:
         allow_sole: bool = False,
         visual: bool = True,
         changed: bool = False,
-        require_unchanged: bool = False,
+        recheck: Callable[[MachineRecord], MachineRecord] | None = None,
         initial: list[MachineChoice] | None = None,
     ) -> MachineRecord | None:
         try:
@@ -122,9 +122,7 @@ class MachinePicker:
                 if chosen.inventory_id != self.inventory_id:
                     raise MachineError("Inventory identity changed.")
                 try:
-                    return inventory.recheck(
-                        chosen, require_unchanged=require_unchanged
-                    )
+                    return (recheck or inventory.recheck)(chosen)
                 except SelectionChanged:
                     choices = refresh()
                     changed = True

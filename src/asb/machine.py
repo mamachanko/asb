@@ -545,6 +545,23 @@ class Inventory:
             f"Selection changed for {chosen.id}. Choose a machine again."
         )
 
+    def require_unchanged(self, record: MachineRecord) -> MachineRecord:
+        return self.recheck(record, require_unchanged=True)
+
+    @contextmanager
+    def locked_target(self, target: QualifiedMachineID, operation: str):
+        """Lock an identified record even if another machine is unreadable."""
+        _verify_inventory(self, target.inventory_id)
+        initial = next(
+            (r for r in self.records(errors=[]) if r.id == target.machine_id), None
+        )
+        if initial is None:
+            raise MachineError("Machine record disappeared. Choose a machine again.")
+        if initial.inventory_id != target.inventory_id:
+            raise MachineError("Machine belongs to a different inventory.")
+        with _machine_lock(initial, operation):
+            yield self.recheck(initial)
+
     @contextmanager
     def reserve(self, name: str, make_record: Callable[[str, str], MachineRecord]):
         with ExitStack() as machine_locks:
@@ -578,11 +595,6 @@ class Inventory:
         with _machine_lock(initial, operation):
             record = self.resolve(initial.qualified_id)
             yield record
-
-    def require_unchanged(self, record: MachineRecord) -> None:
-        _verify_inventory(self, record.inventory_id)
-        if self.resolve(record.id, stable_id_only=True) != record:
-            raise MachineError("Machine record changed. Select the machine again.")
 
     def matches(self, selector: str, *, stable_id_only: bool) -> list[MachineRecord]:
         if ":" in selector:
@@ -822,14 +834,18 @@ def _verify_target(target: DockerTarget) -> None:
         )
 
 
+def _verified_docker_command(record: MachineRecord, *args: str) -> list[str]:
+    _verify_target(record.target)
+    return ["docker", "--context", record.context, *args]
+
+
 def _docker(
     record: MachineRecord,
     *args: str,
     timeout: int = 60,
     progress: SetupProgress | None = None,
 ) -> str:
-    _verify_target(record.target)
-    command = ["docker", "--context", record.context, *args]
+    command = _verified_docker_command(record, *args)
     if progress:
         return _run(command, timeout=timeout, output=progress.output)
     return _run(command, timeout=timeout)
@@ -1031,58 +1047,35 @@ def plan_record_deletion(
 def delete_machine(
     inventory: Inventory,
     plan: "DeletionPlan | HetznerDeletionPlan",
-    *,
-    chosen: MachineRecord | None = None,
 ) -> None:
-    if inventory.root != plan.root:
-        raise MachineError("Deletion project changed; preview and confirm again.")
-    initial = chosen or next(
-        (item for item in inventory.records() if item.id == plan.machine_id), None
+    from asb.deletion_approval import (
+        approved_record,
+        recheck_deletion_target,
+        verify_impact,
     )
-    if initial is None:
-        raise MachineError("Machine record disappeared; preview and confirm again.")
-    if initial.id != plan.machine_id or initial.root != plan.root:
-        raise MachineError("Machine selection changed; preview and confirm again.")
-    with inventory.locked_record(initial, "delete") as record:
+
+    with approved_record(inventory, plan) as record:
         if not isinstance(plan, DeletionPlan):
             from asb.hetzner_delete import delete_hetzner
 
-            if record.backend != "hetzner":
-                raise MachineError("Machine record changed; preview and confirm again.")
-            _verify_inventory(inventory, plan.inventory_id)
             delete_hetzner(record, plan)
             return
-        if (
-            record.name != plan.name
-            or record.inventory_id != plan.inventory_id
-            or record.target != plan.target
-            or record.provider_id != plan.recorded_id
-        ):
-            raise MachineError("Machine record changed; preview and confirm again.")
-        _verify_inventory(inventory, plan.inventory_id)
-        info = _inspect(record)
-        state = "missing" if info is None else info["State"]["Status"]
-        if (chosen is not None and state != plan.state) or (
-            info is not None
-            and (info["Id"] != plan.native_id or plan.state == "missing")
-        ):
-            raise MachineError("Docker container changed; preview and confirm again.")
+        current = plan_record_deletion(inventory, record)
+        assert isinstance(current, DeletionPlan)
+        verify_impact(plan, current)
         if record.provider_id is None:
-            if info is None:
-                raise MachineError(
-                    "Cannot verify the planned allocation. Its record was preserved. "
-                    "Preview again after recovering the allocation."
-                )
+            record = recheck_deletion_target(inventory, record)
             record = replace(record, provider_id=plan.native_id, step="allocated")
             _save(record)
-        if info is not None:
+        if current.state != "missing":
             try:
-                _remove_container(record, plan.native_id, info["State"]["Status"])
+                _remove_container(inventory, record, current.native_id, current.state)
             except MachineError:
                 if _inspect(record) is not None:
                     raise
         if _inspect(record) is not None:
             raise MachineError("Container is still present; preserving its record.")
+        recheck_deletion_target(inventory, record)
         try:
             record.path.unlink()
         except OSError as exc:
@@ -1094,9 +1087,18 @@ def delete_machine(
             ) from exc
 
 
-def _remove_container(record: MachineRecord, native_id: str, state: str) -> None:
+def _remove_container(
+    inventory: Inventory, record: MachineRecord, native_id: str, state: str
+) -> None:
+    from asb.deletion_approval import recheck_deletion_target
+
+    def mutate(*args: str, timeout: int = 60) -> None:
+        command = _verified_docker_command(record, "container", *args, native_id)
+        recheck_deletion_target(inventory, record)
+        _run(command, timeout=timeout)
+
     if state == "running":
-        _docker(record, "container", "stop", "--time", "10", native_id, timeout=30)
+        mutate("stop", "--time", "10", timeout=30)
         info = _inspect(record)
         if info is None:
             return
@@ -1106,7 +1108,7 @@ def _remove_container(record: MachineRecord, native_id: str, state: str) -> None
             f"Container state is {state}. Resolve it with Docker first. "
             "Record preserved."
         )
-    _docker(record, "container", "rm", native_id)
+    mutate("rm")
 
 
 def validate_name(name: str) -> None:

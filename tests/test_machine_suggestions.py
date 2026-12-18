@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from terminal_fixtures import update_readiness
 
 
 def test_status_suggests_one_close_name_on_stderr_and_waits_for_choice(
@@ -57,6 +58,7 @@ def test_correcting_delete_requires_review_or_preview(status_inventory, flag):
     with asb.dashboard("-p", str(docker.root), "rm", "stoped", flag) as terminal:
         terminal.wait_for("Did you mean", "stopped", frame=True, timeout=2)
         assert not (cloud.parent / "provider-requests").read_text()
+        update_readiness(docker, "failed")
         terminal.send(b"\r")
         if flag == "--plan":
             terminal.wait_for("Preview only.", docker.id)

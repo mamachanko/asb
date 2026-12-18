@@ -160,7 +160,7 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     candidates = []
     inventory.records = lambda: candidates
     inventory.identity = lambda: plan.inventory_id
-    inventory.recheck = lambda record, *, require_unchanged: record
+    inventory.recheck = lambda record: record
     resolved = []
     deleted = []
     projects = []
@@ -174,7 +174,7 @@ def deletion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         resolved.append(selector)
         return plan
 
-    def execute(selected, confirmed, *, chosen):
+    def execute(selected, confirmed):
         assert selected is inventory
         assert confirmed is plan
         deleted.append(confirmed)
@@ -368,15 +368,13 @@ def test_delete_disambiguates_only_with_explicit_stable_id(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize(("uv_depth", "launcher"), [("", "asb"), ("1", "uv run asb")])
+@pytest.mark.parametrize("stage", ["plan_deletion", "delete_machine"])
 def test_delete_uncertain_allocation_shows_launcher_aware_recovery(
-    monkeypatch, tmp_path, deletion, uv_depth, launcher
+    monkeypatch, tmp_path, deletion, uv_depth, launcher, stage
 ):
     project = tmp_path / "project with spaces"
-    monkeypatch.setattr(
-        machine_cli.Inventory, "discover", lambda _: SimpleNamespace(root=project)
-    )
 
-    def preview(*args, **kwargs):
+    def uncertain(*args, **kwargs):
         raise machine.UncertainAllocationError(
             machine.MachineRecord(
                 id=deletion.plan.machine_id,
@@ -389,10 +387,15 @@ def test_delete_uncertain_allocation_shows_launcher_aware_recovery(
             )
         )
 
-    monkeypatch.setattr(machine_cli, "plan_deletion", preview)
+    monkeypatch.setattr(machine_cli, stage, uncertain)
+    args = (
+        [deletion.plan.name, "--plan"]
+        if stage == "plan_deletion"
+        else [deletion.plan.machine_id, "--yes"]
+    )
     result = runner.invoke(
         app,
-        ["machine", "delete", deletion.plan.name, "--plan"],
+        ["machine", "delete", *args],
         env={"UV_RUN_RECURSION_DEPTH": uv_depth},
     )
 
@@ -428,24 +431,21 @@ def test_delete_without_selector_in_scripts(deletion, flags):
 @pytest.mark.parametrize("flags", [[], ["--plan"]])
 def test_delete_picker_uses_selected_id(monkeypatch, deletion, flags):
     monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    plan = deletion.plan
     deletion.candidates.extend(
-        [
-            SimpleNamespace(
-                id="b" * 32,
-                name="first",
-                backend="docker",
-                context="other",
-                inventory_id=deletion.plan.inventory_id,
-            ),
-            SimpleNamespace(
-                id=deletion.plan.machine_id,
-                qualified_id=f"{deletion.plan.inventory_id}:{deletion.plan.machine_id}",
-                inventory_id=deletion.plan.inventory_id,
-                name="sandbox",
-                backend="docker",
-                context="recorded",
-            ),
-        ]
+        machine.MachineRecord(
+            id=machine_id,
+            name=name,
+            context=context,
+            daemon_id=plan.target.daemon_id,
+            endpoint=plan.target.endpoint,
+            inventory_id=plan.inventory_id,
+            root=plan.root,
+        )
+        for machine_id, name, context in (
+            ("b" * 32, "first", "other"),
+            (plan.machine_id, plan.name, plan.target.context),
+        )
     )
     result = runner.invoke(app, ["machine", "delete", *flags], input="3\n2\n\n")
 

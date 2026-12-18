@@ -87,20 +87,20 @@ def openclaw(
 ) -> None:
     ctx.obj = project
     if ctx.invoked_subcommand is None and machine_cli._terminal():
-        run_tasks("OpenClaw", openclaw_tasks(ctx))
+        run_tasks("OpenClaw", openclaw_tasks(ctx, interfaces=True))
     elif ctx.invoked_subcommand is None:
         options = ("--project", str(project.expanduser().resolve())) if project else ()
         command = asb_command("openclaw", *options, "install", "--help")
         require_command(ctx, f"See gateway installation options with: {command}")
 
 
-def openclaw_tasks(ctx: typer.Context) -> tuple[Task, ...]:
+def openclaw_tasks(ctx: typer.Context, *, interfaces: bool = False) -> tuple[Task, ...]:
     options = ("-p", str(ctx.obj)) if ctx.obj else ()
     command = shlex.join(("asb", "oc", *options))
     install_picker = MachinePicker("Install OpenClaw", "Install")
     recover_picker = MachinePicker("Recover OpenClaw", "Recover")
     log_picker = MachinePicker("OpenClaw logs", "View logs")
-    return (
+    tasks = (
         Task(
             install_picker.title,
             f"{command} install",
@@ -112,6 +112,27 @@ def openclaw_tasks(ctx: typer.Context) -> tuple[Task, ...]:
             lambda: _install(ctx, recover_picker, resume=True, from_menu=True),
         ),
         Task("View gateway logs", f"{command} logs", lambda: _logs(ctx, log_picker)),
+    )
+    if not interfaces:
+        return tasks
+    return (
+        *tasks,
+        _interface_task(ctx, "Open terminal UI", f"{command} tui", open_tui),
+        _interface_task(ctx, "Open web UI", f"{command} ui", show_ui),
+    )
+
+
+def _interface_task(ctx: typer.Context, title: str, command: str, launch) -> Task:
+    picker = MachinePicker(title, "Open")
+
+    def connect(record: MachineRecord, *, start: bool) -> int | None:
+        code = launch(record, start=start)
+        if code in (0, 130):
+            raise BackToMenu
+        return code
+
+    return Task(
+        title, command, lambda: _with_machine(ctx, picker, None, False, connect)
     )
 
 
@@ -153,7 +174,7 @@ def select_machine(
         inventory,
         load,
         allow_sole=picker.selected_id is None,
-        require_unchanged=True,
+        recheck=inventory.require_unchanged,
         visual=visual,
         initial=choices,
         changed=changed,
@@ -344,6 +365,13 @@ def dashboard_gateway(
     action: str,
     runtime: OpenClawStatus | None,
 ) -> str | None:
+    if action == "ui":
+        return "Cancelled." if show_ui(record) is None else "Forwarding stopped."
+    if action == "tui":
+        code = open_tui(record)
+        if code is None:
+            return "Cancelled."
+        return f"Terminal UI exited with status {code}." if code else "Chat closed."
     if action == "logs":
         code = show_logs(record)
         return "Cancelled." if code is None else None

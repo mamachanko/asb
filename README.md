@@ -70,9 +70,9 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 
 ## Install the OpenClaw gateway
 
-Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw** or **View gateway logs**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
+Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw**, **View gateway logs**, **Open terminal UI** or **Open web UI**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
 
-Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
+Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Exiting chat or stopping browser forwarding with Ctrl+C returns you to the menu with the same task selected. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
 
 Run these commands from the project directory. Replace `sandbox` with the machine name or ID. Older Docker machines without runit require a new machine. ASB leaves the old container intact.
 
@@ -172,7 +172,9 @@ For example, select an unfinished machine and choose **Resume setup**. When the 
 
 ASB rechecks the selected machine before acting. Starting a stopped machine needs separate consent. **Review deletion** always opens the ordinary review with Cancel selected. After deletion ASB refreshes the list, clears a filter with no remaining matches and exits when the inventory is empty.
 
-The dashboard checks OpenClaw only on the selected machine. Choose **Install OpenClaw** when it’s absent. For an interrupted installation, **Resume installation** retries the requested version and **Change release** lets you correct it. If there’s no saved release, ASB asks you to choose one. **Restore gateway** repairs an unhealthy gateway while keeping its installed version, configuration and credentials. Use **View gateway logs** to read recent entries. Press Enter after a result to refresh health on the same machine.
+The dashboard checks OpenClaw only on the selected machine. Choose **Open terminal UI** for chat or **Open web UI** for the Control UI. ASB uses that machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the refreshed dashboard with your filter and machine selection intact.
+
+Choose **Install OpenClaw** when it’s absent. For an interrupted installation, **Resume installation** retries the requested version and **Change release** lets you correct it. If there’s no saved release, ASB asks you to choose one. **Restore gateway** repairs an unhealthy gateway while keeping its installed version, configuration and credentials. Use **View gateway logs** to read recent entries. Press Enter after a result to refresh health on the same machine.
 
 On a stopped machine, **Start and inspect** asks before starting. Cancelling later leaves the machine running. Reading logs also asks before starting a stopped machine. If the gateway check fails, resolve the reported problem and choose **Check again** before installing or recovering.
 
@@ -277,7 +279,14 @@ uv run asb machine delete sandbox --plan
 uv run asb machine delete sandbox
 ```
 
-To skip the separate review, run `uv run asb machine delete --yes` or `uv run asb rm -y` in a terminal. The **Delete permanently** picker starts with nothing selected, even for one machine. Move with ↑ or ↓ and press Enter, or click the same machine twice. Filtering, refreshing or resizing clears the selection. In a text-only terminal, enter a machine number to delete it or 0 to cancel. ASB binds your choice to the displayed machine ID and inventory and checks the resources again before cleanup. Use `--plan` separately for a read-only preview.
+To skip the separate review, run `uv run asb machine delete --yes` or `uv run asb rm -y` in a terminal. The **Delete permanently** picker starts with nothing selected, even for one machine. Move with ↑ or ↓ and press Enter, or click the same machine twice. Filtering, refreshing or resizing clears the selection. In a text-only terminal, enter a machine number to delete it or 0 to cancel. Use `--plan` separately for a read-only preview.
+
+Approval covers the displayed machine ID, its inventory and the resources ASB verified. ASB checks them again before cleanup, even with an explicit ID and `--yes`.
+
+- If a stopped machine starts, ASB leaves it running. The permanent picker refreshes with no selection. In a script or after ordinary review, run the command again to approve the change.
+- If a recorded container disappears, review the remaining inventory cleanup separately.
+- If a machine stops on its own or only its readiness result changes, approval still holds.
+- If the inventory changes during cleanup, ASB stops and preserves the replacement inventory. Provider operations that already completed still take effect.
 
 Docker deletion permanently removes the container's writable layer, including files in the agent home directory. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
 

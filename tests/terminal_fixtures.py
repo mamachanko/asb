@@ -21,6 +21,12 @@ from pty_terminal import Terminal
 from asb import machine, machine_cli
 
 
+def update_readiness(record, readiness, *, checked_at="2026-01-01T10:00:00+00:00"):
+    saved = json.loads(record.path.read_text())
+    saved.update(readiness=readiness, checked_at=checked_at)
+    record.path.write_text(json.dumps(saved))
+
+
 def recovery_id(root):
     [record] = (root / ".asb/machines").glob("*.json")
     return f"{json.loads(record.read_text())['inventory_id']}:{record.stem}"

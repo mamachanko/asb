@@ -32,6 +32,10 @@ The stable identifier ASB assigns to a **Machine** in the **Local inventory**.
 
 A command ASB suggests to continue work on a selected **Machine**. The original **Local inventory ID** and **Machine ID** identify its target even if another machine later takes its name.
 
+**Deletion approval**
+
+Permission to erase one **Machine** in its original **Local inventory**, including the provider resources and effects covered by the operator's choice.
+
 **Provider ID**
 
 The identifier Docker assigns to a container or Hetzner assigns to a server. A **Machine** awaiting allocation can have a **Machine ID** before it has a **Provider ID**.
@@ -75,3 +79,11 @@ Completing an **Interrupted OpenClaw installation** at the **Requested OpenClaw 
 **Gateway health**
 
 The result of a live check of the OpenClaw gateway on a **Machine**. It is independent of the machine’s last readiness check.
+
+**OpenClaw Control UI**
+
+The browser interface for a **Machine**’s OpenClaw gateway. Operators can chat with agents and manage OpenClaw in the same interface.
+
+**OpenClaw TUI**
+
+OpenClaw’s terminal interface for chatting with agents on a **Machine**.

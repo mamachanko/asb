@@ -24,6 +24,7 @@ from asb.create_runtime import (
     preflight_hetzner,
     prompt_value,
 )
+from asb.deletion_approval import DeletionImpactChanged, recheck_deletion_target
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import HetznerChoices, create_hetzner, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
@@ -205,7 +206,11 @@ def resolve_target(
 
 
 def _suggest_correction(
-    inventory: Inventory, selector: str, action: str
+    inventory: Inventory,
+    selector: str,
+    action: str,
+    *,
+    recheck: Callable[[MachineRecord], MachineRecord] | None = None,
 ) -> MachineRecord | None:
     if not _terminal() or is_machine_id(selector):
         return None
@@ -225,7 +230,9 @@ def _suggest_correction(
     )
     if not supports_interactive_screen():
         typer.echo(picker.title)
-    record = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    record = picker.pick(
+        inventory, load, initial=choices, recheck=recheck or inventory.require_unchanged
+    )
     if record is None:
         typer.echo("Cancelled.")
         raise typer.Exit()
@@ -602,7 +609,9 @@ def _pick_setup(
         typer.echo(f"Inspect recorded machines with: {_command(ctx, 'status')}")
         typer.echo(f"Create a machine with: {_command(ctx, 'create')}")
         return None
-    selected = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    selected = picker.pick(
+        inventory, load, initial=choices, recheck=inventory.require_unchanged
+    )
     if selected is None:
         typer.echo("Cancelled.")
         raise BackToMenu
@@ -978,7 +987,11 @@ def _choose_access(
             options=("--start", *options) if start else options,
         )
     record = picker.pick(
-        inventory, load, allow_sole=True, require_unchanged=True, initial=choices
+        inventory,
+        load,
+        allow_sole=True,
+        recheck=inventory.require_unchanged,
+        initial=choices,
     )
     if record is None:
         typer.echo("Cancelled.")
@@ -992,7 +1005,6 @@ def _delete_hetzner(
     *,
     preview: bool,
     yes: bool,
-    chosen: MachineRecord | None = None,
 ) -> str | None:
     typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
     typer.echo(f"  Project     {deletion.root}")
@@ -1024,7 +1036,11 @@ def _delete_hetzner(
         default=False,
     ):
         return "Cancelled."
-    return _apply_deletion(inventory, deletion, chosen=chosen)
+    return _apply_deletion(inventory, deletion)
+
+
+def _allocation_recovery(error: UncertainAllocationError) -> str:
+    return f"{error}\nRecover with: {resume_command(error.record)}"
 
 
 def _apply_deletion(
@@ -1032,10 +1048,13 @@ def _apply_deletion(
     deletion: DeletionPlan | HetznerDeletionPlan,
     *,
     visual: bool = False,
-    chosen: MachineRecord | None = None,
 ) -> str:
     try:
-        delete_machine(inventory, deletion, chosen=chosen)
+        delete_machine(inventory, deletion)
+    except DeletionImpactChanged:
+        raise
+    except UncertainAllocationError as error:
+        raise MachineError(_allocation_recovery(error)) from error
     except MachineError as error:
         if isinstance(deletion, DeletionPlan):
             raise
@@ -1065,8 +1084,7 @@ def _pick_permanent_deletion(inventory: Inventory) -> None:
                 try:
                     plan = plan_record_deletion(inventory, record)
                 except UncertainAllocationError as error:
-                    command = resume_command(error.record)
-                    reason = f"{error} Recover with: {command}"
+                    reason = _allocation_recovery(error).replace("\n", " ")
                     choices.append(
                         MachineChoice(record, unavailable=reason, failed=True)
                     )
@@ -1101,11 +1119,24 @@ def _pick_permanent_deletion(inventory: Inventory) -> None:
     picker = MachinePicker(
         "Select a machine to delete", "Delete permanently", destructive=True
     )
-    chosen = picker.pick(inventory, load, initial=choices, require_unchanged=True)
-    if chosen is None:
-        typer.echo("Cancelled.")
+    while True:
+        chosen = picker.pick(
+            inventory,
+            load,
+            initial=choices,
+            changed=choices is None,
+            recheck=partial(recheck_deletion_target, inventory),
+        )
+        if chosen is None:
+            typer.echo("Cancelled.")
+            return
+        try:
+            result = _apply_deletion(inventory, plans[chosen.id])
+        except DeletionImpactChanged:
+            choices = None
+            continue
+        typer.echo(result)
         return
-    typer.echo(_apply_deletion(inventory, plans[chosen.id], chosen=chosen))
 
 
 @machine_app.command(cls=HelpCommand)
@@ -1184,7 +1215,10 @@ def _delete(
         correction = None
         if selector is not None and not is_machine_id(selector):
             correction = _suggest_correction(
-                inventory, selector, "Preview deletion" if plan else "Review deletion"
+                inventory,
+                selector,
+                "Preview deletion" if plan else "Review deletion",
+                recheck=partial(recheck_deletion_target, inventory),
             )
             if correction is not None:
                 yes = False
@@ -1209,6 +1243,7 @@ def _delete(
                 chosen = picker.pick(
                     inventory,
                     lambda: [MachineChoice(item) for item in inventory.records()],
+                    recheck=partial(recheck_deletion_target, inventory),
                 )
                 if chosen is None:
                     screen.close()
@@ -1232,8 +1267,7 @@ def _delete(
                 else plan_deletion(inventory, selector, stable_id_only=yes or picked)
             )
         except UncertainAllocationError as error:
-            command = resume_command(error.record)
-            raise MachineError(f"{error}\nRecover with: {command}") from error
+            raise MachineError(_allocation_recovery(error)) from error
         if deletion is None:
             screen.close()
             inventory_path = inventory.root / ".asb"
@@ -1249,7 +1283,6 @@ def _delete(
                 deletion,
                 plan=plan,
                 yes=yes,
-                chosen=correction,
                 can_go_back=chosen is not None,
             )
         except BackToMenu:
@@ -1267,7 +1300,6 @@ def _review_deletion(
     *,
     plan: bool,
     yes: bool,
-    chosen: MachineRecord | None = None,
     can_go_back: bool = False,
 ) -> str | None:
     if fd is not None:
@@ -1289,13 +1321,11 @@ def _review_deletion(
                 ],
                 output_size(),
             )
-            result = _apply_deletion(inventory, deletion, visual=True, chosen=chosen)
+            result = _apply_deletion(inventory, deletion, visual=True)
             screen.close()
             return result
     if isinstance(deletion, HetznerDeletionPlan):
-        return _delete_hetzner(
-            inventory, deletion, preview=plan, yes=yes, chosen=chosen
-        )
+        return _delete_hetzner(inventory, deletion, preview=plan, yes=yes)
     missing = deletion.state == "missing"
     action = "Remove the inventory record for" if missing else "Permanently delete"
     typer.echo(f"Delete {deletion.name} · ASB ID {deletion.machine_id}")
@@ -1346,7 +1376,7 @@ def _review_deletion(
         default=False,
     ):
         return "Cancelled."
-    return _apply_deletion(inventory, deletion, chosen=chosen)
+    return _apply_deletion(inventory, deletion)
 
 
 def _choose_diagnostic(
@@ -1765,8 +1795,12 @@ def _dashboard_action(
     runtime: OpenClawStatus | None,
 ) -> str | None:
     """Return a dashboard notice, or None to keep the printed result visible."""
-    record = inventory.recheck(record, require_unchanged=True)
-    if action in ("install", "recover", "change", "inspect", "logs"):
+    record = (
+        recheck_deletion_target(inventory, record)
+        if action == "delete"
+        else inventory.require_unchanged(record)
+    )
+    if action in ("install", "recover", "change", "inspect", "logs", "tui", "ui"):
         from asb.openclaw_cli import dashboard_gateway
 
         return dashboard_gateway(record, action, runtime)
@@ -1786,7 +1820,6 @@ def _dashboard_action(
                 deletion,
                 plan=False,
                 yes=False,
-                chosen=record,
             )
     if action in ("shell", "admin", "login"):
         code = _access(
