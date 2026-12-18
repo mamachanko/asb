@@ -307,10 +307,13 @@ def test_provision_failure_does_not_treat_skipped_checks_as_failures(
     monkeypatch.setattr(
         machine,
         "_readiness",
-        lambda record: [
-            machine.ReadinessCheck("packages", False, "marker missing"),
-            machine.ReadinessCheck("Operator shell, Codex, Vim", None, "waiting"),
-        ],
+        lambda record: (
+            "running",
+            [
+                machine.ReadinessCheck("packages", False, "marker missing"),
+                machine.ReadinessCheck("Operator shell, Codex, Vim", None, "waiting"),
+            ],
+        ),
     )
 
     with pytest.raises(machine.ProvisionError) as failure:
