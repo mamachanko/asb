@@ -14,9 +14,9 @@ from collections.abc import Callable
 from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
-from asb._guest_openclaw import _PORT
+from asb._guest_openclaw import _PORT, browser_pairing
 from asb.hetzner_visit import verify_hetzner_login
 from asb.machine import Inventory, MachineError, MachineRecord, run_machine_command
 from asb.openclaw import _guest_command, openclaw_session
@@ -38,7 +38,7 @@ def _check_ready(port: int) -> None:
     raise MachineError("Could not reach the OpenClaw gateway through the tunnel.")
 
 
-def _handoff(record: MachineRecord, port: int) -> str:
+def _handoff(record: MachineRecord, port: int) -> tuple[str, str]:
     session = openclaw_session(
         Inventory(record.root).recheck(record, require_unchanged=True)
     )
@@ -47,15 +47,10 @@ def _handoff(record: MachineRecord, port: int) -> str:
     command = _guest_command("dashboard", docker=record.backend == "docker")
     result = session.run("agent", command, timeout=40)
     try:
-        fields = parse_qs(urlsplit(result.stdout.strip()).fragment)
-        if result.returncode or len(fields["bootstrapToken"]) != 1:
+        if result.returncode:
             raise ValueError
-        handoff = {
-            "bootstrapToken": fields["bootstrapToken"][0],
-            "gatewayUrl": f"ws://{_HOST}:{port}",
-        }
-        if fields.get("bootstrapProfile") == ["owner"]:
-            handoff["bootstrapProfile"] = "owner"
+        path, handoff = browser_pairing(result.stdout.strip())
+        handoff["gatewayUrl"] = f"ws://{_HOST}:{port}{path.rstrip('/')}"
     except (KeyError, ValueError):
         raise MachineError("OpenClaw could not issue a browser pairing link.") from None
 
@@ -63,7 +58,7 @@ def _handoff(record: MachineRecord, port: int) -> str:
     # and host key before passing the one-time link to the browser.
     if record.backend == "hetzner":
         verify_hetzner_login(record, admin=False)
-    return urlencode(handoff)
+    return f"http://{_HOST}:{port}{path}", urlencode(handoff)
 
 
 async def _open_browser(url: str, directory: str) -> bool:
@@ -171,7 +166,6 @@ async def _forward(
     with _listener() as listener:
         listener.setblocking(False)
         port = listener.getsockname()[1]
-        base = f"http://{_HOST}:{port}/"
         accepting = asyncio.create_task(accept(listener))
         loop = asyncio.get_running_loop()
         loop.add_reader(fd, keypress)
@@ -184,7 +178,7 @@ async def _forward(
                     # synchronous guest command immediately.
                     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
                     try:
-                        fragment = _handoff(record, port)
+                        base, fragment = _handoff(record, port)
                     finally:
                         signal.signal(signal.SIGINT, previous)
                     await asyncio.to_thread(_check_ready, port)

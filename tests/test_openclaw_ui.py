@@ -670,3 +670,52 @@ def test_reopen_rechecks_tunnel_after_pairing(web_ui, tmp_path, docker_log_launc
         tty.send(b"o")
         assert tty.process.wait(timeout=5) == 1
         assert not (tmp_path / "attempted").exists()
+
+
+def test_guest_emits_only_pairing_fields(browser_opener, docker_log_launcher, tmp_path):
+    import subprocess
+
+    from simulated_guest import guest_command
+
+    from asb import _guest_openclaw
+
+    docker_log_launcher.write_text(
+        docker_log_launcher.read_text().replace(
+            "#bootstrapToken", "?key=query-secret#token=shared-secret&bootstrapToken"
+        )
+    )
+    result = subprocess.run(
+        guest_command(
+            tmp_path,
+            Path(_guest_openclaw.__file__).read_text(),
+            "dashboard",
+            "docker",
+        ),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert "pair-secret" in result.stdout
+    for secret in ("shared-secret", "query-secret", "guest-only-secret"):
+        assert secret not in result.stdout + result.stderr
+
+
+def test_custom_control_ui_path_on_local_listener(
+    web_ui, docker_log_launcher, tmp_path
+):
+    asb, docker = web_ui
+    docker_log_launcher.write_text(
+        docker_log_launcher.read_text().replace(
+            "127.0.0.1:18789/#", "guest.invalid:18789/ops/dashboard/#"
+        )
+    )
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        url = urlsplit((tmp_path / "opened").read_text())
+        assert url.path == "/ops/dashboard/"
+        assert f"http://127.0.0.1:{url.port}/ops/dashboard/" in output
+        assert parse_qs(url.fragment)["gatewayUrl"] == [
+            f"ws://127.0.0.1:{url.port}/ops/dashboard"
+        ]
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130

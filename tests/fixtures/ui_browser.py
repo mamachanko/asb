@@ -28,7 +28,9 @@ target = urlsplit(url)
 fields = parse_qs(target.fragment)
 assert target.hostname == "127.0.0.1"
 assert fields["bootstrapToken"] and fields["bootstrapProfile"] == ["owner"]
-assert fields["gatewayUrl"] == [f"ws://127.0.0.1:{target.port}"]
+assert fields["gatewayUrl"] == [
+    f"ws://127.0.0.1:{target.port}{target.path.rstrip('/')}"
+]
 with browser.open(url, timeout=10) as page:
     assert page.status == 200 and page.read()
 
