@@ -122,7 +122,9 @@ To check the gateway without a model or provider login, open `asb machine shell 
 
 In an interactive terminal, run `asb openclaw ui sandbox` (or `asb oc ui` to choose a machine). Use a name or ID, put `--project PATH` before `ui` to choose another inventory, and confirm startup or pass `--start` for a stopped machine.
 
-ASB opens the Control UI in your default browser. It forwards through the recorded Docker container without publishing a port. The terminal shows the machine and local address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy.
+ASB opens the Control UI in your default browser. The terminal shows the machine and local address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy.
+
+On Docker, ASB forwards through the recorded container without publishing a port. On Hetzner, ASB checks the server and its current address, then connects as `agent` over SSH using the recorded host key. SSH agent forwarding stays off. The gateway stays on guest loopback and no firewall changes are needed.
 
 Closing the tab leaves forwarding active. Press **Ctrl+C** in the terminal to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
 

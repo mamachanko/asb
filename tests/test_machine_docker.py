@@ -822,11 +822,7 @@ def test_installed_openclaw(disposable_machine, installed_asb):
     assert "PASS  OpenClaw gateway" in cli("machine", "doctor", name).stdout
     assert cli("openclaw", "logs", name).stdout.strip()
     follow_logs()
-    if (
-        json.loads(cli("machine", "status", name, "--json").stdout)["backend"]
-        == "docker"
-    ):
-        check_control_ui(installed_asb, project, name)
+    check_control_ui(installed_asb, project, name)
 
     def shell(script):
         return cli(
