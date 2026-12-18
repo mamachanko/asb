@@ -1,6 +1,7 @@
 """Drive the foreground Control UI against a disposable loopback gateway."""
 
 import json
+import os
 import re
 import shlex
 import signal
@@ -8,6 +9,7 @@ import socket
 import sys
 import termios
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -49,14 +51,8 @@ def gateway():
 
 
 @pytest.fixture
-def web_ui(tmp_path, status_inventory, docker_log_launcher, gateway):
-    asb, cloud, docker, _ = status_inventory
-    state = cloud.parent / "docker-status.json"
-    data = json.loads(state.read_text())
-    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
-    data["State"]["Status"] = "running"
-    data["gateway_port"] = gateway.server_port
-    state.write_text(json.dumps(data))
+def browser_opener(subprocess_cloud, docker_log_launcher):
+    asb, _ = subprocess_cloud
     docker_log_launcher.write_text("""#!/bin/sh
 echo guest-only-secret >&2
 test "$*" = "dashboard --json --browser-only" || exit 1
@@ -66,7 +62,69 @@ echo '{"ok":true,"browserUrl":"http://127.0.0.1:18789/#bootstrapToken=pair-secre
     asb.environment["BROWSER"] = shlex.join(
         (sys.executable, str(browser), "%s", "--simulated")
     )
+
+
+@pytest.fixture
+def web_ui(status_inventory, browser_opener, gateway):
+    asb, cloud, docker, _ = status_inventory
+    state = cloud.parent / "docker-status.json"
+    data = json.loads(state.read_text())
+    data["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
+    data["State"]["Status"] = "running"
+    data["gateway_port"] = gateway.server_port
+    state.write_text(json.dumps(data))
     return asb, docker
+
+
+@pytest.fixture
+def hetzner_ui(ready_hetzner, browser_opener, gateway):
+    asb, cloud, guest, machine_id = ready_hetzner
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "gateway_port": gateway.server_port}))
+    return asb, cloud, guest, machine_id
+
+
+def test_browser_connects_over_verified_ssh(hetzner_ui, tmp_path):
+    asb, _, _, machine_id = hetzner_ui
+    with asb.dashboard("ui", machine_id, group="openclaw") as tty:
+        mode = termios.tcgetattr(tty.master)
+        output = tty.wait_for("sandbox", "http://127.0.0.1:", "Ctrl+C")
+        url = (tmp_path / "opened").read_text()
+        assert url.split("#")[0] in output
+        assert parse_qs(urlsplit(url).fragment)["bootstrapToken"] == ["pair-secret"]
+        assert "secret" not in output and "bootstrap" not in output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+        assert termios.tcgetattr(tty.master) == mode
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("host_key", "Host key verification failed"),
+        ("address", "Owned guest networking differs"),
+        ("server", "Hetzner ownership is ambiguous"),
+    ],
+)
+def test_hetzner_change_during_handoff_blocks_browser(
+    hetzner_ui, tmp_path, docker_log_launcher, change, diagnostic
+):
+    asb, cloud, guest, machine_id = hetzner_ui
+    target = guest if change == "host_key" else cloud
+    state = json.loads(target.read_text())
+    if change == "host_key":
+        state["host_key"] = "changed"
+    elif change == "address":
+        state["servers"][0]["public_net"]["ipv4"]["ip"] = "192.0.2.21"
+    else:
+        state["servers"][0]["id"] += 1
+    changed = shlex.quote(json.dumps(state))
+    with docker_log_launcher.open("a") as launcher:
+        launcher.write(f"echo {changed} > {shlex.quote(str(target))}\n")
+    with asb.dashboard("ui", machine_id, group="oc") as tty:
+        tty.wait_for(diagnostic)
+        assert tty.process.wait(timeout=4) == 1
+        assert not (tmp_path / "attempted").exists()
 
 
 @pytest.fixture(params=[False, True])
@@ -140,6 +198,47 @@ def test_unreachable_forwarding_target_never_opens_browser(web_ui, gateway, tmp_
         assert not (tmp_path / "attempted").exists()
 
 
+@contextmanager
+def websocket(address):
+    _, port = address
+    with socket.create_connection(address, timeout=3) as client:
+        client.sendall(
+            b"GET / HTTP/1.1\r\n"
+            + f"Host: 127.0.0.1:{port}\r\n".encode()
+            + b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            b"Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        with client.makefile("rb") as stream:
+            assert stream.readline().startswith(b"HTTP/1.1 101")
+            for line in stream:
+                if line == b"\r\n":
+                    break
+            client.sendall(b"\x81\x82\x01\x02\x03\x04ik")
+            assert stream.read(4) == b"\x81\x02hi"
+            yield stream
+
+
+def test_ssh_failure_closes_active_websocket(hetzner_ui, gateway):
+    asb, _, guest, _ = hetzner_ui
+    with asb.dashboard("ui", group="oc") as tty:
+        mode = termios.tcgetattr(tty.master)
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        address = ("127.0.0.1", port)
+        with websocket(address) as first, websocket(address) as second:
+            # Drop the simulated SSH session carrying the second WebSocket.
+            os.kill(int((guest.parent / "active-ssh").read_text()), signal.SIGTERM)
+            tty.wait_for("Control UI forwarding failed")
+            assert tty.process.wait(timeout=4) == 1
+            assert not second.read(1)
+            assert not first.read(1)
+            assert gateway.disconnected.wait(timeout=2)
+        assert termios.tcgetattr(tty.master) == mode
+        with pytest.raises(OSError):
+            socket.create_connection(address, timeout=1)
+
+
 def test_shutdown_closes_active_websocket_and_allows_repeat_run(
     web_ui, gateway, tmp_path, docker_log_launcher
 ):
@@ -152,43 +251,25 @@ def test_shutdown_closes_active_websocket_and_allows_repeat_run(
             output = tty.wait_for("Ctrl+C")
             port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
             address = ("127.0.0.1", port)
-            with socket.create_connection(address, timeout=3) as client:
-                client.sendall(
-                    b"GET / HTTP/1.1\r\n"
-                    + f"Host: 127.0.0.1:{port}\r\n".encode()
-                    + b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                    b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-                    b"Sec-WebSocket-Version: 13\r\n\r\n"
-                )
-                with client.makefile("rb") as stream:
-                    assert stream.readline().startswith(b"HTTP/1.1 101")
-                    for line in stream:
-                        if line == b"\r\n":
-                            break
-                    client.sendall(b"\x81\x82\x01\x02\x03\x04ik")
-                    assert stream.read(4) == b"\x81\x02hi"
-                    launcher = docker_log_launcher.read_text()
-                    for token in ("fresh-secret", "another-secret"):
-                        docker_log_launcher.write_text(
-                            launcher.replace("pair-secret", token)
-                        )
-                        offset = len(tty.output)
-                        tty.send(b"o")
-                        reopened = tty.wait_for(
-                            "o to reopen", "Ctrl+C", from_byte=offset
-                        )
-                        assert "secret" not in reopened and "bootstrap" not in reopened
-                        url = (tmp_path / "opened").read_text()
-                        assert url.startswith(f"http://127.0.0.1:{port}/#")
-                        assert parse_qs(urlsplit(url).fragment)["bootstrapToken"] == [
-                            token
-                        ]
-                        assert not gateway.disconnected.is_set()
-                    docker_log_launcher.write_text(launcher)
-                    tty.process.send_signal(signal.SIGINT)
-                    assert tty.process.wait(timeout=4) == 130
-                    assert not stream.read(1)
-                    assert gateway.disconnected.wait(timeout=2)
+            with websocket(address) as stream:
+                launcher = docker_log_launcher.read_text()
+                for token in ("fresh-secret", "another-secret"):
+                    docker_log_launcher.write_text(
+                        launcher.replace("pair-secret", token)
+                    )
+                    offset = len(tty.output)
+                    tty.send(b"o")
+                    reopened = tty.wait_for("o to reopen", "Ctrl+C", from_byte=offset)
+                    assert "secret" not in reopened and "bootstrap" not in reopened
+                    url = (tmp_path / "opened").read_text()
+                    assert url.startswith(f"http://127.0.0.1:{port}/#")
+                    assert parse_qs(urlsplit(url).fragment)["bootstrapToken"] == [token]
+                    assert not gateway.disconnected.is_set()
+                docker_log_launcher.write_text(launcher)
+                tty.process.send_signal(signal.SIGINT)
+                assert tty.process.wait(timeout=4) == 130
+                assert not stream.read(1)
+                assert gateway.disconnected.wait(timeout=2)
             with pytest.raises(OSError):
                 socket.create_connection(address, timeout=1)
 

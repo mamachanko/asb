@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from asb._guest_openclaw import _PORT
+from asb.hetzner_visit import verify_hetzner_login
 from asb.machine import Inventory, MachineError, MachineRecord, run_machine_command
 from asb.openclaw import _guest_command, openclaw_session
 
@@ -55,9 +56,14 @@ def _handoff(record: MachineRecord, port: int) -> str:
         }
         if fields.get("bootstrapProfile") == ["owner"]:
             handoff["bootstrapProfile"] = "owner"
-        return urlencode(handoff)
     except (KeyError, ValueError):
         raise MachineError("OpenClaw could not issue a browser pairing link.") from None
+
+    # Pairing can take up to 40 seconds. Recheck the live allocation
+    # and host key before passing the one-time link to the browser.
+    if record.backend == "hetzner":
+        verify_hetzner_login(record, admin=False)
+    return urlencode(handoff)
 
 
 async def _open_browser(url: str, directory: str) -> bool:
@@ -197,9 +203,6 @@ async def _forward(
 def open_ui(
     record: MachineRecord, connected: Callable[[str, bool], None], fd: int
 ) -> int:
-    if record.backend != "docker":
-        raise MachineError("The Control UI currently requires Docker.")
-
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
