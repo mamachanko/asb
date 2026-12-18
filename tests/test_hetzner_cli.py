@@ -226,6 +226,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
         ("allocated", "running", "Resume setup", ["create", "--resume"]),
         ("baseline", "running", "Check readiness", ["doctor"]),
         ("baseline", "exited", "Resume setup", ["create", "--resume"]),
+        ("ready", "exited", "Show start command", ["shell", "--start"]),
     ],
 )
 def test_dashboard_prints_docker_recovery_after_close(
@@ -243,10 +244,10 @@ def test_dashboard_prints_docker_recovery_after_close(
     root = docker.root.rename(docker.root.with_name("agent  :rocket:"))
     with asb.dashboard("--project", str(root), width=80, height=18) as terminal:
         frame = terminal.wait_for("Saved setup", "Check again", frame=True)
-        if step == "allocated":
-            assert "Open shell" not in frame
-        else:
+        if step == "baseline" and power == "running":
             assert "Open shell" in frame
+        else:
+            assert "Open shell" not in frame
         terminal.click(label)
         terminal.wait_for(f"{docker.inventory_id}:{docker.id}")
         assert terminal.process.wait(timeout=5) == 0
@@ -254,13 +255,17 @@ def test_dashboard_prints_docker_recovery_after_close(
         assert closed
         command = output.decode().split("with: ")[1].splitlines()[0]
         args = shlex.split(command)
+        target = f"{docker.inventory_id}:{docker.id}"
+        expected = [*action, target]
+        if action[0] == "shell":
+            expected = ["shell", target, "--start"]
         assert args[args.index("machine") :] == [
             "machine",
             "--project",
             str(root),
-            *action,
-            f"{docker.inventory_id}:{docker.id}",
+            *expected,
         ]
+        assert json.loads(provider.read_text())["State"]["Status"] == power
 
 
 def test_status_erases_saved_facts_on_fatal_provider_error(status_inventory):
@@ -1861,6 +1866,106 @@ def test_doctor_records_new_reboot_requirement_without_restarting(ready_hetzner)
     assert "Reboot pending" in asb("status", machine_id)[1]
     assert asb("shell", machine_id, input="exit\n")[0] == 1
     assert "reboot" not in json.loads(guest.read_text())["commands"]
+
+
+@pytest.mark.parametrize("was_pending", [False, True])
+def test_doctor_reports_unsaved_reboot_change(ready_hetzner, was_pending):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    saved = json.loads(path.read_text())
+    saved["hetzner"]["reboot_pending"] = was_pending
+    path.write_text(json.dumps(saved))
+    guest.write_text(
+        json.dumps(
+            {"mode": "completed", "commands": [], "reboot_pending": not was_pending}
+        )
+    )
+    with path.with_suffix(".lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1, stdout + stderr
+    assert "Machine inventory is busy" in stdout + stderr, stdout + stderr
+    assert "create --resume" not in stderr
+    assert f"doctor {recovery_id(guest.parent)}" in stderr
+    assert json.loads(path.read_text()) == saved
+    assert asb("doctor", machine_id)[0] == (0 if was_pending else 1)
+    assert json.loads(path.read_text())["hetzner"]["reboot_pending"] is not was_pending
+
+
+def test_dashboard_shows_unsaved_reboot_after_refresh(ready_hetzner):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    with asb.dashboard() as terminal:
+        terminal.wait_for("Ready for agent shell", "Check again", frame=True)
+        ready = json.loads(guest.read_text())
+        guest.write_text(json.dumps({**ready, "reboot_pending": True}))
+        with path.with_suffix(".lock").open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            start = len(terminal.output)
+            terminal.click("Check again")
+            frame = terminal.wait_for(
+                "Reboot pending", "Check again", frame=True, from_byte=start
+            )
+            assert "Machine inventory is busy" in frame
+            assert "Open agent shell" not in frame
+            terminal.send(b"\x1b")
+            assert terminal.process.wait(timeout=5) == 0
+
+
+def test_hetzner_doctor_updates_completed_machine_after_failure(ready_hetzner):
+    asb, cloud, guest, machine_id = ready_hetzner
+    path, _ = _deletion_paths(cloud, machine_id)
+    legacy = json.loads(path.read_text())
+    legacy["hetzner"].pop("last_visit_success_at", None)
+    legacy["hetzner"].pop("agent_verified_at", None)
+    legacy["hetzner"]["host_verified_at"] = "2024-01-01T00:00:00+00:00"
+    path.write_text(json.dumps(legacy))
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, "agent_ready": False, "gateway": "absent"}))
+    before = json.loads(asb("status", machine_id, "--json")[1])
+    code, stdout, stderr = asb("doctor", machine_id)
+    assert code == 1 and "FAIL  Agent environment" in stdout, stdout + stderr
+    failed = json.loads(asb("status", machine_id, "--json")[1])
+    assert failed["setup_step"] == "ready" and failed["readiness"] == "failed"
+    assert (
+        f"Last successful check {before['checked_at']}" in asb("status", machine_id)[1]
+    )
+    assert "Failed" in asb("ls")[1]
+    for options in ((), ("--details",)):
+        report = asb("status", machine_id, *options)[1]
+        assert f"doctor {recovery_id(cloud.parent)}" in report
+        assert "openclaw --project" not in report
+
+    guest.write_text(json.dumps({**ready, "gateway": "absent"}))
+    assert asb("doctor", machine_id)[0] == 0
+    assert json.loads(asb("status", machine_id, "--json")[1])["readiness"] == "ready"
+    assert "Passed" in asb("ls")[1]
+
+
+@pytest.mark.parametrize(
+    ("failure", "action"),
+    [
+        ({"agent_ready": False, "furnish_error": "Install failed."}, "create --resume"),
+        (
+            {"ssh_errors": {"agent-readiness": "Connection closed by remote host"}},
+            "doctor",
+        ),
+    ],
+)
+def test_completed_hetzner_retry_failure_takes_priority(ready_hetzner, failure, action):
+    asb, cloud, guest, machine_id = ready_hetzner
+    ready = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**ready, **failure, "gateway": "absent"}))
+    assert asb("create", "--resume", machine_id)[0] == 1
+    for options in ((), ("--details",)):
+        report = asb("status", machine_id, *options)[1]
+        assert "Complete" in report
+        assert f"{action} {recovery_id(cloud.parent)}" in report
+        assert "openclaw --project" not in report
+    guest.write_text(json.dumps(ready))
+    assert asb("doctor", machine_id)[0] == 0
+    saved = json.loads(asb("status", machine_id, "--json")[1])
+    assert saved["readiness"] == "ready" and saved["setup_detail"] is None
 
 
 def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_hetzner):

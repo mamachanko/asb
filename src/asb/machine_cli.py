@@ -1058,6 +1058,11 @@ def status(
         typer.echo(action)
 
 
+def _check_reboot(record: MachineRecord) -> None:
+    if record.setup_complete and record.reboot_pending:
+        raise MachineError(_setup_action(record))
+
+
 def _open_machine_shell(
     record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
 ) -> int:
@@ -1097,8 +1102,7 @@ def shell(
                 ctx, inventory, options=("--start", *options) if start else options
             )
         )
-        if record.setup_complete and record.reboot_pending:
-            raise MachineError(_setup_action(record))
+        _check_reboot(record)
         if not record.shell_allowed:
             action = _setup_action(record)
             raise MachineError(
@@ -1148,8 +1152,7 @@ def codex_login(
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         record = inventory.resolve(selector)
-        if record.setup_complete and record.reboot_pending:
-            raise MachineError(_setup_action(record))
+        _check_reboot(record)
         if not record.setup_complete:
             action = _setup_action(record)
             raise MachineError(f"Finish furnishing {record.name} first. {action}")
@@ -1201,6 +1204,8 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
             typer.echo(SSH_IDENTITY_RECOVERY, err=True)
         elif "ssh" in diagnosis.recovery:
             typer.echo(SSH_RECOVERY, err=True)
+        elif "retry" in diagnosis.recovery:
+            typer.echo(f"Recheck with: {recovery_command(record, 'doctor')}", err=True)
         elif "reboot" in diagnosis.recovery:
             typer.echo(_setup_action(record), err=True)
         elif "setup" in diagnosis.recovery:

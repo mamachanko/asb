@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from asb.command_stream import stream_command
-from asb.machine_assessment import assess
+from asb.machine_assessment import assess, docker_state_issue
 from asb.setup_output import ssh_identity_conflict
 
 if TYPE_CHECKING:
@@ -133,7 +133,7 @@ class ReadinessCheck:
     detail: str
 
 
-type RecoveryAction = Literal["setup", "ssh", "identity", "reboot"]
+type RecoveryAction = Literal["setup", "ssh", "identity", "reboot", "retry"]
 
 
 @dataclass(frozen=True)
@@ -861,10 +861,8 @@ def observe_status(record: MachineRecord) -> MachineStatus:
 
 def _state(info: dict) -> str:
     status = info["State"]["Status"]
-    if status not in ("running", "created", "exited"):
-        raise MachineError(
-            f"Container state is {status}; resolve it with Docker first."
-        )
+    if issue := docker_state_issue(status):
+        raise MachineError(issue)
     return status
 
 
@@ -1256,7 +1254,7 @@ def _provision(
         record.step = checkpoint
         _save(record)
     step("Checking machine readiness")
-    checks = _readiness(record)
+    _, checks = _readiness(record)
     _record_checks(record, checks)
     failures = [check for check in checks if check.passed is False]
     if failures:
@@ -1265,14 +1263,16 @@ def _provision(
         raise MachineError("Machine readiness verification is incomplete.")
 
 
-def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
+def _readiness(record: MachineRecord) -> tuple[str | None, list[ReadinessCheck]]:
     checks = []
     try:
         info = _inspect(record)
     except MachineError as exc:
-        return [ReadinessCheck("identity", False, str(exc))]
+        return None, [ReadinessCheck("identity", False, str(exc))]
     if info is None and record.step != "intent":
-        return [ReadinessCheck("container", False, "Recorded container is missing.")]
+        return None, [
+            ReadinessCheck("container", False, "Recorded container is missing.")
+        ]
     setup_checks = []
     if not record.provisioned:
         setup_checks = [
@@ -1280,9 +1280,12 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
             ReadinessCheck("Operator shell, Codex, Vim", None, "waiting for setup"),
         ]
     if info is None:
-        return setup_checks
-    running = info["State"]["Status"] == "running"
-    checks.append(ReadinessCheck("running", running, info["State"]["Status"]))
+        return "pending", setup_checks
+    state = info["State"]["Status"]
+    if issue := docker_state_issue(state):
+        return None, [ReadinessCheck("running", False, issue)]
+    running = state == "running"
+    checks.append(ReadinessCheck("running", running, state))
     host = info["HostConfig"]
     mounts = info.get("Mounts", [])
     isolated = (
@@ -1315,9 +1318,9 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
         )
     )
     if setup_checks:
-        return checks + setup_checks
+        return state, checks + setup_checks
     if not running:
-        return checks
+        return state, checks
     shell_user = record.shell_user
     shell_home = record.shell_home
     commands = [
@@ -1358,7 +1361,7 @@ def _readiness(record: MachineRecord) -> list[ReadinessCheck]:
             checks.append(ReadinessCheck(name, True, "Verified in the container."))
         except MachineError as exc:
             checks.append(ReadinessCheck(name, False, str(exc)))
-    return checks
+    return state, checks
 
 
 def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
@@ -1382,7 +1385,7 @@ def doctor_machine(
         return diagnose_hetzner(initial)
     with _machine_lock(initial, "doctor"):
         record = inventory.resolve(initial.qualified_id)
-        checks = _readiness(record)
+        state, checks = _readiness(record)
         _record_checks(record, checks)
         if record.readiness == "ready":
             from asb.openclaw import gateway_status
@@ -1394,11 +1397,8 @@ def doctor_machine(
                 gateway.passed is not False,
                 openclaw=runtime,
             )
-        stopped = any(
-            check.name == "running" and check.passed is False for check in checks
-        )
-        needs_setup = any(check.passed is None for check in checks) or (
-            stopped and not assess(record).complete
+        needs_setup = (
+            state is not None and assess(record).next_action(state) == "resume"
         )
         return MachineDiagnosis(tuple(checks), False, ("setup",) if needs_setup else ())
 

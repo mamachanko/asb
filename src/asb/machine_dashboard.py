@@ -18,7 +18,7 @@ from asb.machine import (
     machine_shell,
     observe_machine,
 )
-from asb.machine_assessment import assess
+from asb.machine_assessment import assess, docker_state_issue
 from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
 from asb.terminal_ui import (
     Click,
@@ -131,8 +131,8 @@ class _Dashboard:
         actions = (("check", "Check again"), ("close", "Close"))
         if isinstance(self.view, HetznerVisit):
             if (
-                not self.record.setup_complete
-                and self.view.provider.passed is True
+                self.view.provider.passed is True
+                and assess(self.record).next_action("running") == "resume"
                 and not self.view.ssh_identity_conflict
                 and self.recovery is None
             ):
@@ -142,13 +142,17 @@ class _Dashboard:
             return actions
         if not isinstance(self.view, _DockerVisit):
             return actions
-        if self.record.shell_allowed:
+        if self.view.state != "pending" and docker_state_issue(self.view.state):
+            return actions
+        if self.record.shell_allowed and self.view.state == "running":
             actions = (("shell", "Open shell"), *actions)
         action = assess(self.record).next_action(self.view.state)
         if action == "resume":
             return (("resume", "Resume setup"), *actions)
         if action == "doctor":
             return (("doctor", "Check readiness"), *actions)
+        if action == "start":
+            return (("start", "Show start command"), *actions)
         return actions
 
     def _refresh(self) -> None:
@@ -161,12 +165,15 @@ class _Dashboard:
                 self.view = observe_hetzner_visit(self.record)
             else:
                 state = observe_machine(self.record)
+                if state == "missing" and self.record.step == "intent":
+                    state = "pending"
+                detail = {"pending": "Pending", "exited": "Stopped"}.get(state)
                 self.view = _DockerVisit(
                     state,
                     ReadinessCheck(
                         "Docker",
                         state == "running",
-                        {"exited": "Stopped"}.get(state, state.capitalize()),
+                        detail or docker_state_issue(state) or state.capitalize(),
                     ),
                     datetime.now(UTC).isoformat(timespec="seconds"),
                     self.record.checked_at
@@ -291,13 +298,14 @@ class _Dashboard:
         if height > 20:
             lines.append(Text())
         details = self._readiness_rows(width, height)
-        extra = self.view.save_error if isinstance(self.view, HetznerVisit) else None
-        notice = self.notice or extra
+        notice = self.notice
         if isinstance(self.view, HetznerVisit):
             if self._ssh_unreachable:
                 notice = SSH_RECOVERY
             elif self.view.ssh_identity_conflict:
                 notice = SSH_IDENTITY_RECOVERY
+            elif self.view.save_error:
+                notice = f"Check not saved. {self.view.save_error}"
             elif self.recovery:
                 notice = "Close for recovery instructions."
         action_rows = 1 if self._actions_fit(width) else len(self._actions())
@@ -364,7 +372,7 @@ class _Dashboard:
                 while size == output_size():
                     if select.select([fd], [], [], 0.25)[0]:
                         action = self._handle(read_event(fd))
-                        if action in ("shell", "resume", "doctor", "close"):
+                        if action in ("shell", "resume", "doctor", "start", "close"):
                             return action
                         if action in ("check", "select"):
                             self.focus = 0
@@ -406,6 +414,9 @@ def show_dashboard(
             recovery = f"Resume with: {resume_command(dashboard.record)}"
         elif action == "doctor":
             recovery = f"Check with: {recovery_command(dashboard.record, 'doctor')}"
+        elif action == "start":
+            command = recovery_command(dashboard.record, "shell", "--start")
+            recovery = f"Start and connect with: {command}"
         else:
             recovery = dashboard.recovery
         if recovery:

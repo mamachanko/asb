@@ -10,6 +10,12 @@ if TYPE_CHECKING:
 type Setup = Literal["pending", "verification", "complete"]
 
 
+def docker_state_issue(state: str) -> str | None:
+    if state not in ("running", "created", "exited"):
+        return f"Container state is {state}; resolve it with Docker first."
+    return None
+
+
 @dataclass(frozen=True)
 class MachineAssessment:
     setup: Setup
@@ -55,8 +61,10 @@ class MachineAssessment:
             return "doctor"
         if state == "off":
             return "power_on"
-        if state == "exited":
+        if state in ("exited", "created"):
             return "start"
+        if self.detail:
+            return "resume" if self.readiness == "failed" else "doctor"
         if self.readiness == "failed":
             return "doctor"
         return None

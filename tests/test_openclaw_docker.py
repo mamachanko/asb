@@ -248,6 +248,23 @@ def test_docker_baseline_needs_fresh_verification(
         assert info["State"]["Status"] == "exited"
 
 
+@pytest.mark.parametrize("power", ["paused", "dead", "restarting", "removing"])
+def test_blocked_docker_baseline_needs_provider_attention(
+    tmp_path, guest_commands, container, power
+):
+    info, _ = container
+    info["State"]["Status"] = power
+    [record] = Inventory(tmp_path).records()
+    state = json.loads(record.path.read_text())
+    record.path.write_text(json.dumps({**state, "step": "baseline"}))
+    for args in (("status",), ("status", "--details"), ("doctor",)):
+        result = guest_commands(*args)
+        assert result.exit_code == int(args[0] == "doctor")
+        assert "resolve it with Docker first" in result.output
+        assert "create --resume" not in result.output
+    assert info["State"]["Status"] == power
+
+
 @pytest.mark.parametrize("step", ["baseline", "ready"])
 def test_failed_machine_check_preserves_setup_and_takes_priority(
     tmp_path, guest_commands, container, step

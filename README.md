@@ -121,7 +121,7 @@ Use the command shown by status to resume an incomplete machine. If ASB cannot v
 
 For Docker, `baseline` means the software is installed and needs a fresh readiness check, even if an older check passed. Run `asb machine doctor NAME_OR_ID` on a running container to finish setup. On the dashboard, **Check readiness** prints that command. For a stopped container or an earlier checkpoint, **Resume setup** prints the command to continue setup on the same machine.
 
-For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host unless a reboot needs verification. Resume setup to finish furnishing or verify a reboot during initial setup.
+For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host unless a reboot needs verification. Resume setup to finish furnishing or verify a reboot during initial setup. After setup, the dashboard and `doctor` record the result of host and agent checks. An SSH timeout leaves the last recorded result in place.
 
 Use `--json` for a single JSON object on stdout. Interactive prompts and guidance go to stderr.
 
