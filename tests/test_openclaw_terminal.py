@@ -1358,6 +1358,7 @@ def test_recovery_in_empty_project_points_to_creation(subprocess_cloud, tmp_path
 
 def test_baseline_docker_allows_shell_but_no_openclaw_install(status_inventory):
     asb, cloud, docker, other = status_inventory
+    asb.environment.pop("CI", None)
     other.path.unlink()
     record = json.loads(docker.path.read_text())
     docker.path.write_text(json.dumps({**record, "step": "baseline"}))
