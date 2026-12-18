@@ -1766,7 +1766,7 @@ def _dashboard_action(
 ) -> str | None:
     """Return a dashboard notice, or None to keep the printed result visible."""
     record = inventory.recheck(record, require_unchanged=True)
-    if action in ("install", "recover", "change", "inspect", "logs"):
+    if action in ("install", "recover", "change", "inspect", "logs", "tui", "ui"):
         from asb.openclaw_cli import dashboard_gateway
 
         return dashboard_gateway(record, action, runtime)

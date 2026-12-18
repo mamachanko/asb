@@ -266,6 +266,15 @@ class _Dashboard:
             "created",
             "off",
         ):
+            if (
+                self.record.openclaw_install_allowed
+                and self.record.shell_user == "agent"
+            ):
+                actions = (
+                    ("tui", "Open terminal UI"),
+                    ("ui", "Open web UI"),
+                    *actions,
+                )
             if self.record.setup_complete:
                 actions = (("login", "Sign in to Codex"), *actions)
             return (

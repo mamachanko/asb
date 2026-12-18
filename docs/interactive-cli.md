@@ -8,9 +8,11 @@ Run `asb` in a terminal to choose a task. Run `asb -h` to see commands and flags
 | --- | --- |
 | `asb` | Home, with shortcuts beside each task where space permits |
 | `asb machine` or `asb m` | The dashboard, with actions for the selected machine |
-| `asb openclaw` or `asb oc` | Installation, recovery and gateway logs |
+| `asb openclaw` or `asb oc` | Installation, recovery, gateway logs, terminal chat and the browser Control UI |
 
-After a task launched from Home or the dashboard, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
+After an inline result, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
+
+Choose **Open terminal UI** or **Open web UI** from the OpenClaw menu to use the same machine picker as gateway logs. The dashboard offers both actions on the selected machine and skips the picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
 
 ## Choosing a machine
 
@@ -75,4 +77,4 @@ Show aliases in help and shell completion. Complete machine names and IDs from l
 | `-i` | `--ids` | `-s` | `--start` |
 | `-a` | `--admin` | `-h` | `--help` |
 
-Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation and gateway logs, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
+Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation, gateway logs and either OpenClaw interface, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.

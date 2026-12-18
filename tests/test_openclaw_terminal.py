@@ -974,6 +974,10 @@ def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
             "asb oc install",
             "asb oc install -r",
             "asb oc logs",
+            "Open terminal UI",
+            "asb oc tui",
+            "Open web UI",
+            "asb oc ui",
             "[Esc] Exit",
             frame=True,
             timeout=2,
@@ -1043,6 +1047,8 @@ def test_openclaw_text_menu_reads_logs_in_chosen_inventory(
             "1. Install OpenClaw",
             "2. Recover OpenClaw",
             "3. View gateway logs",
+            "4. Open terminal UI",
+            "5. Open web UI",
             "0. Exit",
             timeout=2,
         )
@@ -1069,7 +1075,14 @@ def test_openclaw_menu_leaves_stopped_guest_untouched_on_escape(status_inventory
 
 
 @pytest.mark.parametrize(
-    "task", ["Install OpenClaw", "Recover OpenClaw", "View gateway logs"]
+    "task",
+    [
+        "Install OpenClaw",
+        "Recover OpenClaw",
+        "View gateway logs",
+        "Open terminal UI",
+        "Open web UI",
+    ],
 )
 def test_openclaw_menu_keeps_selection_when_backing_out(two_guests, task):
     asb, _, _ = two_guests
@@ -1291,8 +1304,9 @@ def test_dashboard_blocks_recovery_during_an_active_install(
             assert terminal.process.wait(timeout=5) == 0
 
 
-def test_dashboard_refuses_to_restore_on_a_replacement_machine(
-    status_inventory, docker_install, tmp_path
+@pytest.mark.parametrize("task", ["Restore gateway", "Open terminal UI", "Open web UI"])
+def test_dashboard_refuses_gateway_actions_on_a_replacement_machine(
+    status_inventory, docker_install, tmp_path, task
 ):
     asb, _, docker, other = status_inventory
     other.path.unlink()
@@ -1306,7 +1320,7 @@ def test_dashboard_refuses_to_restore_on_a_replacement_machine(
         record["provider_id"] = data["Id"] = "e" * 64
         docker.path.write_text(json.dumps(record))
         state.write_text(json.dumps(data))
-        terminal.click("Restore gateway")
+        terminal.click(task)
         terminal.wait_for("Selection changed", "[Enter] Dashboard")
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
@@ -1416,3 +1430,26 @@ def test_dashboard_and_picker_hide_restore_while_local_install_runs(
         gate.unlink()
         installer.wait_for("gateway is ready.")
         assert installer.process.wait(timeout=3) == 0
+
+
+def test_dashboard_opens_chat_on_filtered_machine_and_refreshes(two_guests, tmp_path):
+    asb, _, state = two_guests
+    other = tmp_path / "guest.json"
+    initial = other.read_text()
+    data = json.loads(state.read_text())
+    state.write_text(json.dumps({**data, "failed_gateway": False}))
+    with asb.dashboard() as terminal:
+        terminal.wait_for("Healthy", "Open terminal UI", frame=True, timeout=3)
+        terminal.send(b"alp")
+        terminal.wait_for("Filter: alp", "▸  alpha", frame=True)
+        terminal.click("Open terminal UI")
+        terminal.wait_for("Opening OpenClaw on alpha", "OpenClaw chat as agent")
+        state.write_text(json.dumps(data))
+        terminal.send(b"hello\r")
+        terminal.wait_for("Guest received hello")
+        terminal.wait_for("Filter: alp", "▸  alpha", "Unhealthy", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("[Esc] Close", "Restore gateway", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert other.read_text() == initial
