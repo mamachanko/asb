@@ -252,7 +252,7 @@ uv run asb machine delete sandbox
 
 To skip the separate review, run `uv run asb machine delete --yes` or `uv run asb rm -y` in a terminal. The **Delete permanently** picker starts with nothing selected, even for one machine. Move with ↑ or ↓ and press Enter, or click the same machine twice. Filtering, refreshing or resizing clears the selection. In a text-only terminal, enter a machine number to delete it or 0 to cancel. ASB binds your choice to the displayed machine ID and inventory and checks the resources again before cleanup. Use `--plan` separately for a read-only preview.
 
-ASB rechecks the approved machine and its resources before deletion, including when you supply an ID with `--yes`. If a stopped machine starts, ASB leaves it running and asks you to confirm again. A machine that stops on its own or receives a new readiness result keeps its approval. If a container disappears during review, preview the remaining inventory cleanup and confirm again.
+ASB rechecks the approved machine and its resources before deletion, including when you supply an ID with `--yes`. If a stopped machine starts, ASB leaves it running and asks you to confirm again. A machine that stops on its own or receives a new readiness result keeps its approval. If a container with a recorded ID disappears during review, preview the remaining inventory cleanup and confirm again.
 
 Docker deletion permanently removes the container's writable layer, including files in the agent home directory. A running container gets 10 seconds to stop gracefully before Docker terminates it. Attached volumes and host bind-mounted files remain.
 

@@ -206,7 +206,11 @@ def resolve_target(
 
 
 def _suggest_correction(
-    inventory: Inventory, selector: str, action: str
+    inventory: Inventory,
+    selector: str,
+    action: str,
+    *,
+    recheck: Callable[[MachineRecord], MachineRecord] | None = None,
 ) -> MachineRecord | None:
     if not _terminal() or is_machine_id(selector):
         return None
@@ -226,7 +230,9 @@ def _suggest_correction(
     )
     if not supports_interactive_screen():
         typer.echo(picker.title)
-    record = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    record = picker.pick(
+        inventory, load, initial=choices, recheck=recheck or inventory.require_unchanged
+    )
     if record is None:
         typer.echo("Cancelled.")
         raise typer.Exit()
@@ -603,7 +609,9 @@ def _pick_setup(
         typer.echo(f"Inspect recorded machines with: {_command(ctx, 'status')}")
         typer.echo(f"Create a machine with: {_command(ctx, 'create')}")
         return None
-    selected = picker.pick(inventory, load, initial=choices, require_unchanged=True)
+    selected = picker.pick(
+        inventory, load, initial=choices, recheck=inventory.require_unchanged
+    )
     if selected is None:
         typer.echo("Cancelled.")
         raise BackToMenu
@@ -979,7 +987,11 @@ def _choose_access(
             options=("--start", *options) if start else options,
         )
     record = picker.pick(
-        inventory, load, allow_sole=True, require_unchanged=True, initial=choices
+        inventory,
+        load,
+        allow_sole=True,
+        recheck=inventory.require_unchanged,
+        initial=choices,
     )
     if record is None:
         typer.echo("Cancelled.")
@@ -1035,6 +1047,10 @@ def _apply_deletion(
 ) -> str:
     try:
         delete_machine(inventory, deletion)
+    except UncertainAllocationError as error:
+        raise MachineError(
+            f"{error}\nRecover with: {resume_command(error.record)}"
+        ) from error
     except MachineError as error:
         if isinstance(deletion, DeletionPlan):
             raise
@@ -1100,7 +1116,12 @@ def _pick_permanent_deletion(inventory: Inventory) -> None:
     picker = MachinePicker(
         "Select a machine to delete", "Delete permanently", destructive=True
     )
-    chosen = picker.pick(inventory, load, initial=choices)
+    chosen = picker.pick(
+        inventory,
+        load,
+        initial=choices,
+        recheck=partial(recheck_deletion_target, inventory),
+    )
     if chosen is None:
         typer.echo("Cancelled.")
         return
@@ -1183,7 +1204,10 @@ def _delete(
         correction = None
         if selector is not None and not is_machine_id(selector):
             correction = _suggest_correction(
-                inventory, selector, "Preview deletion" if plan else "Review deletion"
+                inventory,
+                selector,
+                "Preview deletion" if plan else "Review deletion",
+                recheck=partial(recheck_deletion_target, inventory),
             )
             if correction is not None:
                 yes = False
@@ -1208,6 +1232,7 @@ def _delete(
                 chosen = picker.pick(
                     inventory,
                     lambda: [MachineChoice(item) for item in inventory.records()],
+                    recheck=partial(recheck_deletion_target, inventory),
                 )
                 if chosen is None:
                     screen.close()
@@ -1763,7 +1788,7 @@ def _dashboard_action(
     record = (
         recheck_deletion_target(inventory, record)
         if action == "delete"
-        else inventory.recheck(record, require_unchanged=True)
+        else inventory.require_unchanged(record)
     )
     if action in ("install", "recover", "change", "inspect", "logs"):
         from asb.openclaw_cli import dashboard_gateway

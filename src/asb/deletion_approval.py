@@ -10,9 +10,8 @@ from asb.machine import (
     Inventory,
     MachineError,
     MachineRecord,
+    QualifiedMachineID,
     SelectionChanged,
-    _lock,
-    _verify_inventory,
 )
 
 if TYPE_CHECKING:
@@ -38,21 +37,9 @@ def approved_record(
         raise MachineError(
             "Deletion project changed. Preview and confirm deletion again."
         )
-    path = inventory.record_path(plan.machine_id)
-    with _lock(path.with_suffix(".lock"), f"delete {plan.name}"):
-        _verify_inventory(inventory, plan.inventory_id)
-        record = next(
-            (r for r in inventory.records(errors=[]) if r.id == plan.machine_id), None
-        )
-        if record is None:
-            raise MachineError(
-                "Machine record disappeared. Preview and confirm deletion again."
-            )
-        if (
-            record.inventory_id != plan.inventory_id
-            or record.name != plan.name
-            or not _matches_provider(record, plan)
-        ):
+    target = QualifiedMachineID(plan.inventory_id, plan.machine_id)
+    with inventory.locked_target(target, "delete") as record:
+        if record.name != plan.name or not _matches_provider(record, plan):
             raise MachineError(
                 "Machine record changed. Preview and confirm deletion again."
             )

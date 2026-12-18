@@ -34,6 +34,20 @@ def test_delete_refuses_to_stop_a_container_started_during_review(
     assert docker.path.exists()
 
 
+def test_delete_does_not_recreate_inventory_moved_during_review(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    directory = docker.root / ".asb"
+    with asb.dashboard("-p", str(docker.root), "delete", docker.name) as terminal:
+        terminal.wait_for("Review deletion", "▸ Cancel", frame=True)
+        moved = directory.rename(docker.root / "moved")
+        terminal.send(b"\t\r")
+        terminal.wait_for("Error:")
+        assert terminal.process.wait(timeout=5) == 1
+    assert not directory.exists()
+    assert (moved / "machines" / docker.path.name).exists()
+    assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
 def test_scripted_delete_rechecks_power_before_stopping(status_inventory):
     asb, cloud, docker, _ = status_inventory
     (cloud.parent / "start-after-inspect").touch()
