@@ -766,3 +766,25 @@ def test_release_picker_returns_to_gateway_choice(fresh_web_ui, tmp_path):
         tty.send(b"\x1b")
         assert tty.process.wait(timeout=4) == 0
     assert not (tmp_path / "attempted").exists()
+
+
+def test_aborted_browser_request_leaves_other_tabs_and_reopen_working(web_ui, gateway):
+    import struct
+
+    asb, docker = web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        address = ("127.0.0.1", port)
+        with websocket(address):
+            with socket.create_connection(address, timeout=3) as client:
+                client.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+                client.sendall(b"GET /partial HTTP/1.1\r\n")
+            offset = len(tty.output)
+            tty.send(b"o")
+            tty.wait_for("[o] reopen", "[Ctrl+C]", from_byte=offset)
+            assert not gateway.disconnected.is_set()
+            tty.process.send_signal(signal.SIGINT)
+            assert tty.process.wait(timeout=4) == 130
