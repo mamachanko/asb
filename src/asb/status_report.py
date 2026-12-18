@@ -11,7 +11,7 @@ from rich.text import Text
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
 from asb.machine import MachineRecord, MachineStatus, observe_status, recorded_status
-from asb.machine_assessment import assess
+from asb.machine_assessment import assess, docker_state_issue
 from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
 from asb.machine_review import machine_location
 from asb.openclaw import OpenClawStatus, gateway_status
@@ -205,6 +205,8 @@ def next_step(
         diagnostic = setup_diagnostic(record, result.state)
         if diagnostic:
             return diagnostic
+    elif issue := docker_state_issue(result.state):
+        return issue
     action = assess(record).next_action(result.state)
     if action == "resume":
         return f"Resume with: {resume_command(record)}"
