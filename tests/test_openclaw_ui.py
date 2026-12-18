@@ -142,6 +142,110 @@ def occupied(request):
             yield True
 
 
+@pytest.fixture
+def fresh_web_ui(web_ui, tmp_path):
+    asb, docker = web_ui
+    asb.environment.pop("CI", None)
+    state = tmp_path / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "fresh": True}))
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    return asb, docker
+
+
+def test_ui_installs_then_opens_the_browser_without_a_second_choice(
+    fresh_web_ui, tmp_path
+):
+    asb, docker = fresh_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for(
+            "Install OpenClaw on stopped?", "Control UI", frame=True, timeout=4
+        )
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("http://127.0.0.1:", "Ctrl+C")
+        assert (tmp_path / "opened").exists()
+        assert b"[Esc] Finish" not in tty.output
+        assert b"OpenClaw chat" not in tty.output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+
+
+def test_ui_cancels_before_install_in_a_text_terminal(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, group="oc", term="dumb"
+    ) as tty:
+        tty.wait_for("Install OpenClaw on stopped?", "Cancel", "Choice")
+        tty.send(b"\r")
+        tty.wait_for("Cancelled.")
+        assert tty.process.wait(timeout=4) == 0
+        assert b"Latest stable" not in tty.output
+    assert not (tmp_path / "attempted").exists()
+
+
+def test_ui_rejects_inventory_change_during_release_choice(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Install and connect", frame=True)
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", frame=True)
+        (docker.root / ".asb/inventory.json").write_text(
+            json.dumps({"id": "f" * 32, "version": 1})
+        )
+        tty.send(b"\r")
+        tty.wait_for("changed")
+        assert tty.process.wait(timeout=4) == 1
+        assert b"Recording the requested" not in tty.output
+    assert not (tmp_path / "attempted").exists()
+
+
+def test_ui_does_not_open_after_install_verification_fails(fresh_web_ui, tmp_path):
+    asb, docker = fresh_web_ui
+    state = tmp_path / "docker-status.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+    )
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Install and connect", frame=True)
+        tty.click("Install and connect")
+        tty.wait_for("Latest stable", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Gateway health check failed", "Retry:")
+        assert tty.process.wait(timeout=4) == 1
+        assert b"OpenClaw chat" not in tty.output
+    assert not (tmp_path / "attempted").exists()
+
+
+@pytest.mark.parametrize("from_menu", [False, True])
+def test_guided_install_can_open_the_browser_instead_of_chat(
+    web_ui, tmp_path, from_menu
+):
+    asb, docker = web_ui
+    asb.environment.pop("CI", None)
+    args = () if from_menu else ("install", docker.name)
+    with asb.dashboard("-p", str(docker.root), *args, group="oc") as tty:
+        if from_menu:
+            tty.wait_for("▸ Install OpenClaw", frame=True)
+            tty.send(b"\r")
+        tty.wait_for("▸ Open terminal UI", "Open web UI", frame=True)
+        tty.click("Open web UI")
+        tty.wait_for("http://127.0.0.1:", "Ctrl+C", timeout=4)
+        assert (tmp_path / "opened").exists()
+        position = len(tty.output)
+        tty.process.send_signal(signal.SIGINT)
+        if from_menu:
+            tty.wait_for(
+                "▸ Install OpenClaw", frame=True, from_byte=position, timeout=3
+            )
+            tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == (0 if from_menu else 130)
+
+
 def test_browser_connects_through_displayed_address(web_ui, tmp_path, occupied):
     asb, docker = web_ui
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:

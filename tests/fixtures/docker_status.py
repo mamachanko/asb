@@ -53,6 +53,18 @@ else:
             assert command[command.index("--workdir") + 1] == "/home/agent"
             print("Device flow")
             sys.exit(7)
+        if command[-1].endswith(" status docker") and container.get("fresh"):
+            print(
+                json.dumps(
+                    {
+                        "installed": False,
+                        "version": None,
+                        "passed": None,
+                        "detail": "Not installed",
+                    }
+                )
+            )
+            sys.exit(0)
         if command[-1].endswith(" preflight docker") and container.get("fresh"):
             print(json.dumps({"version": None}))
             sys.exit(0)
@@ -62,6 +74,8 @@ else:
             (root / "docker-status.json").write_text(json.dumps(container))
             sys.exit(0)
         if command[-1].endswith(" install docker 2026.11.12"):
+            if container.pop("fresh", False):
+                (root / "docker-status.json").write_text(json.dumps(container))
             print("asb:start-service", flush=True)
             print('{"token": "private-credential"}', flush=True)
             print("asb:health", flush=True)
