@@ -162,7 +162,11 @@ def test_ui_installs_then_opens_the_browser_without_a_second_choice(
     asb, docker = fresh_web_ui
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
         tty.wait_for(
-            "Install OpenClaw on stopped?", "Control UI", frame=True, timeout=4
+            "Install OpenClaw?",
+            "stopped · Docker · recorded",
+            "Control UI",
+            frame=True,
+            timeout=4,
         )
         tty.click("Install and connect")
         tty.wait_for("Latest stable", frame=True)
@@ -180,7 +184,9 @@ def test_ui_cancels_before_install_in_a_text_terminal(fresh_web_ui, tmp_path):
     with asb.dashboard(
         "-p", str(docker.root), "ui", docker.name, group="oc", term="dumb"
     ) as tty:
-        tty.wait_for("Install OpenClaw on stopped?", "Cancel", "Choice")
+        tty.wait_for(
+            "Install OpenClaw?", "stopped · Docker · recorded", "Cancel", "Choice"
+        )
         tty.send(b"\r")
         tty.wait_for("Cancelled.")
         assert tty.process.wait(timeout=4) == 0
@@ -402,7 +408,9 @@ def test_start_requires_consent_before_opening_browser(web_ui, tmp_path):
     state.write_text(json.dumps(data))
     args = ("-p", str(docker.root), "ui", docker.name)
     with asb.dashboard(*args, group="oc", term="dumb") as tty:
-        tty.wait_for("Start stopped and open the Control UI?", timeout=3)
+        tty.wait_for(
+            "Start stopped · Docker · recorded and open the Control UI?", timeout=3
+        )
         tty.send(b"n\r")
         assert tty.process.wait(timeout=3) == 0
         assert json.loads(state.read_text())["State"]["Status"] == "exited"
@@ -569,7 +577,11 @@ def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tm
         tty.send(b"stop")
         tty.wait_for("Filter: stop", "Stopped", "Open web UI", frame=True, timeout=3)
         tty.click("Open web UI")
-        tty.wait_for("Start stopped and open the Control UI?", "▸ Cancel", frame=True)
+        tty.wait_for(
+            "Start stopped · Docker · recorded and open the Control UI?",
+            "▸ Cancel",
+            frame=True,
+        )
         tty.send(b"\x1b")
         tty.wait_for("Filter: stop", "Cancelled.", "Stopped", frame=True)
         assert not (tmp_path / "attempted").exists()
@@ -719,3 +731,19 @@ def test_custom_control_ui_path_on_local_listener(
         ]
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
+
+
+def test_restore_needs_visible_machine_and_installed_release(unhealthy_web_ui):
+    asb, docker, state = unhealthy_web_ui
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, group="oc", width=80, height=8
+    ) as tty:
+        tty.wait_for("Resize", "[Esc] Cancel", frame=True, timeout=3)
+        tty.send(b"\t\r")
+        termios.tcsetwinsize(tty.master, (18, 80))
+        tty.wait_for(
+            "stopped · Docker · recorded", "2026.11.12", "Restore gateway", frame=True
+        )
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == 0
+    assert json.loads(state.read_text())["failed_gateway"]

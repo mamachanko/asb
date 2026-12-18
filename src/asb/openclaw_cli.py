@@ -665,7 +665,8 @@ def open_gateway(
         stopped = power in ("exited", "created", "off")
         if stopped:
             if not start and not machine_cli.confirm_machine_start(
-                f"Start {record.name} and open the {title}?", "Start and connect"
+                f"Start {MachineChoice(record).label} and open the {title}?",
+                "Start and connect",
             ):
                 return None
             with inventory.locked_record(record, "start") as current:
@@ -689,7 +690,9 @@ def _prepare_gateway(
 ) -> bool:
     try:
         with interactive_screen() if supports_interactive_screen() else nullcontext():
-            action = choose_gateway_action(record.name, title, availability, status)
+            action = choose_gateway_action(
+                MachineChoice(record).label, title, availability, status
+            )
             if action is None:
                 return False
             if action == "recheck":

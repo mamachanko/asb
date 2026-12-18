@@ -71,7 +71,7 @@ def test_tui_asks_before_start_and_checks_the_started_gateway(docker_tui):
     tui, docker, state = docker_tui
     stop_machine(state)
     with tui(docker.name, term="dumb") as terminal:
-        terminal.wait_for("Start stopped and open the terminal UI?")
+        terminal.wait_for("Start stopped · Docker · recorded and open the terminal UI?")
         terminal.send(b"y\r")
         terminal.wait_for("OpenClaw chat as agent")
         terminal.send(b"/fail\r")
@@ -104,7 +104,11 @@ def test_tui_installs_selected_release_then_enters_chat(ready_hetzner, tmp_path)
     )
     with asb.dashboard("tui", group="oc") as terminal:
         terminal.wait_for(
-            "Install OpenClaw on sandbox?", "▸ [Esc] Cancel", frame=True, timeout=4
+            "Install OpenClaw?",
+            "sandbox · Hetzner",
+            "▸ [Esc] Cancel",
+            frame=True,
+            timeout=4,
         )
         terminal.click("Install and connect")
         terminal.wait_for("Latest stable", "2026.11.12", frame=True)

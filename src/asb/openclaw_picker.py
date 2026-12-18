@@ -74,13 +74,21 @@ def confirm_start(machine: str) -> bool:
 
 
 def _menu(
-    title: str, choices: list[str], *, detail: str = "", cancel: str = "Cancel"
+    title: str,
+    choices: list[str],
+    *,
+    detail: str = "",
+    cancel: str = "Cancel",
+    target: str = "",
 ) -> int | None:
+    if target:
+        detail = f"{target}\n{detail}"
     if current_screen_fd() is not None:
         return choose_menu(
             title,
             choices,
             detail=detail.splitlines(),
+            require_detail=bool(target),
             cancel_label=cancel,
             cancel_on_row=cancel in choices,
         )
@@ -105,8 +113,9 @@ def choose_gateway_action(
 ) -> str | None:
     if availability == "absent":
         choice = _menu(
-            f"Install OpenClaw on {machine}?",
+            "Install OpenClaw?",
             ["Cancel", "Install and connect"],
+            target=machine,
             detail=f"Choose a release to install before opening the {title}.",
         )
         return "install" if choice == 1 else None
@@ -118,15 +127,17 @@ def choose_gateway_action(
             choices.append("Change release")
             detail = f"Resume {requested}"
         choice = _menu(
-            f"OpenClaw installation incomplete on {machine}",
+            "OpenClaw installation incomplete",
             choices,
+            target=machine,
             detail=f"{detail} before opening the {title}.",
         )
         return {1: "resume", 2: "change"}.get(choice)
     if availability == "unhealthy":
         choice = _menu(
-            f"Unhealthy gateway on {machine}",
+            "Unhealthy gateway",
             ["Cancel", "Restore gateway", "View gateway logs"],
+            target=machine,
             detail=(
                 f"{scrub_setup_detail(status.detail)}\n"
                 f"Restore OpenClaw {status.version} before opening the {title}."
@@ -139,8 +150,9 @@ def choose_gateway_action(
         else status.detail
     )
     choice = _menu(
-        f"Cannot open the {title} on {machine}",
+        f"Cannot open the {title}",
         ["Cancel", "Recheck"],
+        target=machine,
         detail=scrub_setup_detail(detail),
     )
     return "recheck" if choice == 1 else None
