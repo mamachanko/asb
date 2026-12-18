@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from terminal_fixtures import update_readiness
 from typer.testing import CliRunner
 
 from asb import machine
@@ -968,9 +969,14 @@ def test_missing_id_never_falls_back_to_replacement(
     original = docker.containers.pop(record.provider_id)
     replacement = {**original, "Id": "f" * 64}
     docker.containers[replacement["Id"]] = replacement
-    if not replaced_after_plan:
-        plan = machine.plan_deletion(inventory, record.name)
-        assert plan.state == "missing"
+    if replaced_after_plan:
+        docker.calls.clear()
+        with pytest.raises(machine.MachineError, match="Docker container changed"):
+            machine.delete_machine(inventory, plan)
+        assert record.path.exists()
+        assert deletion_effects(docker) == []
+    plan = machine.plan_deletion(inventory, record.name)
+    assert plan.state == "missing"
     assert plan.native_id == record.provider_id
     docker.calls.clear()
 
@@ -1216,6 +1222,58 @@ def test_delete_preserves_record_when_engine_changes_after_remove(
     with pytest.raises(machine.MachineError, match="recorded engine"):
         machine.delete_machine(inventory, plan)
     assert record.path.exists()
+    assert not docker.containers
+
+
+@pytest.mark.parametrize(
+    ("during", "expected"),
+    [("inspect", []), ("stop", ["stop"]), ("rm", ["stop", "rm"])],
+)
+def test_delete_preserves_replacement_during_docker_command(
+    inventory, docker, monkeypatch, during, expected
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+    replacement = json.loads(record.path.read_text())
+    replacement["provider_id"] = "e" * 64
+    inspections = 0
+
+    def replace_during_command(args, **kwargs):
+        nonlocal inspections
+        output = docker.run(args, **kwargs)
+        if args[3:5] == ["container", "inspect"]:
+            inspections += 1
+        if inspections >= 2 and args[3:5] == ["container", during]:
+            record.path.write_text(json.dumps(replacement))
+        return output
+
+    monkeypatch.setattr(machine, "_run", replace_during_command)
+    result = CliRunner().invoke(
+        app, ["machine", "--project", str(inventory.root), "delete", record.id, "--yes"]
+    )
+    assert result.exit_code == 1, result.output
+    assert "Selection changed" in result.stderr
+    assert [cmd[4] for cmd in deletion_effects(docker)] == expected
+    assert json.loads(record.path.read_text()) == replacement
+
+
+def test_delete_keeps_approval_for_readiness_update_during_stop(
+    inventory, docker, monkeypatch
+):
+    record = machine.create_machine(inventory, "sandbox", TARGET)
+
+    def update_during_stop(args, **kwargs):
+        output = docker.run(args, **kwargs)
+        if args[3:5] == ["container", "stop"]:
+            update_readiness(record, "failed")
+        return output
+
+    monkeypatch.setattr(machine, "_run", update_during_stop)
+    result = CliRunner().invoke(
+        app, ["machine", "--project", str(inventory.root), "delete", record.id, "--yes"]
+    )
+    assert result.exit_code == 0, result.output
+    assert [cmd[4] for cmd in deletion_effects(docker)] == ["stop", "rm"]
+    assert not record.path.exists()
     assert not docker.containers
 
 

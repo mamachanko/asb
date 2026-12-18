@@ -3457,6 +3457,76 @@ def test_hetzner_delete_forgets_missing_resources_with_the_verified_token(
     assert cloud_file.read_bytes() == before
 
 
+@pytest.mark.parametrize(("before", "after"), [("running", "off"), ("off", "running")])
+def test_hetzner_delete_rechecks_power_before_cleanup(ready_hetzner, before, after):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    cloud["servers"][0]["status"] = before
+    cloud_file.write_text(json.dumps(cloud))
+    with asb.dashboard("delete", machine_id, term="dumb") as terminal:
+        terminal.wait_for("Permanently delete sandbox")
+        cloud["servers"][0]["status"] = after
+        cloud_file.write_text(json.dumps(cloud))
+        terminal.send(b"y\n")
+        if after == "running":
+            terminal.wait_for("confirm deletion again")
+            assert terminal.process.wait(timeout=5) == 1
+            assert record.exists()
+            assert json.loads(cloud_file.read_text()) == cloud
+        else:
+            terminal.wait_for("Deleted sandbox", timeout=4)
+            assert terminal.process.wait(timeout=5) == 0
+            assert not record.exists()
+            assert json.loads(cloud_file.read_text())["servers"] == []
+
+
+def test_hetzner_delete_rechecks_inventory_after_destroy_plan(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    before = record.read_bytes()
+    with asb.dashboard("delete", machine_id, term="dumb") as terminal:
+        terminal.wait_for("Permanently delete sandbox")
+        cloud = json.loads(cloud_file.read_text())
+        cloud["mode"] = "replace-inventory-during-destroy-plan"
+        cloud_file.write_text(json.dumps(cloud))
+        terminal.send(b"y\n")
+        terminal.wait_for("Inventory identity changed.")
+        assert terminal.process.wait(timeout=5) == 1
+    assert record.read_bytes() == before
+    assert json.loads(cloud_file.read_text()) == cloud
+
+
+def test_hetzner_delete_refuses_restart_during_destroy_plan(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, _ = _deletion_paths(cloud_file, machine_id)
+    with asb.dashboard("delete", machine_id, term="dumb") as terminal:
+        terminal.wait_for("914 · running", "Permanently delete sandbox")
+        cloud = json.loads(cloud_file.read_text())
+        cloud["servers"][0]["status"] = "off"
+        cloud["mode"] = "start-during-destroy-plan"
+        cloud_file.write_text(json.dumps(cloud))
+        terminal.send(b"y\n")
+        terminal.wait_for("Record preserved", "confirm deletion again")
+        assert terminal.process.wait(timeout=5) == 1
+    cloud["servers"][0]["status"] = "running"
+    assert json.loads(cloud_file.read_text()) == cloud
+    assert record.exists()
+
+
+def test_hetzner_delete_preserves_replaced_inventory_during_apply(ready_hetzner):
+    asb, cloud_file, _, machine_id = ready_hetzner
+    record, tofu = _deletion_paths(cloud_file, machine_id)
+    cloud = json.loads(cloud_file.read_text())
+    cloud["mode"] = "replace-inventory-during-apply"
+    cloud_file.write_text(json.dumps(cloud))
+    code, stdout, stderr = asb("delete", machine_id, "--yes")
+    assert code == 1, stdout + stderr
+    assert "Inventory identity changed" in stderr
+    assert record.exists() and (tofu / "terraform.tfstate").exists()
+    assert json.loads(cloud_file.read_text())["servers"] == []
+
+
 def test_hetzner_delete_rechecks_firewall_after_interactive_confirmation(ready_hetzner):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, _ = _deletion_paths(cloud_file, machine_id)

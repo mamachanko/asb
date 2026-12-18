@@ -32,6 +32,10 @@ The stable identifier ASB assigns to a **Machine** in the **Local inventory**.
 
 A command ASB suggests to continue work on a selected **Machine**. The original **Local inventory ID** and **Machine ID** identify its target even if another machine later takes its name.
 
+**Deletion approval**
+
+Permission to erase one **Machine** in its original **Local inventory**, including the provider resources and effects covered by the operator's choice.
+
 **Provider ID**
 
 The identifier Docker assigns to a container or Hetzner assigns to a server. A **Machine** awaiting allocation can have a **Machine ID** before it has a **Provider ID**.
