@@ -326,3 +326,23 @@ def ready_hetzner(tmp_path, subprocess_cloud):
     machine_id = cloud["servers"][0]["labels"]["dev.asb.machine"]
     assert "Agent environment ready" in transcript
     return asb, cloud_file, tmp_path / "guest.json", machine_id
+
+
+@pytest.fixture(params=["machine", "inventory"])
+def replace_target(request):
+    """Replace the selected machine or the project that owns it."""
+
+    def replace(record):
+        replacement = "f" * 32
+        if request.param == "machine":
+            data = json.loads(record.path.read_text())
+            record.path.unlink()
+            record.path.with_name(f"{replacement}.json").write_text(
+                json.dumps({**data, "id": replacement})
+            )
+        else:
+            (record.root / ".asb/inventory.json").write_text(
+                json.dumps({"id": replacement, "version": 1})
+            )
+
+    return replace

@@ -132,23 +132,12 @@ def test_tui_selects_the_only_eligible_hetzner_guest(ready_hetzner):
         assert termios.tcgetattr(terminal.master) == mode
 
 
-@pytest.mark.parametrize("change", ["machine", "inventory"])
-def test_tui_does_not_start_a_replacement_after_consent(docker_tui, change):
+def test_tui_does_not_start_a_replacement_after_consent(docker_tui, replace_target):
     tui, docker, state = docker_tui
     stop_machine(state)
     with tui(docker.name) as terminal:
         terminal.wait_for("Start stopped", "▸ Cancel", frame=True)
-        record = json.loads(docker.path.read_text())
-        replacement_id = "f" * 32
-        if change == "machine":
-            docker.path.unlink()
-            record["id"] = replacement_id
-            path = docker.path.with_name(f"{replacement_id}.json")
-            path.write_text(json.dumps(record))
-        else:
-            (docker.root / ".asb/inventory.json").write_text(
-                json.dumps({"id": replacement_id, "version": 1})
-            )
+        replace_target(docker)
         terminal.click("Start and connect")
         terminal.wait_for("changed")
         assert terminal.process.wait(timeout=5) == 1

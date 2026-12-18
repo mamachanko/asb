@@ -448,22 +448,11 @@ def test_ui_stops_when_recovery_fails(unhealthy_web_ui, tmp_path):
     assert not (tmp_path / "attempted").exists()
 
 
-@pytest.mark.parametrize("change", ["machine", "inventory"])
-def test_ui_wont_restore_on_a_replacement(unhealthy_web_ui, tmp_path, change):
+def test_ui_wont_restore_on_a_replacement(unhealthy_web_ui, tmp_path, replace_target):
     asb, docker, state = unhealthy_web_ui
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
         tty.wait_for("Restore gateway", frame=True)
-        replacement = "f" * 32
-        if change == "machine":
-            record = json.loads(docker.path.read_text())
-            docker.path.unlink()
-            docker.path.with_name(f"{replacement}.json").write_text(
-                json.dumps({**record, "id": replacement})
-            )
-        else:
-            (docker.root / ".asb/inventory.json").write_text(
-                json.dumps({"id": replacement, "version": 1})
-            )
+        replace_target(docker)
         tty.click("Restore gateway")
         tty.wait_for("changed")
         assert tty.process.wait(timeout=4) == 1
