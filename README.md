@@ -135,6 +135,14 @@ ASB sends one short request through the gateway and checks that the selected loc
 
 If activation fails, ASB undoes its unchanged settings, keeps the service and verified files for retry and checks gateway health. If someone changed the provider or another agent now uses it, inspect the configuration and the suggested gateway logs before retrying.
 
+### Read local model logs
+
+Use `asb oc local-model logs sandbox` for the starter model’s last 100 service entries, even if startup or activation failed. For gateway output, use `asb oc logs sandbox`.
+
+Run `asb openclaw --project PATH local-model logs --follow` in a terminal to choose a machine and watch for new entries. Press Ctrl+C to stop following. Scripts must supply a name or ID. Pass `--start` to allow starting a stopped machine.
+
+ASB checks the managed runit service on Docker or systemd user unit on Hetzner before reading logs. If setup stopped before the service was created, there are no service logs yet.
+
 ### Chat in the terminal
 
 Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive terminal. Use a recorded name or machine ID. To choose a machine in another project, run `asb oc -p PATH tui`. ASB uses the gateway logs picker and skips it when all checks succeed and just one machine is eligible.

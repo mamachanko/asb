@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable
 from importlib.resources import files
 
+from asb.local_model import guest_program
 from asb.machine import MachineRecord, run_machine_command
 
 
@@ -14,10 +15,15 @@ def read_logs(
     record: MachineRecord,
     *,
     follow: bool,
+    model: bool = False,
     start: bool = False,
     connected: Callable[[], None] | None = None,
 ) -> int:
-    program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
+    program = (
+        guest_program()
+        if model
+        else files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
+    )
     argv = ("python3", "-c", program, "logs", record.backend)
     if follow and connected is not None:
         argv += ("--notify-ready",)

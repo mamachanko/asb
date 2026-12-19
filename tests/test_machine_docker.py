@@ -632,9 +632,9 @@ def disposable_machine(request, installed_asb, tmp_path):
             timeout=timeout,
         )
 
-    def follow_logs():
+    def follow_logs(*group):
         with subprocess.Popen(
-            [str(installed_asb), "openclaw", "logs", name, "--follow"],
+            [str(installed_asb), "openclaw", *group, "logs", name, "--follow"],
             cwd=project,
             stdout=subprocess.PIPE,
             start_new_session=True,
@@ -947,6 +947,10 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
             ]
 
         check_starter_model()
+        recent = shell("tail -n 10 services/asb-local-model/log/main/current")
+        logs = cli("oc", "local-model", "logs", name)
+        assert recent and recent in logs.stdout
+        follow_logs("local-model")
         restart()
         wait_healthy()
         check_starter_model()

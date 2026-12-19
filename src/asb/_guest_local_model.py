@@ -8,11 +8,15 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import NamedTuple
 
@@ -378,6 +382,11 @@ SERVER_ARGS = [
     "--jinja",
     "--no-ui",
 ]
+SYSTEMD_UNIT = (
+    "[Unit]\nDescription=ASB local model\n\n[Service]\n"
+    f"ExecStart={shlex.join(SERVER_ARGS)}\n"
+    "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+)
 RUN_SCRIPTS = {
     "run": f"#!/bin/sh\nexec 2>&1\nexec {shlex.join(SERVER_ARGS)}\n",
     "log/run": "#!/bin/sh\nexec /usr/bin/svlogd -tt main\n",
@@ -434,12 +443,43 @@ def check_listener(backend: str) -> str | None:
     return pid
 
 
-def check_runit() -> None:
-    conflict = ModelError("Cannot verify ownership of the local model runit service.")
+def check_service_owner() -> None:
     arch = run("/usr/bin/uname", "-m")
     if arch not in ARCHIVES:
-        raise conflict
+        raise ModelError("Cannot verify ownership of the local model service.")
     check_owner(owner_record(ARCHIVES[arch][-1]))
+
+
+def check_systemd() -> None:
+    check_service_owner()
+    conflict = ModelError("Cannot verify ownership of the local model systemd unit.")
+    if (
+        UNIT.is_symlink()
+        or not UNIT.is_file()
+        or UNIT.resolve() != UNIT
+        or UNIT.read_bytes() != SYSTEMD_UNIT.encode()
+    ):
+        raise conflict
+    state = run(
+        "/usr/bin/systemctl",
+        "--user",
+        "show",
+        "--all",
+        "-p",
+        "FragmentPath,DropInPaths",
+        UNIT.name,
+    )
+    properties = dict(line.split("=", 1) for line in state.splitlines())
+    if (
+        properties.get("FragmentPath") != str(UNIT)
+        or properties.get("DropInPaths") != ""
+    ):
+        raise conflict
+
+
+def check_runit() -> None:
+    check_service_owner()
+    conflict = ModelError("Cannot verify ownership of the local model runit service.")
     for path in (RUNIT.parent, RUNIT, RUNIT / "log", RUNIT / "log/main"):
         if path.is_symlink() or not path.is_dir():
             raise conflict
@@ -541,6 +581,114 @@ def verify_service(backend: str) -> None:
         raise ModelError("The starter model did not return text.")
     if check_listener(backend) != pid:
         raise ModelError("Starter model listener changed during verification.")
+
+
+def runit_logs(follow: bool):
+    current = RUNIT / "log/main/current"
+    first = True
+    while True:
+        check_runit()
+        with os.fdopen(
+            os.open(current, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+            errors="replace",
+        ) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ModelError("Cannot verify ownership of the local model logs.")
+            yield from deque(stream, maxlen=100) if first else stream
+            if not follow:
+                return
+            first = False
+            # svlogd rotates by renaming current. Recheck before each new file.
+            while True:
+                time.sleep(0.25)
+                yield from stream
+                if not os.path.samestat(info, current.lstat()):
+                    break
+
+
+def systemd_logs(follow: bool):
+    check_systemd()
+    unit = UNIT.stat()
+    command = [
+        "/usr/bin/journalctl",
+        "--user",
+        "-u",
+        UNIT.name,
+        "--since",
+        f"@{unit.st_ctime:.6f}",
+        "-n",
+        "100",
+        "--no-pager",
+        "--quiet",
+    ]
+    if follow:
+        command.append("--follow")
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        errors="replace",
+    ) as journal:
+        try:
+            for line in journal.stdout:
+                if follow and UNIT.lstat().st_ctime_ns != unit.st_ctime_ns:
+                    raise ModelError("The local model systemd unit changed.")
+                yield line
+            if journal.wait():
+                raise ModelError("Cannot read the local model service journal.")
+        finally:
+            if journal.poll() is None:
+                journal.kill()
+
+
+def log_secrets(data):
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(value, str) and key.lower().endswith(
+                ("token", "apikey", "password", "secret")
+            ):
+                if value:
+                    yield value
+            else:
+                yield from log_secrets(value)
+    elif isinstance(data, list):
+        for value in data:
+            yield from log_secrets(value)
+
+
+def read_logs(backend: str, *options: str) -> None:
+    try:
+        if not os.path.lexists(RUNIT if backend == "docker" else UNIT):
+            raise ModelError("No ASB local model service is installed.")
+        secrets = sorted(set(log_secrets(read_config())), key=len, reverse=True)
+        follow = "--follow" in options
+        if follow:
+
+            def watch_disconnect():
+                if not os.read(0, 1):
+                    os.kill(os.getpid(), signal.SIGINT)
+
+            threading.Thread(target=watch_disconnect, daemon=True).start()
+        if "--notify-ready" in options:
+            sys.stdout.buffer.write(b"\0")
+            sys.stdout.buffer.flush()
+        entries = runit_logs if backend == "docker" else systemd_logs
+        pending = ""
+        for chunk in entries(follow):
+            # A credential may span writes to svlogd's current file.
+            line = pending + chunk
+            if follow and not line.endswith("\n"):
+                pending = line
+                continue
+            pending = ""
+            for secret in secrets:
+                line = line.replace(secret, "[redacted]")
+            print(line, end="", flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ModelError("Cannot read verified local model service logs.") from error
 
 
 ACTIVATION = ROOT / "activation.json"
@@ -743,7 +891,12 @@ def install(backend: str) -> None:
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        install(sys.argv[1])
+        if sys.argv[1] == "logs":
+            read_logs(*sys.argv[2:])
+        else:
+            install(sys.argv[1])
+    except KeyboardInterrupt:
+        sys.exit(130)
     except ModelError as error:
         print(error, file=sys.stderr)
         sys.exit(1)

@@ -762,10 +762,11 @@ def _logs(
     selector: str | None = None,
     start: bool = False,
     follow: bool = False,
+    *,
+    model: bool = False,
 ) -> None:
-    _with_machine(
-        ctx, picker, selector, start, partial(show_logs, follow=follow), interface=False
-    )
+    action = partial(show_logs, follow=follow, model=model)
+    _with_machine(ctx, picker, selector, start, action, interface=False)
 
 
 def _with_machine(
@@ -807,10 +808,15 @@ def show_logs(
     *,
     follow: bool = False,
     start: bool = False,
+    model: bool = False,
 ) -> int | None:
+    service = "local model" if model else "gateway"
+
     def stream(start: bool) -> int:
-        with waiting(f"Fetching gateway logs from {record.name}…") as stop:
-            return read_logs(record, follow=follow, start=start, connected=stop)
+        with waiting(f"Fetching {service} logs from {record.name}…") as stop:
+            return read_logs(
+                record, follow=follow, start=start, connected=stop, model=model
+            )
 
     try:
         return stream(start)
@@ -819,10 +825,11 @@ def show_logs(
             raise
     if not machine_cli._terminal():
         options = ("--follow",) if follow else ()
-        retry = recovery_command(record, "logs", "--start", *options)
+        command = local_model_command if model else recovery_command
+        retry = command(record, "logs", "--start", *options)
         raise MachineError(f"{record.name} is stopped. To start it, run: {retry}")
     if not machine_cli.confirm_machine_start(
-        f"Start {record.name} and read gateway logs?", "Start and read logs"
+        f"Start {record.name} and read {service} logs?", "Start and read logs"
     ):
         return None
     return stream(True)
@@ -976,3 +983,27 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
         return 0
     typer.echo(f"{record.name} starter model files prepared. Inference is not active.")
     return 0
+
+
+@local_model_app.command("logs", cls=HelpCommand)
+def local_model_logs(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+    follow: Annotated[
+        bool,
+        typer.Option("-f", "--follow", help="Stream new entries until interrupted."),
+    ] = False,
+) -> None:
+    """Show recent starter model service logs, even after a failed setup.
+
+    Omit the machine name or ID in a terminal to choose one. Press Ctrl+C to
+    stop following. Use openclaw logs for the gateway.
+    """
+    picker = MachinePicker("Local model logs", "View logs")
+    try:
+        _logs(ctx, picker, selector, start, follow, model=True)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)

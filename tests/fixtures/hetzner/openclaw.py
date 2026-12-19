@@ -177,6 +177,9 @@ def simulate(args, **options):
         return "yes"
     if command == "/usr/bin/systemctl" and "show" in args:
         if "asb-local-model.service" in args:
+            model = unit.with_name("asb-local-model.service")
+            if model.exists():
+                return f"FragmentPath={model}\nDropInPaths=\nActiveState=failed"
             return ""
         if (home / "vendor-unit").exists():
             return "FragmentPath=/usr/lib/systemd/user/openclaw-gateway.service"
