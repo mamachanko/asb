@@ -1,13 +1,14 @@
 """Guided OpenClaw release choices in full-screen and text terminals."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from queue import Empty, Queue
-from threading import Thread
+from threading import Lock, Thread
 
 import typer
 from rich.text import Text
 
-from asb._guest_openclaw import InstallState, exact_release
+from asb._guest_openclaw import exact_release
 from asb.create_runtime import choose_menu, prompt_value
 from asb.machine import (
     Inventory,
@@ -22,11 +23,12 @@ from asb.openclaw import (
     gateway_availability,
     gateway_status,
 )
-from asb.openclaw_releases import suggested_releases
+from asb.openclaw_recovery import RecoveryAssessment, select_release
+from asb.openclaw_releases import resolve_tag, suggested_releases
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import clear_screen_input, current_screen_fd
 from asb.theme import GOOD
-from asb.waiting import waiting
+from asb.waiting import WaitIndicator, waiting
 
 
 def gateway_ready(fd: int, machine: str, detail: str) -> str:
@@ -120,10 +122,9 @@ def choose_gateway_action(
         )
         return "install" if choice == 1 else None
     if availability == "interrupted":
-        assert status.interrupted is not None
         choices = ["Cancel", "Resume installation"]
         detail = "Choose a release"
-        if requested := status.interrupted.requested:
+        if requested := status.recovery.installation.requested:
             choices.append("Change release")
             detail = f"Resume {requested}"
         choice = _menu(
@@ -250,10 +251,13 @@ def _manual_release() -> str | None:
 
 @dataclass(frozen=True)
 class RecoveryChoice(MachineChoice):
-    expected: InstallState | None = None
+    expected: RecoveryAssessment | None = None
+    version: str | None = None
 
 
-def _recovery_row(record: MachineRecord, version: str | None) -> RecoveryChoice:
+def _recovery_row(
+    record: MachineRecord, version: str | None, lookup: Callable[[str], str]
+) -> RecoveryChoice:
     try:
         state = observe_machine(record)
         status = gateway_status(record, state)
@@ -268,24 +272,39 @@ def _recovery_row(record: MachineRecord, version: str | None) -> RecoveryChoice:
         return RecoveryChoice(record, "Stopped · Start and inspect")
     if availability == "busy":
         return RecoveryChoice(record, unavailable="Busy · Installation running")
-    if availability == "interrupted":
-        assert status.interrupted
-        saved = status.interrupted.requested
-        requested = saved or version or "Choose release"
-        if saved and version and exact_release(version) and version != saved:
-            requested = f"{saved} → {version}"
+    recovery = status.recovery
+    if recovery.recoverable or availability == "healthy":
+        try:
+            choice = select_release(recovery.installation, version, lookup)
+        except MachineError as error:
+            return RecoveryChoice(record, unavailable=str(error), failed=True)
+        if choice.conflicts_with:
+            return RecoveryChoice(
+                record,
+                unavailable=(
+                    f"Installed {choice.conflicts_with} · Cannot use {choice.version}"
+                ),
+            )
+        if availability == "healthy":
+            return RecoveryChoice(record, unavailable=f"Healthy · {status.version}")
+        if recovery.action == "restore":
+            return RecoveryChoice(
+                record,
+                f"Restore gateway · {choice.version}",
+                expected=recovery,
+                version=choice.version,
+            )
+        saved = recovery.installation.requested
+        requested = choice.version or "Choose release"
+        if saved and choice.version != saved:
+            requested = f"{saved} → {choice.version}"
         return RecoveryChoice(
             record,
             f"Resume installation · {requested}",
-            expected=status.recovery,
-            alternative="Change release" if saved or version else "",
+            expected=recovery,
+            version=choice.version,
+            alternative="Change release" if choice.version else "",
         )
-    if availability == "unhealthy":
-        return RecoveryChoice(
-            record, f"Restore gateway · {status.version}", expected=status.recovery
-        )
-    if availability == "healthy":
-        return RecoveryChoice(record, unavailable=f"Healthy · {status.version}")
     if availability == "absent":
         return RecoveryChoice(record, unavailable="Not installed")
     return RecoveryChoice(
@@ -299,7 +318,7 @@ class RecoveryPicker:
     def __init__(self, inventory: Inventory, picker: MachinePicker):
         self.inventory = inventory
         self.rows: dict[str, RecoveryChoice] = {}
-        self.results: Queue[RecoveryChoice]
+        self.results: Queue[RecoveryChoice | WaitIndicator | None]
         self.picker = picker
         picker.poll = self.poll
         picker.require_detail = True
@@ -308,10 +327,30 @@ class RecoveryPicker:
     def load(self) -> list[MachineChoice]:
         # Each refresh owns a fresh queue. Late replies cannot overwrite it.
         self.results = results = Queue()
+        self.picker.activity = None
         version = self.version
         pending: Queue[MachineRecord] = Queue()
         self.rows.clear()
         errors = []
+        # A scan shares one tag result. Saved requests never wait for npm.
+        lock = Lock()
+        resolved: str | MachineError | None = None
+
+        def lookup(tag: str) -> str:
+            nonlocal resolved
+            with lock:
+                if resolved is None:
+                    results.put(WaitIndicator(f"Resolving OpenClaw {tag} on npm…"))
+                    try:
+                        resolved = resolve_tag(tag)
+                    except MachineError as error:
+                        resolved = error
+                    finally:
+                        results.put(None)
+                if isinstance(resolved, MachineError):
+                    raise MachineError(str(resolved))
+                return resolved
+
         for record in self.inventory.records(errors=errors):
             if record.inventory_id != self.picker.inventory_id:
                 self.rows[record.id] = RecoveryChoice(
@@ -333,7 +372,7 @@ class RecoveryPicker:
                     record = pending.get_nowait()
                 except Empty:
                     return
-                results.put(_recovery_row(record, version))
+                results.put(_recovery_row(record, version, lookup))
 
         for _ in range(min(pending.qsize(), 8)):
             Thread(target=check, daemon=True).start()
@@ -345,11 +384,14 @@ class RecoveryPicker:
                 row = self.results.get_nowait()
             except Empty:
                 return list(self.rows.values())
-            self.rows[row.key] = row
+            if isinstance(row, RecoveryChoice):
+                self.rows[row.key] = row
+            else:
+                self.picker.activity = row
 
     def pick(
         self, *, changed: bool, visual: bool, version: str | None
-    ) -> tuple[MachineRecord, InstallState | None]:
+    ) -> tuple[MachineRecord, RecoveryAssessment | None]:
         self.version = version
         record = self.picker.pick(
             self.inventory,
@@ -363,10 +405,8 @@ class RecoveryPicker:
             raise typer.Exit()
         return record, self.rows[record.id].expected
 
-    def choose_version(
-        self, record: MachineRecord, expected: InstallState
-    ) -> str | None:
-        legacy = not expected.version and not expected.requested
-        if self.picker.chose_alternative or (legacy and not self.version):
+    def choose_version(self, record: MachineRecord) -> str:
+        release = self.rows[record.id].version
+        if self.picker.chose_alternative or release is None:
             return choose_release(record.name, back=True)
-        return self.version
+        return release

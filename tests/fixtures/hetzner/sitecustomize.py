@@ -17,6 +17,12 @@ root = Path(os.environ["ASB_HETZNER_FIXTURE"])
 def simulate_provider(req, *, timeout):
     assert timeout > 0
     if req.full_url == "https://registry.npmjs.org/openclaw":
+        with (root / "npm-requests").open("a") as stream:
+            print(req.full_url, file=stream)
+        for _ in range(160):
+            if not (root / "hold-npm").exists():
+                break
+            time.sleep(0.05)
         catalogue = root / "npm.json"
         if not catalogue.exists():
             raise OSError("offline")

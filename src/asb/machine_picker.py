@@ -27,6 +27,7 @@ from asb.terminal_ui import (
     supports_interactive_screen,
 )
 from asb.theme import DANGER, GOOD, INK, WARN, button, heading, hints
+from asb.waiting import WaitIndicator
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class MachinePicker:
     poll: LoadChoices | None = None
     chose_alternative: bool = False
     empty: str = ""
+    activity: WaitIndicator | None = None
 
     def pick(
         self,
@@ -218,10 +220,24 @@ class MachinePicker:
             )
             lines.append(Text(hint, WARN))
         if pending:
-            lines.append(Text(f"Pending: {pending} · Checking machines…"))
+            activity = self.activity.render() if self.activity else None
+            lines.append(
+                Text.assemble(
+                    f"Pending: {pending} · ", activity or "Checking machines…"
+                )
+            )
         if failed:
             lines.append(Text(f"Could not check {failed} · [A] Show reasons", WARN))
-        count = max(1, size.lines - len(lines) - 5)
+        space = size.lines - len(lines) - 5
+        split_reason = (
+            self.require_detail
+            and space >= 2
+            and selected >= 0
+            and rows[selected].record is not None
+            and bool(rows[selected].unavailable)
+            and cell_len(rows[selected].label) + 2 > size.columns
+        )
+        count = max(1, space - int(split_reason))
         first = min(max(0, selected - count // 2), max(0, len(rows) - count))
         hits = {}
         blocked = set()
@@ -237,12 +253,16 @@ class MachinePicker:
                 marker = "▸ " if active else "  "
                 lines.append(Text(f"{marker}Resize terminal · {row.label}", WARN))
                 continue
+            label = row.identity if active and split_reason else row.label
             line = Text(
-                ("▸ " if active else "  ") + " ".join(row.label.splitlines()),
+                ("▸ " if active else "  ") + " ".join(label.splitlines()),
                 style=WARN if row.unavailable else GOOD if active else INK,
             )
             lines.append(line)
             hits[len(lines)] = (line.cell_len, index)
+            if active and split_reason:
+                reason = " ".join(row.unavailable.splitlines())
+                lines.append(Text(f"  {reason}", WARN))
         if not rows and not pending:
             if failed and not self.query:
                 lines.append(Text("Checks incomplete. Retry to check again."))

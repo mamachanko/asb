@@ -1777,9 +1777,9 @@ def _check_readiness(
             )
         else:
             typer.echo(f"{record.name} has failed readiness checks.", err=True)
-        runtime = diagnosis.openclaw
-        if runtime and (runtime.interrupted or runtime.gateway == "unhealthy"):
-            if runtime.gateway == "unhealthy":
+        recovery = diagnosis.openclaw.recovery if diagnosis.openclaw else None
+        if recovery and recovery.recoverable:
+            if recovery.action == "restore":
                 logs = recovery_command(record, "logs")
                 typer.echo(f"Inspect OpenClaw logs with: {logs}", err=True)
             command = recovery_command(record, "install", "--resume")

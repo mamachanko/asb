@@ -34,10 +34,10 @@ from asb.openclaw import (
     check_gateway,
     gateway_availability,
     inspect_install,
-    inspect_recovery,
+    inspect_release,
     install_openclaw,
     openclaw_session,
-    probe_gateway,
+    recheck_installation,
     run_tui,
     start_for_install,
 )
@@ -50,6 +50,7 @@ from asb.openclaw_picker import (
     gateway_ready,
     retry_release,
 )
+from asb.openclaw_recovery import RecoveryAssessment, select_release
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
 from asb.task_menu import BackToMenu, Task, run_tasks
@@ -307,7 +308,7 @@ def _install(
                 inventory = Inventory(selected.root)
                 try:
                     choice = (
-                        recovery.choose_version(selected, expected)
+                        recovery.choose_version(selected)
                         if recovery and expected
                         else version
                     )
@@ -336,7 +337,6 @@ def _install(
                         raise
                     changed = True
                     start = False
-                    version = None
                 except typer.Exit as exit:
                     if exit.exit_code or picker.selected_id is None:
                         raise
@@ -407,10 +407,12 @@ def _install_selected(
     inventory = Inventory(record.root)
     expected = runtime.recovery
     resume = action != "install"
-    if resume and expected is None:
+    if resume and not expected.recoverable:
         raise SelectionChanged("OpenClaw recovery changed.")
+    if not resume and expected.action != "install":
+        raise SelectionChanged("OpenClaw installation changed.")
     version = None
-    if action in ("install", "change") or expected == InstallState():
+    if action == "change" or expected.installation == InstallState():
         version = choose_release(record.name, back=True)
     with inventory.locked_record(record, INSTALL_OPERATION) as current:
         return _install_on(
@@ -421,7 +423,6 @@ def _install_selected(
             guided=True,
             verbose=False,
             resume=resume,
-            expect_absent=not resume,
             expected=expected,
         )
 
@@ -449,8 +450,7 @@ def _install_on(
     verbose: bool,
     resume: bool,
     back: bool = False,
-    expected: InstallState | None = None,
-    expect_absent: bool = False,
+    expected: RecoveryAssessment | None = None,
 ) -> str:
     visual = current_screen_fd() is not None
     if machine_cli._terminal():
@@ -468,10 +468,23 @@ def _install_on(
         mode = ("--resume",) if resume else ()
         return recovery_command(record, "install", *mode, *release, *power)
 
+    def lookup(tag: str) -> str:
+        try:
+            with waiting(f"Resolving OpenClaw {tag} on npm…"):
+                return resolve_tag(tag)
+        except MachineError as error:
+            raise MachineError(
+                f"{error} Supply an exact release with --version.\nRetry: {retry()}"
+            ) from error
+
+    def recheck(evidence: InstallState | RecoveryAssessment):
+        with waiting("Rechecking the machine and OpenClaw release…"):
+            return recheck_installation(inventory, record, evidence)
+
     try:
         with waiting(f"Checking power for {record.name}…"):
             state = observe_machine(record)
-        if (expected or expect_absent) and state != "running":
+        if expected and state != "running":
             raise SelectionChanged("Machine power changed.")
         stopped = state in ("exited", "created", "off")
         if stopped:
@@ -505,72 +518,65 @@ def _install_on(
                 raise MachineError(
                     "The recorded guest must be running to install OpenClaw."
                 )
-            if expected:
-                status = probe_gateway(session)
-                if status.recovery != expected:
-                    raise SelectionChanged("OpenClaw recovery changed.")
-            else:
-                status = inspect_recovery(session) if resume else None
-            if status:
-                if status.installed is False:
+            evidence = inspect_release(
+                session,
+                resume=resume,
+                expected=expected,
+                resolving_tag=version in TAGS,
+                choosing_release=version is None and guided,
+            )
+            already_healthy = False
+            if isinstance(evidence, RecoveryAssessment):
+                already_healthy = resume and evidence.condition == "healthy"
+                if resume and evidence.condition == "absent":
                     fresh = recovery_command(
                         record, "install", *(("--version", version) if version else ())
                     )
                     raise MachineError(
                         f"OpenClaw is not installed. For a fresh install, run: {fresh}"
                     )
-                installation = status.interrupted or InstallState(
-                    version=status.version
-                )
+                installation = evidence.installation
             else:
-                installation = inspect_install(session)
-                if expect_absent and (
-                    installation != InstallState()
-                    or probe_gateway(session).installed is not False
-                ):
-                    raise SelectionChanged("OpenClaw installation changed.")
-            installed = installation.version
+                installation = evidence
             progress.complete(stage)
-            if version in TAGS:
-                tag = version
-                if installation.requested:
-                    version = installation.requested
+            supplied = version
+            choice = select_release(installation, supplied, lookup)
+            version = choice.version
+            if supplied in TAGS:
+                if choice.resolved_tag:
+                    message = f"OpenClaw {supplied} resolved to {version}."
+                    session = recheck(evidence)
+                else:
                     message = (
-                        f"Resuming saved OpenClaw {version} without looking up {tag}. "
+                        f"Resuming saved OpenClaw {version} without looking up "
+                        f"{supplied}. "
                         "To change it, pass an exact release with --version."
                     )
-                else:
-                    try:
-                        with waiting(f"Resolving OpenClaw {tag} on npm…"):
-                            version = resolve_tag(tag)
-                    except MachineError as error:
-                        raise MachineError(
-                            f"{error} Supply an exact release with --version."
-                            f"\nRetry: {retry()}"
-                        ) from error
-                    message = f"OpenClaw {tag} resolved to {version}."
                 if visual:
                     progress.verified(message)
                 else:
                     typer.echo(message, err=True)
-            if installed and version and installed != version:
+            if choice.conflicts_with:
                 raise MachineError(
-                    f"OpenClaw {installed} is installed. Cannot change to {version}."
+                    f"OpenClaw {choice.conflicts_with} is installed. "
+                    f"Cannot change to {choice.version}."
                 )
-            if status and status.gateway == "healthy":
-                return f"OpenClaw {installed} is already healthy. No changes made."
-            if version is None:
-                if installed:
-                    version = installed
-                elif installation.requested:
-                    version = installation.requested
-                    if guided and not resume:
-                        version = retry_release(
-                            record.name, version, back=back, started=stopped
-                        )
-                elif guided:
+            if already_healthy:
+                inventory.require_unchanged(record)
+                return f"OpenClaw {choice.version} is already healthy. No changes made."
+            offer_retry = (
+                supplied is None and not resume and bool(installation.requested)
+            )
+            if guided and (offer_retry or version is None):
+                if version:
+                    version = retry_release(
+                        record.name, version, back=back, started=stopped
+                    )
+                else:
                     version = choose_release(record.name, back=back, started=stopped)
-                elif resume:
+                session = recheck(evidence)
+            if version is None:
+                if resume:
                     raise typer.BadParameter(
                         "There is no saved release. Pass --version with an exact "
                         "release, latest or beta to resume."
@@ -608,6 +614,7 @@ def _install_on(
                         version,
                         failure=f"{error}\nRetry: {retry()}",
                     )
+                    session = recheck(installation)
     except (KeyboardInterrupt, typer.Abort) as error:
         last_verified = (
             progress and progress.last_completed

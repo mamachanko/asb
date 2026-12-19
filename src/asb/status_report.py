@@ -223,10 +223,9 @@ def gateway_command(
     record: MachineRecord,
     runtime: OpenClawStatus,
 ) -> str | None:
-    if runtime.interrupted:
+    action = runtime.recovery.action
+    if action == "resume":
         return recovery_command(record, "install", "--resume")
-    if runtime.installed is False:
-        return recovery_command(record, "install")
-    if runtime.gateway == "unhealthy":
+    if action == "restore":
         return recovery_command(record, "logs")
-    return None
+    return recovery_command(record, action) if action else None
