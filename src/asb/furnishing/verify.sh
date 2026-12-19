@@ -3,7 +3,7 @@ fail() { printf '%s\n' "$1" >&2; return 1; }
 test "$(id -un)" = agent && test "$HOME" = /home/agent || fail 'Unexpected login.'
 test "$(type -t wt)" = function || fail 'Worktrunk Bash function is missing.'
 complete -p wt >/dev/null || fail 'Worktrunk Bash completion is missing.'
-wt --version | grep -Fxq 'wt v0.83.0' || fail 'Worktrunk pin differs.'
+wt --version | grep -Fxq 'wt v0.85.1' || fail 'Worktrunk pin differs.'
 declare -p PROMPT_COMMAND | grep -q _direnv_hook || fail 'direnv Bash hook is missing.'
 declare -F _completion_loader >/dev/null || fail 'Bash completion is missing.'
 infocmp xterm-kitty >/dev/null || fail 'kitty terminfo is missing.'

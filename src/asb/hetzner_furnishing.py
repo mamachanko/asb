@@ -50,14 +50,14 @@ _ASSETS = {
     ),
     "wt": (
         # renovate: datasource=github-releases depName=max-sixty/worktrunk
-        "0.83.0",
-        "max-sixty/worktrunk/releases/download/v0.83.0/worktrunk-{arch}"
+        "0.85.1",
+        "max-sixty/worktrunk/releases/download/v0.85.1/worktrunk-{arch}"
         "-unknown-linux-musl.tar.xz",
         "wt",
         ("x86_64", "aarch64"),
         (
-            "e0dd5e5eb365890ddc7b255183c227e441fbb7da04cab5b72e54fa80fd21818b",
-            "92c68827a18b037c608b7728bcf7ce1d594771ac814bec7412a35129f276d4ae",
+            "abda9cc2e5f1193d3634def3c4da0bddcfe00c5c223bd79824f3b4122c9b8122",
+            "359e36e01b95b9ae4d52fef8ecc53d91b628a4e133a231dc636c990dd20c25fb",
         ),
     ),
     "codex": (
