@@ -86,19 +86,91 @@ def default_agent(config: dict) -> dict:
     return agents[0]
 
 
-def check_selection(config: dict) -> None:
+def config_digest(config: dict) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def activation_record() -> dict | None:
+    if not os.path.lexists(ACTIVATION):
+        return None
+    conflict = ModelError("Cannot verify ownership of starter model activation.")
+    if ACTIVATION.is_symlink() or not ACTIVATION.is_file() or ROOT.is_symlink():
+        raise conflict
+    try:
+        record = json.loads(ACTIVATION.read_bytes(), object_pairs_hook=_unique)
+        if not isinstance(record["agent"], str) or not record["agent"]:
+            raise conflict
+        if set(record) == {"agent", "state"} and record["state"] == "active":
+            return record
+        if (
+            set(record) != {"agent", "state", "before", "after"}
+            or record["state"] != "pending"
+            or not all(
+                re.fullmatch("[0-9a-f]{64}", record[key]) for key in ("before", "after")
+            )
+        ):
+            raise conflict
+        return record
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise conflict from error
+
+
+def record_activation(previous: dict | None, record: dict) -> None:
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        staged = Path(temp) / ACTIVATION.name
+        staged.write_text(json.dumps(record))
+        if activation_record() != previous:
+            raise ModelError("Starter model activation changed. Review configuration.")
+        staged.replace(ACTIVATION)
+
+
+def selected_model(config: dict) -> str | None:
+    agent = default_agent(config)
+    defaults = config.get("agents", {}).get("defaults", {})
+    model = agent.get("model", defaults.get("model"))
+    if isinstance(model, dict):
+        model = model.get("primary")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise ValueError
+    return model
+
+
+def check_selection(config: dict) -> dict | None:
     try:
         agent = default_agent(config)
         defaults = config.get("agents", {}).get("defaults", {})
         providers = config.get("models", {}).get("providers", {})
         if not isinstance(defaults, dict) or not isinstance(providers, dict):
             raise ValueError
-        if any(name.strip().lower() == PROVIDER for name in providers):
+        names = [name for name in providers if name.strip().lower() == PROVIDER]
+        if record := activation_record():
+            if record["state"] == "pending":
+                digest = config_digest(config)
+                if digest != record["after"] and (
+                    digest != record["before"]
+                    or names
+                    or "model" in defaults
+                    or "model" in agent
+                ):
+                    raise ModelError(
+                        "Starter model activation is uncertain. Review configuration."
+                    )
+            if names and (names != [PROVIDER] or providers[PROVIDER] != LOCAL_PROVIDER):
+                raise ModelError(
+                    "The starter model provider changed. Review configuration."
+                )
+            if selected_model(config) == PRIMARY and not names:
+                raise ModelError(
+                    "Starter model provider missing. Review configuration."
+                )
+            return record
+        if names:
             raise ModelError("The starter model provider name is already in use.")
         if "model" in defaults or "model" in agent:
             raise ModelError(
                 "The default agent already selects a model. Kept its configuration."
             )
+        return None
     except (AttributeError, TypeError, ValueError) as error:
         raise ModelError("OpenClaw model selection is ambiguous.") from error
 
@@ -354,6 +426,7 @@ def prepare(lock_fd: int) -> None:
     if need_package:
         package.download(lock_fd)
     check_runtime(archive.path, arch, package)
+    print("asb:model-runtime-ready", flush=True)
     if need_weights:
         MODEL.download(lock_fd)
 
@@ -776,8 +849,10 @@ def discard_added(config: dict, original: dict, *keys: str) -> None:
         del config[key]
 
 
-def rollback(workload: gateway.Workload, original: dict) -> str:
+def rollback(workload: gateway.Workload, original: dict, pending: dict) -> str:
     try:
+        if activation_record() != pending:
+            raise ModelError("Activation ownership changed.")
         # Read again after the probe. Reversing just our two edits keeps later
         # changes, including an operator switching to a different primary.
         current = read_config()
@@ -811,28 +886,50 @@ def check_activation(backend: str, expected: dict, pid: str) -> None:
         raise ModelError("Starter model configuration or listener changed.")
 
 
-def activate(backend: str, workload: gateway.Workload, original: dict) -> None:
-    print("asb:model-activation", flush=True)
+def activate(
+    backend: str, workload: gateway.Workload, original: dict, record: dict | None
+) -> None:
+    print("asb:model-service-ready", flush=True)
     workload.preflight()
     if not workload.install_state().version:
         raise ModelError("Cannot verify the installed OpenClaw version.")
     workload.verify_gateway(workload.service_group())
-    agent_id = default_agent(original)["id"]
-    updated = copy.deepcopy(original)
-    providers = updated.setdefault("models", {}).setdefault("providers", {})
-    providers[PROVIDER] = LOCAL_PROVIDER
-    defaults = updated.setdefault("agents", {}).setdefault("defaults", {})
-    defaults["model"] = {"primary": PRIMARY}
     pid = check_listener(backend)
     if not pid:
         raise ModelError("Starter model listener disappeared before activation.")
-    with ACTIVATION.open("x") as receipt:
-        json.dump({"agent": agent_id}, receipt)
-    try:
-        replace_config(original, updated)
-    except (OSError, ModelError):
-        ACTIVATION.unlink()
-        raise
+    check_activation(backend, original, pid)
+    if activation_record() != record:
+        raise ModelError("Starter model activation changed. Review configuration.")
+
+    # A pending record brackets the atomic configuration replacement. Retry
+    # only a known side of that edit. Never select again after verification.
+    write = record is None or record.get("before") == config_digest(original)
+    if not write and selected_model(original) != PRIMARY:
+        print("asb:model-inactive", flush=True)
+        return
+    print("asb:model-activation", flush=True)
+    agent_id = default_agent(original)["id"]
+    updated = original
+    if write:
+        updated = copy.deepcopy(original)
+        providers = updated.setdefault("models", {}).setdefault("providers", {})
+        providers[PROVIDER] = LOCAL_PROVIDER
+        defaults = updated.setdefault("agents", {}).setdefault("defaults", {})
+        defaults["model"] = {"primary": PRIMARY}
+        pending = {
+            "agent": agent_id,
+            "state": "pending",
+            "before": config_digest(original),
+            "after": config_digest(updated),
+        }
+        record_activation(record, pending)
+        record = pending
+        try:
+            replace_config(original, updated)
+        except (OSError, ModelError):
+            if activation_record() == record:
+                ACTIVATION.unlink()
+            raise
     stage = "OpenClaw configuration validation"
     try:
         validate_config(workload)
@@ -842,8 +939,14 @@ def activate(backend: str, workload: gateway.Workload, original: dict) -> None:
         check_activation(backend, updated, pid)
         verify_route(workload, agent_id)
         check_activation(backend, updated, pid)
+        if record["state"] == "pending":
+            record_activation(record, {"agent": agent_id, "state": "active"})
     except ACTIVATION_ERRORS as error:
-        outcome = rollback(workload, original)
+        outcome = (
+            rollback(workload, original, record)
+            if write
+            else "Kept existing configuration."
+        )
         raise ModelError(
             f"{stage} failed. {outcome} Kept starter model service and files."
         ) from error
@@ -858,7 +961,7 @@ def install(backend: str) -> None:
         except BlockingIOError as error:
             raise ModelError("OpenClaw is busy. Wait and retry.") from error
         original = read_config()
-        check_selection(original)
+        installed = check_selection(original)
         workload = (
             gateway.RunitWorkload() if backend == "docker" else gateway.Workload()
         )
@@ -885,7 +988,7 @@ def install(backend: str) -> None:
                 raise ModelError(
                     "Could not start or verify the starter model service."
                 ) from error
-            activate(backend, workload, original)
+            activate(backend, workload, original, installed)
 
 
 if __name__ == "__main__":

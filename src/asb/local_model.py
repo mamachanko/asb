@@ -20,7 +20,14 @@ def guest_program() -> str:
     )
 
 
-def install_model(record: MachineRecord, progress: InstallProgress) -> None:
+DOWNLOADS = {
+    "asb:download:libgomp1.deb": "Downloading the OpenMP library",
+    "asb:download:llama-b13435.tar.gz": "Downloading llama.cpp b13435",
+    "asb:download:LFM2.5-1.2B-Instruct-Q4_K_M.gguf": "Downloading the starter model",
+}
+
+
+def install_model(record: MachineRecord, progress: InstallProgress) -> bool:
     stage = "Checking the default agent and local model files"
     progress.step(stage)
     session = openclaw_session(record)
@@ -30,7 +37,11 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> None:
     command = shlex.join(("/usr/bin/python3", "-c", program, record.backend))
     Inventory(record.root).recheck(record, require_unchanged=True)
 
+    verified = "Verified gateway health"
+    current = stage
+
     def event(line: str) -> None:
+        nonlocal verified, current
         if match := re.fullmatch(r"asb:memory:(\d{1,20}):(\d{1,20})", line):
             ram, swap = map(int, match.groups())
             progress.output(
@@ -41,22 +52,28 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> None:
                     "Warning: 4 GB RAM recommended. Use 2 GiB swap on small machines.",
                     immediate=True,
                 )
-        elif line == "asb:model-activation":
-            progress.output(
-                "Connecting the starter model and checking gateway routing",
-                immediate=True,
-            )
+        elif line == "asb:model-runtime-ready":
+            verified = "Verified llama.cpp runtime"
         elif line == "asb:model-service":
-            progress.output(
-                "Starting and verifying the starter model service", immediate=True
-            )
-        elif line == "asb:download:libgomp1.deb":
-            progress.output("Downloading the OpenMP library", immediate=True)
-        elif line == "asb:download:llama-b13435.tar.gz":
-            progress.output("Downloading llama.cpp b13435", immediate=True)
-        elif line == "asb:download:LFM2.5-1.2B-Instruct-Q4_K_M.gguf":
-            progress.output("Downloading the starter model", immediate=True)
+            verified = "Verified starter model files"
+            current = "Starting and verifying the starter model service"
+            progress.output(current, immediate=True)
+        elif line == "asb:model-service-ready":
+            verified = "Verified starter model service"
+            current = "Checking the default agent"
+        elif line == "asb:model-activation":
+            current = "Gateway routing verification"
+            progress.output(current, immediate=True)
+        elif line in DOWNLOADS:
+            current = DOWNLOADS[line]
+            progress.output(current, immediate=True)
 
-    result = session.run("agent", command, timeout=1800, output=event)
-    _stage_result(stage, result)
+    try:
+        result = session.run("agent", command, timeout=1800, output=event)
+    except MachineError as error:
+        raise MachineError(
+            f"{verified}. {current} interrupted. Guest work may continue. {error}"
+        ) from error
+    _stage_result(f"{verified}. {current}", result)
     progress.complete(stage)
+    return "asb:model-inactive" not in result.stdout.splitlines()

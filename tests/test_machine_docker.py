@@ -946,7 +946,20 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
                 "lfm1200"
             ]
 
-        check_starter_model()
+            return pid
+
+        pid = check_starter_model()
+        gateway_before = shell(snapshot)
+        cli("oc", "local-model", "install", target, timeout=360)
+        assert check_starter_model() == pid
+        assert shell(snapshot) == gateway_before
+
+        shell("sv -w 30 down /home/agent/services/asb-local-model")
+        assert not shell("ss -H -ltn 'sport = :8081'")
+        cli("oc", "local-model", "install", target, timeout=360)
+        assert check_starter_model() != pid
+        assert shell(snapshot) == gateway_before
+        assert status()["version"] == OPENCLAW_TEST_VERSION
         recent = shell("tail -n 10 services/asb-local-model/log/main/current")
         logs = cli("oc", "local-model", "logs", name)
         assert recent and recent in logs.stdout

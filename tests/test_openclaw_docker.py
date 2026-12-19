@@ -805,3 +805,108 @@ def test_activation_rechecks_gateway_before_edit(tmp_path, docker_model, change)
         initial["agents"] = {"defaults": {"model": "other/choice"}}
     assert json.loads(config.read_text()) == initial
     assert not (tmp_path / "routed-agent").exists()
+
+
+def test_model_retry_verifies_route_without_touching_configuration(
+    tmp_path, docker_model
+):
+    assert docker_model().exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    previous = config.stat().st_ino, config.read_bytes()
+    (tmp_path / "routed-agent").unlink()
+    (tmp_path / "downloads").unlink()
+
+    result = docker_model()
+
+    assert result.exit_code == 0, result.output
+    assert "gateway verified" in result.stdout
+    assert previous == (config.stat().st_ino, config.read_bytes())
+    assert (tmp_path / "routed-agent").read_text() == "main"
+    assert not (tmp_path / "downloads").exists()
+
+
+@pytest.mark.parametrize("selection", ["replacement", "override", "removed", "unset"])
+def test_model_repair_preserves_new_choice(tmp_path, docker_model, selection):
+    assert docker_model().exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    changed = json.loads(config.read_text())
+    agents = changed["agents"]
+    if selection == "override":
+        agents["entries"] = {"main": {"model": {"primary": "other/choice"}}}
+    elif selection == "unset":
+        del agents["defaults"]["model"]
+    else:
+        agents["defaults"]["model"] = "other/choice"
+        if selection == "removed":
+            del changed["models"]["providers"]["asb-local"]
+    config.write_text(json.dumps(changed))
+    (tmp_path / "routed-agent").unlink()
+    (tmp_path / "model-running").unlink()
+    (tmp_path / "model-request").unlink()
+    (tmp_path / "downloads").unlink()
+
+    result = docker_model()
+
+    assert result.exit_code == 0, result.output
+    assert "not selected" in result.stdout
+    assert config.read_text() == json.dumps(changed)
+    assert (tmp_path / "model-running").exists()
+    assert (tmp_path / "model-request").exists()
+    assert not (tmp_path / "routed-agent").exists()
+    assert not (tmp_path / "downloads").exists()
+
+
+def test_model_retry_keeps_uncertain_rollback_for_review(tmp_path, docker_model):
+    (tmp_path / "edit").write_text("reference")
+    assert docker_model().exit_code == 1
+    (tmp_path / "edit").unlink()
+    (tmp_path / "routed-agent").unlink()
+    config = tmp_path / ".openclaw/openclaw.json"
+    previous = config.read_bytes()
+
+    result = docker_model()
+
+    assert result.exit_code == 1, result.output
+    assert "Review" in result.stderr
+    assert not result.stdout
+    assert not (tmp_path / "routed-agent").exists()
+    assert config.read_bytes() == previous
+
+
+@pytest.mark.parametrize("when", ["before-activation", "after-activation"])
+def test_model_retry_resumes_interrupted_activation(tmp_path, docker_model, when):
+    fault = tmp_path / when
+    fault.touch()
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert not result.stdout
+    assert not (tmp_path / "routed-agent").exists()
+    assert "Verified starter model service" in result.stderr
+    assert "Gateway routing" in result.stderr
+    assert f"local-model logs {recovery_id(tmp_path)}" in result.stderr
+    assert f"local-model install {recovery_id(tmp_path)}" in result.stderr
+    (tmp_path / "downloads").unlink()
+    fault.unlink()
+
+    retry = docker_model()
+    assert retry.exit_code == 0, retry.output
+    assert (tmp_path / "routed-agent").read_text() == "main"
+    assert not (tmp_path / "downloads").exists()
+    config = json.loads((tmp_path / ".openclaw/openclaw.json").read_text())
+    assert config["agents"]["defaults"]["model"]["primary"] == "asb-local/lfm1200"
+
+
+def test_model_retry_waits_for_guest_lock(tmp_path, docker_model):
+    import fcntl
+
+    with (tmp_path / ".local/share/asb/openclaw/install.lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = docker_model()
+        assert result.exit_code == 1, result.output
+        assert "busy" in result.stderr
+        assert f"local-model install {recovery_id(tmp_path)}" in result.stderr
+        assert "--resume" not in result.stderr
+        assert not result.stdout
+        assert not (tmp_path / "downloads").exists()
+
+    assert docker_model().exit_code == 0

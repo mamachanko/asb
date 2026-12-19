@@ -918,7 +918,7 @@ def install_local_model(
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
-    """Set up the starter model on a machine with a healthy gateway.
+    """Set up, verify or repair the starter model on a healthy gateway.
 
     Downloads experimental LFM2.5 1.2B Instruct (731 MB) plus a CPU runtime.
     First replies can take over ten minutes. Omit the target in a terminal to pick.
@@ -962,6 +962,10 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
         if state in ("interrupted", "unhealthy"):
             recovery = recovery_command(current, "install", "--resume")
             raise MachineError(f"Recover OpenClaw before local model setup: {recovery}")
+        retry = local_model_command(current, "install")
+        logs = local_model_command(current, "logs")
+        if state == "busy":
+            raise MachineError(f"OpenClaw is busy. Wait, then retry: {retry}")
         if state != "healthy":
             raise MachineError(
                 f"Cannot verify a healthy gateway ({state}). {status.detail}"
@@ -971,25 +975,29 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
             "(731 MB plus CPU runtime). First replies can take over ten minutes.",
             err=True,
         )
-        retry = local_model_command(current, "install")
         try:
             with setup_display(
                 False, screen_title=f"Set up a local model on {current.name}"
             ) as progress:
-                install_model(current, progress)
+                selected = install_model(current, progress)
         except SelectionChanged:
             raise
         except MachineError as error:
-            logs = recovery_command(current, "logs")
+            gateway_logs = recovery_command(current, "logs")
             raise MachineError(
-                f"{error}\nGateway logs: {logs}\nRetry: {retry}"
+                f"{error}\nModel logs: {logs}\n"
+                f"Gateway logs: {gateway_logs}\nRetry: {retry}"
             ) from error
         except (KeyboardInterrupt, typer.Abort) as error:
             typer.echo(
-                f"Interrupted. Guest work may continue. Wait, then retry: {retry}",
+                f"Interrupted. Guest work may continue. Wait, then retry: {retry}\n"
+                f"Model logs: {logs}",
                 err=True,
             )
             raise typer.Exit(130) from error
+    if not selected:
+        typer.echo(f"{record.name} starter model service verified. Model not selected.")
+        return 0
     if record.backend == "docker":
         typer.echo(
             f"{record.name} gateway verified the starter model asb-local/lfm1200."

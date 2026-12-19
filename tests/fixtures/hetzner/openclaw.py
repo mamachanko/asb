@@ -288,6 +288,19 @@ if (home / "shared").exists() or (home / "oom").exists():
 if (home / "services").exists():
     import os
 
+    replace = Path.replace
+
+    def interrupt_activation(path, target):
+        if target == home / ".openclaw/openclaw.json":
+            if (home / "before-activation").exists():
+                os._exit(9)
+            replace(path, target)
+            if (home / "after-activation").exists():
+                os._exit(9)
+        else:
+            replace(path, target)
+
+    Path.replace = interrupt_activation
     rename = Path.rename
 
     def interrupt_after_publication(path, target):

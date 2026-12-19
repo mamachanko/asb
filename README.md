@@ -129,7 +129,9 @@ The experimental starter model is LFM2.5 1.2B Instruct Q4_K_M (731 MB) with the 
 
 ASB checks gateway health, the default agent’s model choice and free space before downloading. It reports guest memory and swap, including container limits. Allow 4 GB of RAM and 2 GiB of swap on small machines. ASB leaves swap and machine size unchanged. If you already chose a model, ASB keeps it and skips the download.
 
-Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB checks SHA-256 digests before using downloads and includes a private OpenMP library when needed. After an interruption wait for remote work to finish, then repeat the command to reuse verified files.
+Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB checks SHA-256 digests before using downloads and includes a private OpenMP library when needed. If your connection drops, the machine may still be working. Wait for it to finish, then repeat `asb openclaw local-model install sandbox`. ASB checks the machine again, reuses verified files, starts a stopped service and leaves healthy processes running. Use the retry and log commands printed on failure to target the original machine. Model repair preserves the installed OpenClaw release.
+
+If you switch providers or clear the primary later, the local service stays available. A repeat install checks the service directly and keeps your current selection. If activation was interrupted and ASB cannot match your configuration to its saved progress, review the provider and agent settings before retrying.
 
 On Docker, runit starts llama.cpp as `agent` on `127.0.0.1:8081` inside the container and brings it back after restart. ASB checks the supervised process and loaded model, then adds a local provider with a 32,768-token window and sets the default primary to `asb-local/lfm1200`. It keeps your workspace, tools, skills, credentials and existing conversations.
 
