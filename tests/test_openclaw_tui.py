@@ -118,6 +118,7 @@ def test_tui_installs_selected_release_then_enters_chat(ready_hetzner, tmp_path)
         terminal.send(b"hello\r")
         terminal.wait_for("Guest received hello")
         assert terminal.process.wait(timeout=5) == 0
+    assert not (tmp_path / "downloads").exists()
     assert (tmp_path / ".openclaw/bin/openclaw").read_text() == "2026.11.12"
 
 

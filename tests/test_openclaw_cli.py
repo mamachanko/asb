@@ -276,6 +276,8 @@ def test_install_checks_native_gateway(verified_machine, simulated_agent):
     )
     assert result.exit_code == 0, result.output
     assert "OpenClaw gateway is ready" in result.stdout
+    assert "Set up a local model" not in result.output
+    assert not (simulated_agent / "downloads").exists()
     assert "2026.11.3-beta.1" in result.stdout
     activity = [
         "Downloading install-cli.sh",

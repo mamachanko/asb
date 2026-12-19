@@ -29,17 +29,20 @@ from asb.theme import GOOD
 from asb.waiting import waiting
 
 
-def gateway_ready(fd: int, machine: str, detail: str) -> str:
+def gateway_ready(fd: int, machine: str, detail: str, *, resume: bool) -> str:
     clear_screen_input(fd)
+    actions = {
+        "tui": "Open terminal UI",
+        "ui": "Open web UI",
+        "shell": "Open agent shell",
+        "logs": "View logs",
+    }
+    if not resume:
+        actions["local-model"] = "Set up a local model"
+    actions["finish"] = "Finish"
     choice = choose_menu(
         "Install OpenClaw",
-        (
-            "Open terminal UI",
-            "Open web UI",
-            "Open agent shell",
-            "View logs",
-            "Finish",
-        ),
+        tuple(actions.values()),
         detail=[
             machine,
             Text(),
@@ -50,7 +53,7 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
         cancel_on_row=True,
         require_detail=True,
     )
-    return {0: "tui", 1: "ui", 2: "shell", 3: "logs"}.get(choice, "finish")
+    return "finish" if choice is None else tuple(actions)[choice]
 
 
 def confirm_start(machine: str) -> bool:

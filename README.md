@@ -86,7 +86,7 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
 
-In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat with an agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat with an agent. You can also choose **Open web UI**, **Open agent shell**, **View logs** or [**Set up a local model**](docs/interactive-cli.md#optional-starter-model). Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
 
 If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. Both commands check the live gateway independently of the last machine readiness check.
 
@@ -121,9 +121,9 @@ The official installer supplies OpenClaw and its private Node.js runtime. The ga
 
 ### Set up the optional local model
 
-Run `asb oc` and choose **Set up a local model**. Pick a machine if prompted, then check the target and download size. The starter model runs on the same machine as OpenClaw and needs no provider login. Choose **Set up model** to continue. Press Enter on the default **Cancel** to leave the machine untouched. ASB asks separately before starting a stopped machine.
+Choose **Set up a local model** after guided installation to stay on the same machine. To set it up later, run `asb oc`, choose the same action and pick a machine if prompted. Check the target and download size. The starter model runs on the same machine as OpenClaw and needs no provider login. Choose **Set up model** to continue. Press Enter on the default **Cancel** to leave the machine untouched. ASB asks separately before starting a stopped machine.
 
-Run `asb openclaw local-model install sandbox` after installing the gateway. Use `asb oc -p PATH local-model install` in a terminal to choose a machine. In scripts supply a name or ID and pass `--start` to allow starting a stopped machine. Gateway installation, recovery and opening either interface skip this download.
+Run `asb openclaw local-model install sandbox` after installing the gateway. Use `asb oc -p PATH local-model install` in a terminal to choose a machine. In scripts supply a name or ID and pass `--start` to allow starting a stopped machine. Scripted gateway installation, recovery and opening either interface skip this download.
 
 The experimental starter model is LFM2.5 1.2B Instruct Q4_K_M (731 MB) with the llama.cpp b13435 CPU runtime for Ubuntu x86-64 or ARM64. On a 4 GB server with two shared CPUs, first replies took over ten minutes and follow-ups took 34–58 seconds. The model sometimes forgot corrections or tried unnecessary tools.
 

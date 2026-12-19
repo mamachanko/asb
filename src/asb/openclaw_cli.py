@@ -234,7 +234,8 @@ def install(
     """Install or recover the OpenClaw gateway as agent.
 
     On the guided success screen, press Enter to open the terminal UI or Esc to
-    finish. Supply both the machine and version to install without opening a UI.
+    finish. Choose Set up a local model to review the optional download.
+    Supply both the machine and version to install without opening a UI.
 
     Run asb oc install -r to choose an unfinished installation or an unhealthy gateway.
     Recovery never starts a fresh installation.
@@ -351,7 +352,7 @@ def _install(
                     changed = False
                     start = False
             action = (
-                gateway_ready(fd, MachineChoice(record).label, detail)
+                gateway_ready(fd, MachineChoice(record).label, detail, resume=resume)
                 if fd is not None
                 else "finish"
             )
@@ -367,7 +368,13 @@ def _install(
             raise typer.Exit(
                 machine_cli._open_machine_shell(record, start=False, terminal=True)
             )
-        if handoff := {"tui": open_tui, "ui": show_ui, "logs": show_logs}.get(action):
+        handoffs = {
+            "tui": open_tui,
+            "ui": show_ui,
+            "logs": show_logs,
+            "local-model": guided_local_model,
+        }
+        if handoff := handoffs.get(action):
             if from_menu and action in ("tui", "ui"):
                 code = _menu_interface(handoff, record)
             else:
