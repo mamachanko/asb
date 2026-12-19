@@ -175,7 +175,7 @@ else:
         assert role == "agent"
         record("agent-install")
         if state.get("progress"):
-            print("Installing yq 4.52.2.", flush=True)
+            print("Installing yq 4.55.1.", flush=True)
             print("Log record with guest-private-secret", file=sys.stderr, flush=True)
             for _ in range(100):
                 if (state_file.parent / "allow-furnish").is_file():
@@ -189,7 +189,7 @@ else:
         if "install_tool signal-cli " in command:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
-        print("yq 4.52.2 installed.")
+        print("yq 4.55.1 installed.")
     elif (
         state.get("fresh_openclaw")
         and role == "agent"

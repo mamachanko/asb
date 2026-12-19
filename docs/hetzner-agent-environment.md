@@ -16,7 +16,7 @@ The Bash aliases, direnv and Worktrunk hooks, and tmux defaults are maintained i
 | --- | --- |
 | [Neovim](https://github.com/neovim/neovim/releases/tag/v0.12.6) | 0.12.6 |
 | [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.26.9) | 0.26.9 |
-| [Mike Farah's yq](https://github.com/mikefarah/yq/releases/tag/v4.52.2) | 4.52.2 |
+| [Mike Farah's yq](https://github.com/mikefarah/yq/releases/tag/v4.55.1) | 4.55.1 |
 | [Worktrunk](https://github.com/max-sixty/worktrunk/releases/tag/v0.83.0) | 0.83.0 |
 | [Codex standalone](https://github.com/openai/codex/releases/tag/rust-v0.172.0) | 0.172.0 |
 | [signal-cli native community build](https://github.com/AsamK/signal-cli/wiki/Binary-distributions#standalone-signal-cli-binaries-for-aarch64arm64-x86_64amd64-devices) | 0.14.11+2 |
