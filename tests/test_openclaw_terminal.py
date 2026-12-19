@@ -982,6 +982,8 @@ def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
             "asb oc tui",
             "Open web UI",
             "asb oc ui",
+            "Set up a local model",
+            "asb oc local-model install",
             "[Esc] Exit",
             frame=True,
             timeout=2,
@@ -990,6 +992,80 @@ def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
         assert terminal.process.wait(timeout=5) == 0
         assert termios.tcgetattr(terminal.master) == mode
     assert not (tmp_path / ".asb").exists()
+
+
+def test_openclaw_menu_reviews_local_model_before_start_or_download(
+    status_inventory, tmp_path
+):
+    asb, _, docker, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root), group="oc", width=80, height=18) as tty:
+        tty.wait_for("Set up a local model", frame=True, timeout=2)
+        tty.click("Set up a local model")
+        tty.wait_for(
+            "stopped · Docker",
+            "same machine",
+            "no provider login",
+            "731 MB plus",
+            "4 GB RAM",
+            "2 GiB swap",
+            "experimental",
+            "over ten minutes",
+            "▸ [Esc] Cancel",
+            frame=True,
+        )
+        tty.send(b"\r")
+        tty.wait_for("▸ Set up a local model", "[Esc] Exit", frame=True)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+    trace = (tmp_path / "provider-requests").read_text()
+    assert "container start" not in trace and " exec" not in trace
+
+
+def test_openclaw_text_menu_installs_local_model_in_chosen_project(
+    ready_hetzner, tmp_path
+):
+    asb, _, guest, _ = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    with asb.dashboard("install", "sandbox", "-V", "2026.11.12", group="oc") as tty:
+        tty.wait_for("gateway is ready.")
+        assert tty.process.wait(timeout=5) == 0
+    (tmp_path / "proc/self").mkdir()
+    (tmp_path / "proc/self/cgroup").write_text("0::/")
+    (tmp_path / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 0 kB")
+    with asb.dashboard(
+        "-p", str(tmp_path), group="oc", term="dumb", cwd=tmp_path.parent
+    ) as tty:
+        tty.wait_for("6. Set up a local model", "local-model install", "Choice")
+        tty.send(b"6\n")
+        tty.wait_for("sandbox · Hetzner", "731 MB", "2. Set up model")
+        assert not (tmp_path / "downloads").exists()
+        tty.send(b"2\n")
+        tty.wait_for("Downloading the starter model", "1. OpenClaw")
+        tty.send(b"0\n")
+        assert tty.process.wait(timeout=5) == 0
+        assert b"\x1b" not in tty.output
+    assert next(tmp_path.rglob("*.gguf")).read_bytes() == b"weights"
+
+
+def test_openclaw_menu_rechecks_local_model_target_after_consent(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root), group="oc") as tty:
+        tty.wait_for("Set up a local model", frame=True)
+        tty.click("Set up a local model")
+        tty.wait_for("stopped · Docker", "Set up model", frame=True)
+        record = json.loads(docker.path.read_text())
+        record["provider_id"] = "e" * 64
+        docker.path.write_text(json.dumps(record))
+        tty.click("Set up model")
+        tty.wait_for("Selection changed", "Choose a machine again", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("▸ Set up a local model", "[Esc] Exit", frame=True)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+    trace = (cloud.parent / "provider-requests").read_text()
+    assert "container start" not in trace and " exec" not in trace
 
 
 def test_openclaw_menu_returns_through_filtered_install_choices(
@@ -1086,6 +1162,7 @@ def test_openclaw_menu_leaves_stopped_guest_untouched_on_escape(status_inventory
         "View gateway logs",
         "Open terminal UI",
         "Open web UI",
+        "Set up a local model",
     ],
 )
 def test_openclaw_menu_keeps_selection_when_backing_out(two_guests, task):

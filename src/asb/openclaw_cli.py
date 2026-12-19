@@ -47,6 +47,7 @@ from asb.openclaw_picker import (
     RecoveryPicker,
     choose_gateway_action,
     choose_release,
+    confirm_local_model,
     confirm_start,
     gateway_ready,
     retry_release,
@@ -116,10 +117,16 @@ def openclaw_tasks(ctx: typer.Context, *, interfaces: bool = False) -> tuple[Tas
     )
     if not interfaces:
         return tasks
+    model_picker = MachinePicker("Set up a local model", "Set up")
     return (
         *tasks,
         _interface_task(ctx, "Open terminal UI", f"{command} tui", open_tui),
         _interface_task(ctx, "Open web UI", f"{command} ui", show_ui),
+        Task(
+            model_picker.title,
+            f"{command} local-model install",
+            lambda: _with_machine(ctx, model_picker, None, False, guided_local_model),
+        ),
     )
 
 
@@ -921,6 +928,13 @@ def install_local_model(
         _with_machine(ctx, picker, selector, start, setup_local_model)
     except BackToMenu:
         typer.echo("Cancelled.", err=True)
+
+
+def guided_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
+    with interactive_screen() if supports_interactive_screen() else nullcontext():
+        if not confirm_local_model(MachineChoice(record).label):
+            return None
+    return setup_local_model(record, start=start)
 
 
 def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | None:

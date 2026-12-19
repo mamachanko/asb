@@ -70,7 +70,7 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 
 ## Install the OpenClaw gateway
 
-Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw**, **View gateway logs**, **Open terminal UI** or **Open web UI**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
+Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw**, **View gateway logs**, **Open terminal UI**, **Open web UI** or **Set up a local model**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
 
 Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Exiting chat or stopping browser forwarding with Ctrl+C returns you to the menu with the same task selected. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
 
@@ -120,6 +120,8 @@ Once the runtime is verified, use the same recovery command even if the gateway 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
 ### Set up the optional local model
+
+Run `asb oc` and choose **Set up a local model**. Pick a machine if prompted, then check the target and download size. The starter model runs on the same machine as OpenClaw and needs no provider login. Choose **Set up model** to continue. Press Enter on the default **Cancel** to leave the machine untouched. ASB asks separately before starting a stopped machine.
 
 Run `asb openclaw local-model install sandbox` after installing the gateway. Use `asb oc -p PATH local-model install` in a terminal to choose a machine. In scripts supply a name or ID and pass `--start` to allow starting a stopped machine. Gateway installation, recovery and opening either interface skip this download.
 

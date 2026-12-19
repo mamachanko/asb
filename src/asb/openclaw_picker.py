@@ -108,6 +108,26 @@ def _menu(
         typer.echo("Choose a listed number.", err=True)
 
 
+def confirm_local_model(machine: str) -> bool:
+    if (fd := current_screen_fd()) is not None:
+        clear_screen_input(fd)
+    return (
+        _menu(
+            "Set up a local model?",
+            ["Cancel", "Set up model"],
+            target=machine,
+            detail=(
+                "Runs on the same machine as OpenClaw with no provider login.\n"
+                "Download LFM2.5 1.2B Instruct (731 MB plus the CPU runtime).\n"
+                "We recommend 4 GB RAM. On smaller machines, allow 2 GiB swap.\n"
+                "Quality is experimental. First replies in fresh sessions took\n"
+                "over ten minutes in our trial."
+            ),
+        )
+        == 1
+    )
+
+
 def choose_gateway_action(
     machine: str, title: str, availability: GatewayAvailability, status: OpenClawStatus
 ) -> str | None:
