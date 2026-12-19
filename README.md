@@ -198,6 +198,18 @@ Run `asb machine codex-login` in a terminal to choose a machine that has finishe
 
 To select a machine directly, run `asb machine codex-login sandbox`. Scripts must supply a name or ID. Add `--start` (`-s`) to authorize starting a stopped guest.
 
+### Use Codex with OpenClaw
+
+Sign in to Codex with ChatGPT and install OpenClaw on the same machine. **Either order works.** If the default agent has no primary model, ASB installs or enables the [official Codex plugin](https://docs.openclaw.ai/plugins/codex-harness) and selects the first recommended model available through Codex. An existing model, including the local starter model, stays selected.
+
+OpenClaw [shares the machine account’s Codex home](https://docs.openclaw.ai/plugins/codex-harness/native-features), including the login, settings, plugins and thread history. Codex handles refresh. Signing out can leave the model unavailable. ASB checks availability without sending a prompt.
+
+### If OpenClaw says no model is configured
+
+If you completed both steps before enabling this feature, run `asb openclaw install sandbox` again. ASB keeps the installed release and checks for a usable sign-in. Opening chat and recovering a healthy gateway leave the configuration alone.
+
+For more detail, run `asb machine shell sandbox` and check `codex login status`, `openclaw models status` and `openclaw plugins inspect codex`. If your release cannot use the shared login or the gateway recommends no available model, use OpenClaw’s **Models** settings. A healthy gateway alone cannot confirm that an agent can reply.
+
 ## Open a machine shell
 
 Run `asb machine shell NAME_OR_ID` for the agent shell. In a terminal, omit the

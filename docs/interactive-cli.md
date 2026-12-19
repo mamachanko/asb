@@ -102,7 +102,7 @@ If you requested an interface directly, ASB checks the selected machine and its 
 
 After installation or recovery, ASB checks the same machine again and opens the requested interface directly. Cancelling leaves the interface closed. Opening either interface never downloads a model.
 
-A healthy gateway is enough to open either interface. OpenClaw handles onboarding, provider sign-in, model configuration beyond the optional starter model and your choice of agent and conversation. You may need to configure a model before an agent can reply.
+A healthy gateway is enough to open either interface. For a reply, the agent needs a primary model and access to it. OpenClaw handles agent and conversation selection.
 
 ### Browser access
 
@@ -110,6 +110,21 @@ ASB starts a private tunnel in the foreground and opens the Control UI once the 
 
 - Closing a browser tab keeps the tunnel open. Press lowercase `o` in the terminal to reopen the Control UI or retry a failed browser launch through the same tunnel.
 - Press Ctrl+C to stop forwarding and return to the calling terminal or menu. The machine and gateway keep running. Your browser can retain administrator access through its pairing even after the tunnel closes.
+
+## Automatic Codex connection
+
+On Docker and Hetzner, the second setup step [connects OpenClaw to the machine’s Codex sign-in](adr/0004-reuse-machine-codex-sign-in.md).
+
+| First step | When ASB checks for a model |
+| --- | --- |
+| Sign in to Codex with ChatGPT | After OpenClaw installation finishes and ASB verifies the gateway |
+| Install OpenClaw | After Codex device sign-in succeeds on the same machine |
+
+If either prerequisite is missing, the requested task finishes independently. If the default agent already has a primary model, ASB keeps the model and credentials, including any local starter model selection. Opening the terminal or web UI uses the gateway’s existing configuration. For older machines, see [retrying setup](../README.md#if-openclaw-says-no-model-is-configured).
+
+ASB installs or enables the official Codex plugin and explains that OpenClaw shares the machine account’s Codex login, settings, plugins and conversations. Credentials stay on the machine. ASB selects the first recommended OpenAI model available through the Codex runtime and checks the selection without sending a prompt. It never switches to API billing as a fallback.
+
+Connection problems are reported separately from gateway health and sign-in. Scripts keep the original command’s stdout and exit status. Check stderr for setup progress and the result.
 
 ## Optional starter model
 

@@ -52,6 +52,10 @@ The most recent recorded assessment of whether a **Machine** was ready for agent
 
 The tools and shell configuration that ASB provides to the agent account on a Hetzner **Machine**.
 
+**Codex sign-in**
+
+The login that lets the agent account on a **Machine** use Codex. OpenClaw can reuse this login when it shares the account’s Codex settings and conversations.
+
 **Host verification**
 
 The check that a returning server presents the identity remembered for this **Machine**. It is separate from checking who may sign in.
@@ -78,7 +82,11 @@ Completing an **Interrupted OpenClaw installation** at the **Requested OpenClaw 
 
 **Gateway health**
 
-The result of a live check of the OpenClaw gateway on a **Machine**. It is independent of the machine’s last readiness check.
+The result of a live check of the OpenClaw gateway on a **Machine**. A gateway can be healthy without an **OpenClaw primary model**, independently of the machine’s last readiness check.
+
+**OpenClaw primary model**
+
+The model an OpenClaw agent uses by default for a new conversation. A model can appear in the gateway’s catalog without being the primary model.
 
 **OpenClaw Control UI**
 
