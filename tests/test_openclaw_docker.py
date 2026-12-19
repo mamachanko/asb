@@ -468,10 +468,11 @@ def test_doctor_isolates_failed_gateway_from_machine_readiness(
 def test_doctor_skips_confirmed_absence(tmp_path, container):
     info, gateway = container
     info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
-    gateway.update(installed=False, version=None, passed=None, detail="Not installed")
+    gateway.clear()  # Probe the empty guest for both OpenClaw and the local model.
     result = CliRunner().invoke(app, ["machine", "--project", str(tmp_path), "doctor"])
     assert result.exit_code == 0, result.stderr
     assert "SKIP  OpenClaw gateway" in result.stdout
+    assert "SKIP  Local model" in result.stdout
 
 
 def test_doctor_does_not_prescribe_install_for_unverified_access(tmp_path, container):
