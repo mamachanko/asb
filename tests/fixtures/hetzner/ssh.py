@@ -197,6 +197,9 @@ else:
     ):
         _, _, program, *args = shlex.split(command.removeprefix("exec "))
         exec_guest(fixture, program, *args)
+    elif command.endswith(" codex-setup hetzner"):
+        assert role == "agent"
+        print("skip")
     elif command.endswith(" model-status hetzner"):
         if delay := state.get("model_delay"):
             time.sleep(delay)
@@ -257,6 +260,8 @@ else:
     elif command == "exec /home/agent/.local/bin/codex login --device-auth":
         assert role == "agent"
         print("Follow the device sign-in instructions")
+        if state.get("fresh_openclaw") and not state.get("login_exit"):
+            (fixture / "codex-login").write_text("Logged in using ChatGPT\n")
         sys.exit(state.get("login_exit", 0))
     elif command in {"exec /bin/bash", "exec /bin/bash -l"}:
         assert role in {"admin", "agent"}

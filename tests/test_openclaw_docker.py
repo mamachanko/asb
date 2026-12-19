@@ -641,6 +641,50 @@ def docker_model(tmp_path, guest_commands):
     return lambda: runner.invoke(app, [*args, "local-model", "install", "sandbox"])
 
 
+def test_login_before_install_does_not_create_openclaw(
+    tmp_path, guest_commands, monkeypatch
+):
+    monkeypatch.setattr(subprocess, "call", lambda *a, **kw: 0)
+    result = guest_commands("codex-login")
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / ".openclaw").exists()
+    assert "failed" not in result.output
+
+
+@pytest.mark.parametrize("existing", [None, "asb-local/lfm1200", "custom/model"])
+def test_login_after_install_respects_the_default_agent(
+    tmp_path, guest_commands, docker_model, codex_catalog, monkeypatch, existing
+):
+    config = tmp_path / ".openclaw/openclaw.json"
+    initial = json.loads(config.read_text())
+    agent = {"id": "personal", "default": True}
+    if existing:
+        agent["model"] = existing
+    initial["agents"] = {"list": [{"id": "other", "model": "other/model"}, agent]}
+    config.write_text(json.dumps(initial))
+    before = config.read_bytes()
+
+    def login(args, **kwargs):
+        assert args[-3:] == ["codex", "login", "--device-auth"]
+        (tmp_path / "codex-login").write_text("Logged in using ChatGPT")
+        return 0
+
+    monkeypatch.setattr(subprocess, "call", login)
+    result = guest_commands("codex-login")
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    if existing:
+        assert "Kept the existing" in result.stderr
+        assert config.read_bytes() == before
+        assert not (tmp_path / "codex-operations").exists()
+    else:
+        assert "OpenClaw uses openai/first-choice" in result.stderr
+        state = json.loads(config.read_text())
+        assert state["gateway"] == initial["gateway"]
+        agent["model"] = {"primary": "openai/first-choice"}
+        assert state["agents"] == initial["agents"]
+
+
 def test_docker_model_connects_the_default_agent(tmp_path, docker_model):
     config = tmp_path / ".openclaw/openclaw.json"
     initial = json.loads(config.read_text())
