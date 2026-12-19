@@ -902,10 +902,14 @@ def test_recovery_refresh_does_not_redirect_a_disappearing_action(two_guests):
         assert terminal.process.wait(timeout=5) == 0
 
 
-def test_recovery_rechecks_installed_version_despite_unreadable_peer(two_guests):
+@pytest.mark.parametrize("constrained", [False, True])
+def test_recovery_rechecks_installed_version_despite_unreadable_peer(
+    two_guests, constrained
+):
     asb, runtime, state = two_guests
     (runtime.parent / ".asb/machines/broken.json").write_text("not JSON")
-    with asb.dashboard("install", "-r", group="oc") as terminal:
+    options = ["-V", "2026.11.12"] if constrained else []
+    with asb.dashboard("install", "-r", *options, group="oc") as terminal:
         terminal.wait_for(
             "Could not check 1", "Restore gateway", "2026.11.12", frame=True, timeout=4
         )
@@ -913,10 +917,53 @@ def test_recovery_rechecks_installed_version_despite_unreadable_peer(two_guests)
         data["installed_version"] = "2026.12.2"
         state.write_text(json.dumps(data))
         terminal.click("Restore gateway")
-        terminal.wait_for("Selection changed", "2026.12.2", frame=True)
+        terminal.wait_for("Selection changed", frame=True)
+        if constrained:
+            terminal.send(b"A")
+            frame = terminal.wait_for(
+                "Installed 2026.12.2",
+                "Cannot use 2026.11.12",
+                frame=True,
+                timeout=4,
+            )
+            assert "Restore gateway" not in frame
+        else:
+            terminal.wait_for("Restore gateway · 2026.12.2", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
     assert json.loads(state.read_text())["failed_gateway"]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_direct_install_rechecks_legacy_request_after_prompt(
+    interrupted_install, resume
+):
+    asb, runtime = interrupted_install
+    marker = runtime / ".asb-managed"
+    marker.write_text("")
+    (runtime.parent / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    options = ["-r"] if resume else []
+    with asb.dashboard("install", *options, "sandbox", group="oc") as terminal:
+        terminal.wait_for("Latest stable", frame=True)
+        if resume:
+            marker.write_text("requested 2026.12.2")
+        else:
+            marker.unlink()
+            runtime.rmdir()
+        terminal.send(b"\r")
+        terminal.wait_for("changed", timeout=4)
+        assert terminal.process.wait(timeout=5) == 1
+        assert b"Recording the requested" not in terminal.output
+        assert b"Retry:" not in terminal.output
+    if resume:
+        assert marker.read_text() == "requested 2026.12.2"
+    else:
+        assert not runtime.exists()
+    assert not (runtime / "bin").exists()
 
 
 def test_recovery_refreshes_if_an_install_starts_after_discovery(
@@ -939,6 +986,120 @@ def test_recovery_refreshes_if_an_install_starts_after_discovery(
             other.wait_for("OpenClaw gateway is ready", frame=True)
             other.send(b"\x1b")
             assert other.process.wait(timeout=5) == 0
+
+
+def test_recovery_excludes_conflicting_restore_but_allows_correction(two_guests):
+    asb, runtime, state = two_guests
+    with asb.dashboard("install", "-r", "-V", "2026.12.2", group="oc") as terminal:
+        terminal.wait_for("Resume installation", frame=True)
+        terminal.send(b"A")
+        frame = terminal.wait_for(
+            "Installed 2026.11.12",
+            "Cannot use 2026.12.2",
+            "2026.11.3-beta.1 → 2026.12.2",
+            frame=True,
+            timeout=4,
+        )
+        assert "Restore gateway" not in frame
+        start = len(terminal.output)
+        terminal.click("Cannot use")
+        terminal.wait_for("Cannot use", frame=True, from_byte=start)
+        terminal.click("Resume installation")
+        terminal.wait_for("OpenClaw gateway is ready", "2026.12.2", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert json.loads(state.read_text())["failed_gateway"]
+    assert (runtime / "bin/openclaw").read_text() == "2026.12.2"
+
+
+def test_install_preserves_explicit_tag_after_selection_changes(two_guests, tmp_path):
+    asb, _, state = two_guests
+    gate = tmp_path / "hold-npm"
+    gate.touch()
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    with asb.dashboard("install", "-V", "latest", group="oc") as terminal:
+        terminal.wait_for("alpha", "sandbox", frame=True)
+        terminal.click("alpha")
+        terminal.wait_for("Resolving OpenClaw latest")
+        data = json.loads(state.read_text())
+        data["installed_version"] = "2026.12.2"
+        state.write_text(json.dumps(data))
+        gate.unlink()
+        terminal.wait_for("Selection changed", "alpha", frame=True)
+        terminal.click("alpha")
+        terminal.wait_for("2026.12.2 is installed", "Cannot change to 2026.11.12")
+        assert terminal.process.wait(timeout=5) == 1
+    assert json.loads(state.read_text())["failed_gateway"]
+
+
+def test_recovery_checks_one_tag_across_healthy_and_unhealthy_guests(
+    two_guests, tmp_path
+):
+    asb, _, state = two_guests
+    data = json.loads(state.read_text())
+    data.update(failed_gateway=False, installed_version="2026.12.2-beta.1234")
+    state.write_text(json.dumps(data))
+    guest = tmp_path / "guest.json"
+    data = json.loads(guest.read_text())
+    data.update(fresh_openclaw=False, gateway="failed")
+    guest.write_text(json.dumps(data))
+    (tmp_path / "npm.json").write_text(
+        json.dumps(
+            {"dist-tags": {"latest": "2026.11.12"}, "versions": {"2026.11.12": {}}}
+        )
+    )
+    gate = tmp_path / "hold-npm"
+    gate.touch()
+    with asb.dashboard(
+        "install", "-r", "-V", "latest", group="oc", width=80, height=18
+    ) as terminal:
+        terminal.wait_for("Resolving OpenClaw latest", "0:01", frame=True, timeout=5)
+        gate.unlink()
+        terminal.wait_for("Restore gateway", frame=True)
+        terminal.send(b"A")
+        terminal.wait_for("alpha", "Installed", frame=True)
+        terminal.click("alpha")
+        terminal.wait_for(
+            "▸ alpha",
+            "Installed 2026.12.2-beta.1234",
+            "Cannot use 2026.11.12",
+            "Restore gateway",
+            frame=True,
+        )
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert len((tmp_path / "npm-requests").read_text().splitlines()) == 1
+
+
+def test_recovery_picker_uses_the_release_shown_after_tag_refresh(two_guests, tmp_path):
+    asb, runtime, state = two_guests
+    catalogue = tmp_path / "npm.json"
+
+    def publish(version):
+        catalogue.write_text(
+            json.dumps({"dist-tags": {"latest": version}, "versions": {version: {}}})
+        )
+
+    publish("2026.12.2")
+    with asb.dashboard("install", "-r", "-V", "latest", group="oc") as terminal:
+        terminal.wait_for("Resume installation · 2026.11.3-beta.1", frame=True)
+        terminal.send(b"A")
+        frame = terminal.wait_for("Cannot use 2026.12.2", frame=True, timeout=4)
+        assert "Restore gateway" not in frame
+        publish("2026.11.12")
+        terminal.send(b"R")
+        terminal.wait_for("Restore gateway · 2026.11.12", frame=True, timeout=4)
+        catalogue.unlink()
+        terminal.click("Restore gateway")
+        terminal.wait_for("OpenClaw gateway is ready", "2026.11.12", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not json.loads(state.read_text())["failed_gateway"]
+    assert not (runtime / "bin").exists()
 
 
 def test_recovery_displays_supplied_correction_before_applying_it(interrupted_install):
