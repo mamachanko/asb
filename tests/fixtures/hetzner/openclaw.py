@@ -150,6 +150,10 @@ def simulate(args, **options):
                     config.write_text(json.dumps(state))
             return ""
         if args[:3] == ["infer", "model", "run"] and "--gateway" in args:
+            for _ in range(160):
+                if not (home / "hold-inference").exists():
+                    break
+                time.sleep(0.05)
             (home / "routed-agent").write_text(args[args.index("--agent") + 1])
             if (home / "edit").is_file():
                 import json

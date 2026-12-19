@@ -47,9 +47,19 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> bool:
     verified = "Verified gateway health"
     current = stage
 
-    def event(line: str) -> None:
+    def advance(completed: str, next_step: str) -> None:
         nonlocal verified, current
+        verified = completed
+        current = next_step
+        progress.complete(completed)
+        progress.step(next_step)
+
+    def event(line: str) -> None:
+        nonlocal current
         if match := re.fullmatch(r"asb:memory:(\d{1,20}):(\d{1,20})", line):
+            advance(
+                "Verified default agent configuration", "Preparing llama.cpp runtime"
+            )
             ram, swap = map(int, match.groups())
             progress.output(
                 f"{ram // 2**20} MiB RAM · {swap // 2**20} MiB swap", immediate=True
@@ -60,14 +70,17 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> bool:
                     immediate=True,
                 )
         elif line == "asb:model-runtime-ready":
-            verified = "Verified llama.cpp runtime"
+            advance("Verified llama.cpp runtime", "Preparing starter model weights")
         elif line == "asb:model-service":
-            verified = "Verified starter model files"
-            current = "Starting and verifying the starter model service"
-            progress.output(current, immediate=True)
+            advance(
+                "Verified starter model files",
+                "Starting and verifying the starter model service",
+            )
         elif line == "asb:model-service-ready":
-            verified = "Verified starter model service"
-            current = "Checking the default agent"
+            advance(
+                "Verified starter model service",
+                "Checking the default agent and gateway",
+            )
         elif line == "asb:model-activation":
             current = "Gateway routing verification"
             progress.output(current, immediate=True)
@@ -82,8 +95,11 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> bool:
             f"{verified}. {current} interrupted. Guest work may continue. {error}"
         ) from error
     _stage_result(f"{verified}. {current}", result)
-    progress.complete(stage)
-    return "asb:model-inactive" not in result.stdout.splitlines()
+    selected = "asb:model-inactive" not in result.stdout.splitlines()
+    progress.complete(
+        "Verified gateway routing" if selected else "Checked model selection"
+    )
+    return selected
 
 
 def remove_model(record: MachineRecord) -> bool:

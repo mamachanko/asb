@@ -1075,6 +1075,45 @@ def test_local_model_removal_requires_deliberate_choice(starter_guest, tmp_path)
         assert b"removed" not in tty.output and b"no managed" not in tty.output
 
 
+@pytest.mark.parametrize("operation", ["install", "remove"])
+def test_model_power_wait_clears_before_consent(status_inventory, operation):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "delay": 0.5}))
+    with asb.dashboard(
+        "-p", str(docker.root), "local-model", operation, docker.name, group="oc"
+    ) as tty:
+        tty.wait_for("Start stopped?", "[y/N]")
+        assert b"Checking machine power" in tty.output
+        assert b"\x1b[2K" in tty.output.rsplit(b"Checking machine power", 1)[-1]
+        tty.send(b"n\n")
+        assert tty.process.wait(timeout=5) == 0
+
+
+def test_local_model_reports_verified_service_on_interrupt(starter_guest, tmp_path):
+    with starter_guest.dashboard(
+        "install", "sandbox", "-V", "2026.11.12", group="oc"
+    ) as tty:
+        tty.wait_for("gateway is ready.")
+        assert tty.process.wait(timeout=5) == 0
+    hold = tmp_path / "hold-inference"
+    hold.touch()
+    with starter_guest.dashboard(
+        "local-model", "install", "sandbox", group="oc"
+    ) as tty:
+        tty.wait_for("Gateway routing verification")
+        tty.process.send_signal(signal.SIGINT)
+        tty.wait_for(
+            "Last verified: Verified starter model service",
+            "Guest work may continue.",
+            "local-model install",
+        )
+        hold.unlink()
+        assert tty.process.wait(timeout=5) == 130
+        tty.wait_for("✓ Verified starter model files")
+
+
 def test_guided_install_offers_local_model_on_the_same_machine(starter_guest, tmp_path):
     with starter_guest.dashboard(
         "-p",

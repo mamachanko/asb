@@ -268,5 +268,5 @@ def model_guidance(record: MachineRecord, model: LocalModelStatus) -> str | None
             + recovery_command(record, "shell")
         )
     if model.outcome == "WARN":
-        return f"Remove the unused installation with: {local_model_command(record, 'remove')}"
+        return f"Remove with: {local_model_command(record, 'remove')}"
     return f"Repair with: {local_model_command(record, 'install')}"

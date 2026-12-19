@@ -944,22 +944,31 @@ def guided_local_model(record: MachineRecord, *, start: bool = False) -> int | N
     return setup_local_model(record, start=start)
 
 
+def _model_power(
+    inventory: Inventory, record: MachineRecord, action: str, start: bool
+) -> tuple[str, bool] | None:
+    with waiting("Checking machine power…"):
+        power = observe_machine(record)
+    if power not in ("exited", "created", "off"):
+        return power, False
+    if not start and not machine_cli._terminal():
+        retry = local_model_command(record, action, "--start")
+        raise MachineError(f"{record.name} is stopped. To start it, run: {retry}")
+    if not _start_for_inspection(inventory, record, start):
+        return None
+    with waiting("Checking machine power…"):
+        return observe_machine(record), True
+
+
 def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
     inventory = Inventory(record.root)
     with inventory.locked_record(record, "install a local model on") as current:
-        power = observe_machine(current)
-        stopped = power in ("exited", "created", "off")
-        if stopped:
-            if not start and not machine_cli._terminal():
-                retry = local_model_command(current, "install", "--start")
-                raise MachineError(
-                    f"{record.name} is stopped. To start it, run: {retry}"
-                )
-            if not _start_for_inspection(inventory, current, start):
-                return None
-            power = observe_machine(current)
+        power_check = _model_power(inventory, current, "install", start)
+        if power_check is None:
+            return None
+        power, started = power_check
         with waiting(f"Checking OpenClaw on {current.name}…"):
-            status = check_gateway(current, power, started=stopped)
+            status = check_gateway(current, power, started=started)
             state = gateway_availability(current, power, status)
         if state == "absent":
             fresh = recovery_command(current, "install")
@@ -982,6 +991,7 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
             "(731 MB plus CPU runtime). First replies can take over ten minutes.",
             err=True,
         )
+        progress = None
         try:
             with setup_display(
                 False, screen_title=f"Set up a local model on {current.name}"
@@ -996,8 +1006,10 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
                 f"Gateway logs: {gateway_logs}\nRetry: {retry}"
             ) from error
         except (KeyboardInterrupt, typer.Abort) as error:
+            last = (progress and progress.last_completed) or "Verified gateway health"
             typer.echo(
-                f"Interrupted. Guest work may continue. Wait, then retry: {retry}\n"
+                f"Interrupted. Last verified: {last}.\n"
+                f"Guest work may continue. Wait, then retry: {retry}\n"
                 f"Model logs: {logs}",
                 err=True,
             )
@@ -1056,14 +1068,8 @@ def remove_local_model(
 def _remove_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
     inventory = Inventory(record.root)
     with inventory.locked_record(record, "remove a local model from") as current:
-        if observe_machine(current) in ("exited", "created", "off"):
-            if not start and not machine_cli._terminal():
-                retry = local_model_command(current, "remove", "--start")
-                raise MachineError(
-                    f"{record.name} is stopped. To start it, run: {retry}"
-                )
-            if not _start_for_inspection(inventory, current, start):
-                return None
+        if _model_power(inventory, current, "remove", start) is None:
+            return None
         retry = local_model_command(current, "remove")
         try:
             with waiting(f"Removing the starter model from {current.name}…"):
