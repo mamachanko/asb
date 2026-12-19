@@ -1514,30 +1514,66 @@ def test_resume_requires_target_and_separate_start_consent(
     assert "2026.1.1" in started.stdout
 
 
-def test_resume_stops_if_the_installed_version_changes_during_tag_lookup(
+def test_interrupted_recheck_retries_resolved_release(
     verified_machine, simulated_agent, npm, monkeypatch
 ):
     from urllib import request
 
     record, *_ = verified_machine
+    original = request.urlopen
+    resolved = False
+
+    def interrupt_after_lookup(req, *, timeout):
+        nonlocal resolved
+        if resolved:
+            raise KeyboardInterrupt
+        resolved = req.full_url == "https://registry.npmjs.org/openclaw"
+        return original(req, timeout=timeout)
+
+    monkeypatch.setattr(request, "urlopen", interrupt_after_lookup)
     command = ["openclaw", "--project", str(record.root), "install", record.id]
-    (simulated_agent / "interrupt").touch()
-    failed = runner.invoke(app, [*command, "--version", "2026.11.12"])
-    assert failed.exit_code == 1, failed.output
+    result = runner.invoke(app, [*command, "--version", "latest"])
+    assert result.exit_code == 130, result.output
+    assert f"install {record.qualified_id} --version 2026.11.12" in result.stderr
+    assert not (simulated_agent / ".openclaw").exists()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("change", ["unfinished", "version", "health", "machine"])
+def test_install_rechecks_runtime_after_tag_lookup(
+    verified_machine, simulated_agent, npm, monkeypatch, change, resume
+):
+    from urllib import request
+
+    record, *_ = verified_machine
+    command = ["openclaw", "--project", str(record.root), "install", record.id]
+    if change == "unfinished":
+        (simulated_agent / "interrupt").touch()
+    initial = runner.invoke(app, [*command, "--version", "2026.11.12"])
+    assert initial.exit_code == (1 if change == "unfinished" else 0), initial.output
     (simulated_agent / "linger").unlink()
     original = request.urlopen
 
     def registry(req, *, timeout):
         if req.full_url == "https://registry.npmjs.org/openclaw":
-            (simulated_agent / ".openclaw/.asb-managed").write_text(
-                "installed 2026.1.1"
-            )
-            (simulated_agent / "version").write_text("2026.1.1")
+            if change == "machine":
+                state = json.loads(record.path.read_text())
+                state["provider_id"] = "712"
+                record.path.write_text(json.dumps(state))
+            elif change == "health":
+                (simulated_agent / "unhealthy").touch()
+            else:
+                (simulated_agent / ".openclaw/.asb-managed").write_text(
+                    "installed 2026.1.1"
+                )
+                (simulated_agent / "version").write_text("2026.1.1")
         return original(req, timeout=timeout)
 
     monkeypatch.setattr(request, "urlopen", registry)
-    recovery = runner.invoke(app, [*command, "--resume", "--version", "latest"])
+    options = ["--resume"] if resume else []
+    recovery = runner.invoke(app, [*command, *options, "--version", "latest"])
     assert recovery.exit_code == 1, recovery.output
+    assert "already healthy" not in recovery.output
     assert not (simulated_agent / "linger").exists()
     assert "changed" in recovery.stderr
 

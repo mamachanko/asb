@@ -123,8 +123,7 @@ def _gateway_line(
         assert isinstance(view, HetznerVisit)
         return _check_line(view.gateway)
     elif availability == "interrupted":
-        assert runtime.interrupted
-        saved = runtime.interrupted.requested
+        saved = runtime.recovery.installation.requested
         release = f"requested {saved}" if saved else "Choose release"
         check = ReadinessCheck(GATEWAY, False, f"Interrupted · {release}")
     elif availability == "absent":
@@ -206,19 +205,17 @@ class _Dashboard:
             return (("inspect", "Start and inspect"), *logs)
         if not runtime:
             return ()
-        if self.availability == "interrupted":
-            assert runtime.interrupted
+        recovery = runtime.recovery
+        if recovery.action == "resume":
             resume = (("recover", "Resume installation"),)
-            if runtime.interrupted.requested:
+            if recovery.can_change_release:
                 return (*resume, ("change", "Change release"))
             return resume
-        if self.availability == "absent":
+        if recovery.action == "install":
             return (("install", "Install OpenClaw"),)
-        if runtime.installed:
-            if self.availability == "unhealthy":
-                return (("recover", "Restore gateway"), *logs)
-            return logs
-        return ()
+        if recovery.action == "restore":
+            return (("recover", "Restore gateway"), *logs)
+        return logs if runtime.installed else ()
 
     @property
     def recovery(self) -> str | None:

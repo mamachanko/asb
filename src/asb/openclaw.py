@@ -27,10 +27,12 @@ from asb.machine import (
     MachineError,
     MachineRecord,
     ReadinessCheck,
+    SelectionChanged,
     operation_running,
     run_machine_command,
     terminal_runner,
 )
+from asb.openclaw_recovery import RecoveryAssessment, RuntimeCondition, assess_recovery
 from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
@@ -227,10 +229,8 @@ class OpenClawStatus:
     busy: bool = False
 
     @property
-    def recovery(self) -> InstallState | None:
-        if self.gateway == "unhealthy" and self.version:
-            return InstallState(version=self.version)
-        return self.interrupted
+    def recovery(self) -> RecoveryAssessment:
+        return assess_recovery(self)
 
     def check(self) -> ReadinessCheck:
         if self.installed is False:
@@ -241,16 +241,7 @@ class OpenClawStatus:
         return ReadinessCheck(GATEWAY, self.gateway == "healthy", detail)
 
 
-type GatewayAvailability = Literal[
-    "setup",
-    "busy",
-    "stopped",
-    "interrupted",
-    "absent",
-    "healthy",
-    "unhealthy",
-    "unknown",
-]
+type GatewayAvailability = Literal["setup", "stopped"] | RuntimeCondition
 
 
 def gateway_availability(
@@ -263,15 +254,7 @@ def gateway_availability(
         return "busy"
     if power in ("exited", "created", "off"):
         return "stopped"
-    if runtime is None:
-        return "unknown"
-    if runtime.interrupted:
-        return "interrupted"
-    if runtime.installed is False:
-        return "absent"
-    if runtime.gateway in ("healthy", "unhealthy") and runtime.version:
-        return runtime.gateway
-    return "unknown"
+    return runtime.recovery.condition if runtime else "unknown"
 
 
 def _unknown(detail: str) -> OpenClawStatus:
@@ -336,12 +319,69 @@ def inspect_recovery(session: GuestSSH | DockerGuest) -> OpenClawStatus:
         raise MachineError(f"{error} {SSH_IDENTITY_RECOVERY}") from error
     except GuestSSHError as error:
         raise MachineError(f"{error} Check SSH access and retry.") from error
-    if status.installed is not False and not (status.interrupted or status.version):
+    if status.recovery.condition in ("busy", "unknown"):
         raise MachineError(
             f"Cannot verify OpenClaw. {scrub_setup_detail(status.detail)} "
             "Check machine status."
         )
     return status
+
+
+def _require_recovery(
+    session: GuestSSH | DockerGuest, expected: RecoveryAssessment
+) -> None:
+    if probe_gateway(session).recovery != expected:
+        raise SelectionChanged("OpenClaw recovery changed.")
+
+
+def inspect_release(
+    session: GuestSSH | DockerGuest,
+    *,
+    resume: bool,
+    expected: RecoveryAssessment | None,
+    resolving_tag: bool,
+    choosing_release: bool,
+) -> InstallState | RecoveryAssessment:
+    """Keep enough guest evidence to detect a change while choosing a release."""
+    if expected is not None:
+        if not resume and inspect_install(session) != expected.installation:
+            raise SelectionChanged("OpenClaw installation changed.")
+        _require_recovery(session, expected)
+        return expected
+    if resume:
+        return inspect_recovery(session).recovery
+
+    installation = inspect_install(session)
+    # Preflight alone cannot detect health changes or distinguish absence
+    # from a legacy request while waiting for npm or the operator.
+    if (resolving_tag and not installation.requested) or (
+        choosing_release and installation == InstallState()
+    ):
+        evidence = probe_gateway(session).recovery
+        if evidence.condition in ("busy", "unknown") or (
+            evidence.installation != installation
+        ):
+            raise SelectionChanged("OpenClaw installation changed.")
+        return evidence
+    return installation
+
+
+def recheck_installation(
+    inventory: Inventory,
+    record: MachineRecord,
+    expected: InstallState | RecoveryAssessment,
+) -> GuestSSH | DockerGuest:
+    """Reopen the selected guest after waiting for npm or the operator."""
+    inventory.require_unchanged(record)
+    session = openclaw_session(record)
+    if session is None:
+        raise SelectionChanged("Machine power changed.")
+    if isinstance(expected, RecoveryAssessment):
+        _require_recovery(session, expected)
+    elif inspect_install(session) != expected:
+        raise SelectionChanged("OpenClaw installation changed.")
+    inventory.require_unchanged(record)
+    return session
 
 
 def gateway_status(record: MachineRecord, state: str) -> OpenClawStatus:

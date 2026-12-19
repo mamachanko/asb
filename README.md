@@ -115,7 +115,9 @@ Type to filter. Press **A** to see healthy, absent, busy and unavailable guests.
 
 ASB retries the saved release directly. Passing a tag during an incomplete install also resumes the saved release, even if the tag has moved. To correct a failed initial choice, pass a different exact `--version` before the runtime is verified. For older incomplete installs without a saved choice, ASB offers a release menu in a terminal and requires `--version` in scripts.
 
-Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials, reports success without changes for a healthy gateway and declines version changes.
+Once the runtime is verified, use the same recovery command even if the gateway never started. ASB preserves the installed release, configuration and credentials. Omit `--version` to restore the installed release without contacting npm. A healthy gateway needs no changes.
+
+If you supply `--version` for a verified runtime, the release must match. ASB resolves `latest` or `beta` once per picker refresh for machines that need a lookup. Press **A** to see why a conflicting machine is unavailable. Direct commands explain the conflict and stop. ASB rechecks the machine and runtime after a lookup or release choice before acting or reporting a healthy gateway.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
