@@ -1793,3 +1793,13 @@ def test_local_model_picker_prepares_private_openmp_if_missing(
     assert (
         next(simulated_agent.rglob("llama-server")).parent / "libgomp.so.1"
     ).is_file()
+
+
+def test_model_download_reports_curl_error_without_urls(model_target, simulated_agent):
+    (simulated_agent / "http-failure").touch()
+    failure = runner.invoke(app, model_target)
+    assert failure.exit_code == 1
+    assert "curl exit 22" in failure.stderr
+    assert (
+        "guest-local-secret" not in failure.output and "https://" not in failure.output
+    )

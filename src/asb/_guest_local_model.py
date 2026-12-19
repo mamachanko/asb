@@ -164,7 +164,9 @@ class Asset(NamedTuple):
                 timeout=735,
             )
         if result.returncode:
-            raise ModelError(f"Download failed for {self.path.name}.")
+            raise ModelError(
+                f"Download failed for {self.path.name} (curl exit {result.returncode})."
+            )
         self.verify(part)
         if os.path.lexists(self.path):
             raise ModelError("Starter model destination changed during download.")

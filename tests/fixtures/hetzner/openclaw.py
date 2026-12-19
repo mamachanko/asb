@@ -197,6 +197,12 @@ _run_command = subprocess.run
 
 
 def run(args, **options):
+    if (
+        args[0] == "/usr/bin/curl"
+        and "stdout" in options
+        and (home / "http-failure").exists()
+    ):
+        return subprocess.CompletedProcess(args, 22, "", "guest-local-secret")
     if args[1] == "dashboard":
         return _run_command(args, **options)
     if args[1] == "./install-cli.sh" and (home / "fail-installer").exists():
