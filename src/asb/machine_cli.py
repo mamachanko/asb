@@ -35,6 +35,7 @@ from asb.hetzner_guest import (
 )
 from asb.hetzner_setup import last_verified_hetzner_step
 from asb.hetzner_visit import SSH_RECOVERY, verify_hetzner_login
+from asb.local_model import model_status
 from asb.machine import (
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
@@ -72,7 +73,7 @@ from asb.machine_recovery import (
 from asb.machine_review import review_deletion, show_machines
 from asb.openclaw import OpenClawStatus, gateway_status
 from asb.setup_display import setup_display
-from asb.status_report import next_step, show_status
+from asb.status_report import model_guidance, model_summary, next_step, show_status
 from asb.task_menu import BackToMenu, Task
 from asb.terminal_ui import (
     Click,
@@ -166,7 +167,10 @@ def _setup_action(record: MachineRecord) -> str:
 
 
 def _completion_records(ctx: typer.Context) -> list[MachineRecord]:
-    project = ctx.parent.params.get("project") if ctx.parent is not None else None
+    group = ctx.parent
+    while group is not None and "project" not in group.params:
+        group = group.parent
+    project = group.params["project"] if group else None
     try:
         return Inventory.discover(project).records()
     except (MachineError, OSError):
@@ -1439,7 +1443,7 @@ def status(
         ),
     ] = False,
 ) -> None:
-    """Show provider state, setup progress, last readiness and live OpenClaw health.
+    """Show provider state, setup, readiness, gateway and local model health.
 
     Omit the name or ID in a terminal to select from the inventory.
     """
@@ -1468,6 +1472,7 @@ def status(
             return
         result = observe_status(record)
         runtime = gateway_status(record, result.state)
+        model = model_status(record, runtime)
     if json_output:
         gateway = {
             "installed": runtime.installed,
@@ -1475,7 +1480,12 @@ def status(
             "gateway": runtime.gateway,
             "detail": runtime.detail,
         }
-        typer.echo(json.dumps({**asdict(result), "openclaw": gateway}, indent=2))
+        typer.echo(
+            json.dumps(
+                {**asdict(result), "openclaw": gateway, "local_model": asdict(model)},
+                indent=2,
+            )
+        )
         return
     state = _DOCKER_STATES.get(result.state, result.state.capitalize())
     assessment = assess(record)
@@ -1514,7 +1524,8 @@ def status(
         )
     if assessment.detail:
         typer.echo(f"{'Setup detail':<22}{assessment.detail}")
-    if action := next_step(record, result, runtime):
+    typer.echo(f"Local model           {model_summary(model)}")
+    if action := next_step(record, result, runtime) or model_guidance(record, model):
         typer.echo(action)
 
 
@@ -1719,7 +1730,7 @@ def _access(
 
 @machine_app.command(cls=HelpCommand)
 def doctor(ctx: typer.Context, selector: Selector = None) -> None:
-    """Check a machine's readiness."""
+    """Check machine readiness, the gateway and the optional local model."""
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
         guided = selector is None and _terminal()
@@ -1785,6 +1796,14 @@ def _check_readiness(
             command = recovery_command(record, "install", "--resume")
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
+    if diagnosis.openclaw is not None:
+        with waiting("Checking local model…"):
+            model = model_status(record, diagnosis.openclaw)
+        typer.echo(f"  {model.outcome}  Local model · {model_summary(model)}")
+        if guidance := model_guidance(record, model):
+            typer.echo(guidance, err=True)
+        if model.outcome == "FAIL":
+            raise typer.Exit(1)
     typer.echo(f"{record.name} is ready.")
 
 

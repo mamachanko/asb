@@ -70,7 +70,7 @@ Press Ctrl+C to pause setup. The exit summary reports the last verified step and
 
 ## Install the OpenClaw gateway
 
-Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw**, **View gateway logs**, **Open terminal UI** or **Open web UI**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
+Run `asb openclaw` (or `asb oc`) in a terminal to choose **Install OpenClaw**, **Recover OpenClaw**, **View gateway logs**, **Open terminal UI**, **Open web UI** or **Set up a local model**. To use a different local inventory, run `asb openclaw --project PATH`. Use the arrow keys and Enter, click a task or choose its number in a text terminal.
 
 Esc clears the filter, goes back one choice or exits at the menu. After reading a result, press Enter to return to the menu or Esc to exit. Exiting chat or stopping browser forwarding with Ctrl+C returns you to the menu with the same task selected. Direct commands return to your prompt. Use `asb openclaw --help` for the command list.
 
@@ -86,7 +86,7 @@ Look for a healthy gateway in the status report. Press Ctrl+C to stop following 
 
 For a fresh scripted install, supply both the machine and `--version`. Use an exact npm release to bypass registry lookup on your workstation. To follow a release channel, pass `--version latest` or `--version beta`. ASB looks up the tag on npm and shows the exact release before installation.
 
-In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat with an agent. You can also choose **Open web UI**, **Open agent shell** or **View logs**. Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
+In a terminal, omit the machine or version to start the guide. ASB skips choices it can resolve, such as a sole eligible machine or an installed release. After verifying the gateway, the guide shows the machine, release, account, loopback port and boot status. Once the result appears, press Enter to **Open terminal UI** and chat with an agent. You can also choose **Open web UI**, **Open agent shell**, **View logs** or [**Set up a local model**](docs/interactive-cli.md#optional-starter-model). Press Esc to **Finish** with a summary. Supplying both inputs or using a text-only terminal leaves the summary inline.
 
 If you already know which interface you want, run `asb oc tui sandbox` or `asb oc ui sandbox`. Both commands check the live gateway independently of the last machine readiness check.
 
@@ -120,6 +120,57 @@ Once the runtime is verified, use the same recovery command even if the gateway 
 If you supply `--version` for a verified runtime, the release must match. ASB resolves `latest` or `beta` once per picker refresh for machines that need a lookup. Press **A** to see why a conflicting machine is unavailable. Direct commands explain the conflict and stop. ASB rechecks the machine and runtime after a lookup or release choice before acting or reporting a healthy gateway.
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
+
+### Set up the optional local model
+
+On a machine with a healthy OpenClaw gateway, you can chat without signing in to a model provider. In this example the machine is called `sandbox`.
+
+```sh
+asb oc local-model install sandbox
+asb machine status sandbox
+asb oc tui sandbox
+```
+
+You can also choose **Set up a local model** after guided installation or from the `asb oc` menu. Check the target and download size, then choose **Set up model**. The default is **Cancel**. Installing or recovering the gateway and opening either chat interface never download a model.
+
+**Expect a slow first reply.** In two fresh sessions on a 4 GB Hetzner server with two shared CPUs, first replies took over ten minutes. Follow-ups took 34 to 58 seconds. The experimental model sometimes forgot corrections or tried unnecessary tools.
+
+| Before you install | What to expect |
+| --- | --- |
+| Download | 731 MB for LFM2.5 1.2B Instruct Q4_K_M, plus the llama.cpp b13435 CPU runtime for Ubuntu x86-64 or ARM64 |
+| Memory | ASB recommends 4 GB of RAM and 2 GiB of swap on smaller machines. It reports guest memory and swap, including Docker limits, without changing either. |
+| Existing model | ASB checks the default agent’s model choice before downloading. If you already chose a model, setup stops and keeps your choice. |
+| Machine selection | Omit the target in a terminal to use the picker. Use `asb oc -p PATH local-model install` for another project. Scripts require a name or ID. Pass `--start` to allow starting a stopped machine. |
+
+ASB checks free space and verifies downloads against pinned SHA-256 digests. It stores the model, runtime and any required private OpenMP library under `~/.local/share/asb/openclaw/local-model` on the machine.
+
+The inference service runs as `agent` and listens only on `127.0.0.1:8081` inside the guest. Docker uses runit. On Hetzner, ASB verifies the saved SSH host key and enables the systemd user unit `asb-local-model.service`. The service survives logout and starts at boot. The firewall stays unchanged.
+
+ASB verifies the loaded model and configures `asb-local/lfm1200` with a 32,768-token window for the default agent. It preserves other agents, workspace settings, tools, skills, credentials and conversations. A short request through the gateway confirms that the local model returned text without a fallback. Your first chat includes the agent’s workspace and tools, which the routing check skips.
+
+#### Resume or repair setup
+
+If your connection drops, wait for the guest to finish any work in progress. Repeat `asb oc local-model install sandbox` to reuse verified files and restart a stopped service. ASB leaves healthy processes running and preserves the installed OpenClaw release.
+
+If activation fails, ASB reverses only its own unchanged edits, checks gateway health and keeps verified files for retry. Use the printed log and retry commands for the original machine. If ASB cannot verify ownership or match an interrupted setup to the current configuration, review the agent and provider settings before retrying.
+
+If you switch providers or clear the primary later, the local service stays available. Repeating installation checks the service and keeps your current selection.
+
+### Remove the starter model
+
+Run `asb oc local-model remove sandbox` to stop the service, disable startup and reclaim the runtime, weights and partial downloads. Omit the target in a terminal to pick a machine. In scripts supply a name or ID and use `--start` to allow starting a stopped machine.
+
+ASB clears its unchanged primary and provider, then checks the running gateway’s agent list before stopping the service. It preserves a replacement model, credentials, agents and conversations. If you disabled gateway configuration reload, enable it before removal. If another agent uses the local provider or ASB finds changed files, review the conflict before retrying.
+
+After an interruption, wait for guest work to finish and repeat the printed removal command. Removing an already absent starter model succeeds.
+
+### Read local model logs
+
+Use `asb oc local-model logs sandbox` for the starter model’s last 100 service entries, even if startup or activation failed. For gateway output, use `asb oc logs sandbox`.
+
+Run `asb openclaw --project PATH local-model logs --follow` in a terminal to choose a machine and watch for new entries. Press Ctrl+C to stop following. Scripts must supply a name or ID. Pass `--start` to allow starting a stopped machine.
+
+ASB checks the managed runit service on Docker or systemd user unit on Hetzner before reading logs. If setup stopped before the service was created, there are no service logs yet.
 
 ### Chat in the terminal
 
@@ -200,6 +251,16 @@ Use `asb machine ls --ids` for names and stable IDs without contacting either pr
 
 Status suggests a machine check or recovery before optional OpenClaw work. If the machine is stopped or unreachable, status explains why gateway health is unknown. If machine checks pass but the installed gateway fails, `doctor` still exits with `1`. The machine keeps its successful readiness result.
 
+After switching providers, use `asb machine status sandbox` to see whether the starter model is still running. For example, a healthy local service can remain available while the default agent uses another model.
+
+```text
+   Local model   asb-local/lfm1200 · installed · service healthy · not selected
+```
+
+Status and doctor check the owned listener, the service health endpoint and the loaded model. They never start the machine or send a prompt. Installation checks the gateway route with a short inference request. Only an actual conversation exercises the agent’s workspace and tools.
+
+After machine and gateway checks pass, `asb machine doctor sandbox` skips an absent, unselected model and passes a healthy installation. It exits with `1` for a selected model that is missing or broken, or if it cannot verify model state. An incomplete or broken installation that the default agent no longer selects produces a warning and exit `0`. Use the printed command to repair it or remove an unused installation. The model check never changes saved setup or the last machine readiness result.
+
 A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
@@ -237,6 +298,11 @@ asb machine --project /path/to/project status sandbox --json
 | `setup_detail` | Recorded setup progress or the last issue. Docker returns `null` at both `baseline` and `ready`. Use `setup_step` to distinguish them. |
 | `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live provider state and later setup errors. |
 | `openclaw` | `installed` is true, false for confirmed absence, or null if unknown. `version` is the installed release or null. `gateway` is `healthy`, `unhealthy`, or `unknown`. `detail` explains the result. |
+| `local_model.id` | The managed OpenClaw model ID, `asb-local/lfm1200`, even when absent. |
+| `local_model.installation` | `installed`, `partial` for incomplete files or activation, `absent` or `unknown`. |
+| `local_model.service` | `healthy`, `unhealthy`, `absent` or `unknown`. |
+| `local_model.selected` | Whether the default agent selects this model, including an agent override. Boolean or `null` if unknown. |
+| `local_model.detail` | Explains an unverified check. Empty for known states. |
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
 
 Status exits with `0` on success, including stopped containers, incomplete setup, and failed last checks. Unknown or unmanaged selectors, missing containers, ownership mismatches, and other machine errors exit with `1`. Errors go to stderr and leave stdout empty, including with `--json`. Command usage errors exit with `2`.

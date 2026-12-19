@@ -3,6 +3,7 @@ import shlex
 
 import pytest
 from rich.text import Text
+from simulated_guest import model_memory
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -71,7 +72,7 @@ def verified_machine(tmp_path, monkeypatch):
                 ipv4_enabled=True,
                 ipv6_enabled=False,
                 ssh_public_key_path=str(key_path),
-                ssh_key_fingerprint="fixture",
+                ssh_key_fingerprint="SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
                 firewall_id="7111",
                 address="192.0.2.19",
                 purchase_state="allocated",
@@ -166,6 +167,9 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
                     command, 1, "", "Gateway service failed to start."
                 )
             active = True
+        elif operation == "model-status":
+            response = dict(installation="absent", service="absent", selected=False)
+            return CompletedProcess(command, 0, json.dumps(response), "")
         elif operation in ("observe", "status"):
             assert user == "agent"
             detail = "OpenClaw 2026.11.12 · Node v24.22.1 · agent · loopback"
@@ -229,6 +233,17 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
     from asb.hetzner_guest import GuestSSH
 
     def guest(ssh, user, command, *, timeout=30, output=None):
+        if "$(hostname)" in command or command.startswith("/bin/bash --login"):
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if command.endswith("observe /var/lib/asb/first-boot"):
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                json.dumps(
+                    dict(state="completed", detail="Ready", reboot_pending=False)
+                ),
+                "",
+            )
         if user == "admin":
             assert command.endswith("loginctl enable-linger agent")
             if (tmp_path / "interrupt-boot").exists():
@@ -238,7 +253,7 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
                 (tmp_path / ".openclaw/.asb-managed").write_text("requested 2026.1.1")
             return subprocess.CompletedProcess(command, 0, "", "")
         assert user == "agent"
-        if command == "true" or "$(hostname)" in command:
+        if command == "true":
             return subprocess.CompletedProcess(command, 0, "", "")
         return openclaw_guest(command, output)
 
@@ -276,6 +291,8 @@ def test_install_checks_native_gateway(verified_machine, simulated_agent):
     )
     assert result.exit_code == 0, result.output
     assert "OpenClaw gateway is ready" in result.stdout
+    assert "Set up a local model" not in result.output
+    assert not (simulated_agent / "downloads").exists()
     assert "2026.11.3-beta.1" in result.stdout
     activity = [
         "Downloading install-cli.sh",
@@ -1615,3 +1632,232 @@ def test_resume_cannot_reinstall_a_runtime_lost_during_boot_setup(
     assert "changed" in result.stderr
     assert (runtime / ".asb-managed").read_text() == "requested 2026.1.1"
     assert not (runtime / "openclaw.json").exists()
+
+
+def test_local_model_requires_target_and_healthy_gateway(
+    verified_machine, simulated_agent
+):
+    record, _, _ = verified_machine
+    args = ["oc", "-p", str(record.root), "local-model", "install"]
+    missing = runner.invoke(app, args)
+    assert missing.exit_code == 2
+    assert "machine name or ID" in missing.stderr
+
+    result = runner.invoke(app, [*args, record.name])
+    assert result.exit_code == 1
+    assert not result.stdout
+    assert (
+        f"openclaw --project {record.root} install {record.qualified_id}"
+        in result.stderr
+    )
+    assert not (simulated_agent / ".openclaw").exists()
+
+
+@pytest.fixture
+def model_target(verified_machine, simulated_agent):
+    record, *_ = verified_machine
+    args = ["oc", "-p", str(record.root)]
+    result = runner.invoke(
+        app, [*args, "install", record.name, "--version", "2026.11.12"]
+    )
+    assert result.exit_code == 0, result.output
+    model_memory(simulated_agent, ram_limit=2**31, swap_limit=0)
+    (simulated_agent / "libgomp.so.1").touch()
+    return [*args, "local-model", "install", record.name]
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        (
+            {"agents": {"defaults": {"model": {"primary": "other/choice"}}}},
+            "already selects",
+        ),
+        (
+            {
+                "agents": {
+                    "list": [
+                        {"id": "one"},
+                        {"id": "two", "default": True, "model": "other/choice"},
+                    ]
+                }
+            },
+            "already selects",
+        ),
+        (
+            {
+                "agents": {
+                    "list": [
+                        {"id": "one", "default": True},
+                        {"id": "two", "default": True},
+                    ]
+                }
+            },
+            "ambiguous",
+        ),
+        (
+            {"models": {"providers": {"asb-local": {"apiKey": "existing-key"}}}},
+            "provider",
+        ),
+        ({"$include": "another-file"}, "ambiguous"),
+        (
+            {"agents": {"entries": {"personal": {"model": "other/choice"}}}},
+            "already selects",
+        ),
+        ({"agents": {"entries": {}}}, "ambiguous"),
+        ({"agents": {"list": [{"id": "one"}, {"id": "two"}]}}, "ambiguous"),
+    ],
+)
+def test_local_model_preserves_existing_choices(
+    model_target, simulated_agent, extra, reason
+):
+    config = simulated_agent / ".openclaw/openclaw.json"
+    original = json.dumps({**json.loads(config.read_text()), **extra})
+    config.write_text(original)
+    result = runner.invoke(app, model_target)
+    assert result.exit_code == 1, result.output
+    assert reason in result.stderr
+    assert not result.stdout
+    assert "existing-key" not in result.output
+    assert config.read_text() == original
+    assert not (simulated_agent / "downloads").exists()
+
+
+def test_local_model_prepares_verified_files(model_target, simulated_agent):
+    config = simulated_agent / ".openclaw/openclaw.json"
+    previous = config.read_bytes()
+    result = runner.invoke(app, model_target)
+    assert result.exit_code == 0, result.output
+    assert "gateway verified the starter model asb-local/lfm1200" in result.stdout
+    assert "731 MB" in result.stderr and "ten minutes" in result.stderr
+    assert "2048 MiB RAM" in result.stderr and "0 MiB swap" in result.stderr
+    assert "4 GB" in result.stderr and "2 GiB" in result.stderr
+    assert "guest-local-secret" not in result.output
+    active = json.loads(config.read_bytes())
+    assert active["gateway"] == json.loads(previous)["gateway"]
+    assert active["agents"]["defaults"]["model"]["primary"] == "asb-local/lfm1200"
+    assert next(simulated_agent.rglob("llama-server")).is_file()
+    assert next(simulated_agent.rglob("*.gguf")).read_bytes() == b"weights"
+    downloads = simulated_agent / "downloads"
+    downloads.unlink()
+    (simulated_agent / "space").write_text("2")
+    repeat = runner.invoke(app, model_target)
+    assert repeat.exit_code == 0, repeat.output
+    assert json.loads(config.read_bytes()) == active
+    assert not downloads.exists()
+
+
+@pytest.mark.parametrize("failure", ["bad", "interrupted"])
+def test_local_model_retries_interrupted_download(
+    model_target, simulated_agent, failure
+):
+    fault = simulated_agent / failure
+    fault.touch()
+    result = runner.invoke(app, model_target)
+    assert result.exit_code == 1, result.output
+    assert "Retry:" in result.stderr
+    if failure == "bad":
+        assert "checksum mismatch" in result.stderr
+    assert not list(simulated_agent.rglob("*.gguf"))
+    fault.unlink()
+    repeat = runner.invoke(app, model_target)
+    assert repeat.exit_code == 0, repeat.output
+    urls = (simulated_agent / "downloads").read_text()
+    assert urls.count(".tar.gz") == 1
+    assert urls.count(".gguf") == 2
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("unsupported", "Unsupported architecture"),
+        ("space", "1 MiB available"),
+        ("occupied", "8081"),
+        (".local/share/asb/openclaw/local-model", "ownership"),
+        (".config/systemd/user/asb-local-model.service", "service"),
+        ("unhealthy", "--resume"),
+    ],
+)
+def test_local_model_refuses_before_download(
+    model_target, simulated_agent, fault, reason
+):
+    conflict = simulated_agent / fault
+    conflict.write_text("1")
+    result = runner.invoke(app, model_target)
+    assert result.exit_code == 1, result.output
+    assert reason in result.stderr
+    assert not (simulated_agent / "downloads").exists()
+    assert conflict.read_text() == "1"
+
+
+def test_local_model_stopped_target(verified_machine, stopped_server, simulated_agent):
+    record, *_ = verified_machine
+    args = [
+        "openclaw",
+        "--project",
+        str(record.root),
+        "local-model",
+        "install",
+        record.id,
+    ]
+    stopped = runner.invoke(app, args)
+    assert stopped.exit_code == 1
+    assert f"local-model install {record.qualified_id} --start" in stopped.stderr
+    assert not stopped_server
+    started = runner.invoke(app, [*args, "--start"])
+    assert started.exit_code == 1
+    assert len(stopped_server) == 1
+    assert "OpenClaw is not installed" in started.stderr
+
+
+def test_local_model_rechecks_target_after_gateway_check(
+    model_target, verified_machine, monkeypatch, simulated_agent
+):
+    from asb.hetzner_guest import GuestSSH
+
+    record, *_ = verified_machine
+    original = GuestSSH.run
+
+    def change_target(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if '"passed": true' in result.stdout:
+            record.path.unlink()
+        return result
+
+    monkeypatch.setattr(GuestSSH, "run", change_target)
+    result = runner.invoke(app, model_target)
+    assert result.exit_code == 1, result.output
+    assert not (simulated_agent / "downloads").exists()
+
+
+def test_local_model_picker_prepares_private_openmp_if_missing(
+    model_target, simulated_agent, monkeypatch
+):
+    from asb import machine_cli
+
+    monkeypatch.setattr(machine_cli, "_terminal", lambda: True)
+    (simulated_agent / "libgomp.so.1").unlink()
+    result = runner.invoke(app, model_target[:-1])
+    assert result.exit_code == 0, result.output
+    assert (
+        next(simulated_agent.rglob("llama-server")).parent / "libgomp.so.1"
+    ).is_file()
+
+
+def test_model_download_reports_curl_error_without_urls(model_target, simulated_agent):
+    (simulated_agent / "http-failure").touch()
+    failure = runner.invoke(app, model_target)
+    assert failure.exit_code == 1
+    assert "curl exit 22" in failure.stderr
+    assert (
+        "guest-local-secret" not in failure.output and "https://" not in failure.output
+    )
+
+
+def test_hetzner_starter_model_diagnostics(
+    ready_machine, model_target, simulated_agent
+):
+    from model_checks import check_model_diagnostics
+
+    record, _ = ready_machine
+    check_model_diagnostics(record, lambda: runner.invoke(app, model_target))

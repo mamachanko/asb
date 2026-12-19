@@ -202,6 +202,13 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "setup_detail": None,
             "readiness": "ready",
             "checked_at": record["checked_at"],
+            "local_model": {
+                "id": "asb-local/lfm1200",
+                "installation": "absent",
+                "service": "absent",
+                "selected": False,
+                "detail": "",
+            },
             "openclaw": {
                 "installed": False,
                 "version": None,
@@ -632,9 +639,9 @@ def disposable_machine(request, installed_asb, tmp_path):
             timeout=timeout,
         )
 
-    def follow_logs():
+    def follow_logs(*group):
         with subprocess.Popen(
-            [str(installed_asb), "openclaw", "logs", name, "--follow"],
+            [str(installed_asb), "openclaw", *group, "logs", name, "--follow"],
             cwd=project,
             stdout=subprocess.PIPE,
             start_new_session=True,
@@ -900,3 +907,170 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
     assert status()["gateway"] == "healthy"
     assert status()["version"] == OPENCLAW_TEST_VERSION
     assert shell(snapshot).splitlines()[0] == before.splitlines()[0]
+
+    docker = record["backend"] == "docker"
+    if docker or os.getenv("ASB_TEST_CPX02_SWAP") != "1":
+        # Keep credentials in the guest. Compare a digest of the original
+        # configuration, excluding exactly the two new model fields.
+        def gateway_digest(active, replacement=False):
+            return shell(f"""
+python3 - <<'CHECK'
+import hashlib, json
+from pathlib import Path
+config = json.loads(Path(".openclaw/openclaw.json").read_text())
+if {active}:
+    model = config["agents"]["defaults"].pop("model")
+    assert model == dict(primary="asb-local/lfm1200")
+    provider = config["models"]["providers"].pop("asb-local")
+    assert provider["models"][0]["contextWindow"] == 32768
+if {replacement}:
+    assert config["agents"]["defaults"].pop("model") == dict(primary="openai/gpt-4o")
+for parent, key in [("agents", "defaults"), ("models", "providers")]:
+    if config.get(parent, {{}}).get(key) == {{}}:
+        del config[parent][key]
+    if config.get(parent) == {{}}:
+        del config[parent]
+print(hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest())
+CHECK
+""")
+
+        original = gateway_digest(False)
+        activated = cli("oc", "local-model", "install", name, timeout=1900)
+        assert "asb-local/lfm1200" in activated.stdout
+
+        def check_without_agent_login():
+            # Only admin may sign in between the reboot and this check.
+            cli(
+                "machine",
+                "shell",
+                name,
+                "--admin",
+                input="""set -eu
+test "$(loginctl show-user agent -p Linger --value)" = yes
+for attempt in $(seq 1 15); do
+  sessions=$(loginctl show-user agent -p Sessions --value)
+  test -n "$sessions" || break
+  sleep 1
+done
+test -z "$sessions"
+curl --noproxy '*' -fsS --retry 10 --retry-connrefused --retry-delay 2 \
+  --max-time 5 http://127.0.0.1:8081/health
+""",
+            )
+
+        if not docker:
+            check_without_agent_login()
+        assert gateway_digest(True) == original
+
+        def check_starter_model():
+            supervisor = (
+                "pid=$(cat services/asb-local-model/supervise/pid)"
+                if docker
+                else "systemctl --user is-enabled --quiet asb-local-model.service\n"
+                "pid=$(systemctl --user show -p MainPID --value "
+                "asb-local-model.service)"
+            )
+            lines = shell(f"""
+ss -H -ltnp 'sport = :8081'
+{supervisor}
+test "$(stat -c %U /proc/$pid)" = agent
+runtime=.local/share/asb/openclaw/local-model/llama-b13435
+test "/proc/$pid/exe" -ef "$runtime/llama-server"
+echo "$pid"
+curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
+""").splitlines()
+            listener, pid, *models = lines
+            assert listener.split()[3] == "127.0.0.1:8081"
+            assert f"pid={pid}," in listener
+            assert [item["id"] for item in json.loads("".join(models))["data"]] == [
+                "lfm1200"
+            ]
+
+            return pid
+
+        pid = check_starter_model()
+        report = json.loads(cli("machine", "status", name, "--json").stdout)
+        assert report["local_model"]["installation"] == "installed"
+        assert report["local_model"]["service"] == "healthy"
+        assert report["local_model"]["selected"] is True
+        gateway_before = shell(snapshot)
+        cli("oc", "local-model", "install", target, timeout=360)
+        assert check_starter_model() == pid
+        assert shell(snapshot) == gateway_before
+
+        shell(
+            "sv -w 30 down /home/agent/services/asb-local-model"
+            if docker
+            else "systemctl --user stop asb-local-model.service"
+        )
+        assert not shell("ss -H -ltn 'sport = :8081'")
+        failed = cli("machine", "doctor", name, expected=1)
+        assert "PASS  OpenClaw gateway" in failed.stdout
+        assert "FAIL  Local model" in failed.stdout
+        assert f"local-model install {target}" in failed.stderr
+        cli("oc", "local-model", "install", target, timeout=360)
+        assert check_starter_model() != pid
+        assert shell(snapshot) == gateway_before
+        assert status()["version"] == OPENCLAW_TEST_VERSION
+        recent = shell(
+            "tail -n 10 services/asb-local-model/log/main/current"
+            if docker
+            else "journalctl --user -u asb-local-model.service -n 10 --quiet --no-pager"
+        )
+        logs = cli("oc", "local-model", "logs", name)
+        assert recent and recent in logs.stdout
+        follow_logs("local-model")
+        restart()
+        if not docker:
+            check_without_agent_login()
+        wait_healthy()
+        check_starter_model()
+        assert gateway_digest(True) == original
+        reply = json.loads(
+            shell(
+                "~/.local/bin/openclaw infer model run --gateway --agent main "
+                "--model asb-local/lfm1200 --prompt 'Reply with a word.' --json"
+            )
+        )
+        assert reply["ok"] is True and reply["transport"] == "gateway"
+        assert reply["provider"] == "asb-local" and reply["model"] == "lfm1200"
+        assert reply["attempts"] == []
+        assert any(part.get("text", "").strip() for part in reply["outputs"])
+
+        if docker:
+            # Keep only verified downloads and their original receipt to
+            # exercise resuming partial setup without a second 731 MB fetch.
+            shell("""
+mkdir -m 700 model-staging
+root=.local/share/asb/openclaw/local-model
+cp "$root"/owner.json "$root"/*.gguf "$root"/*.tar.gz model-staging/
+if test -f "$root/libgomp1.deb"; then cp "$root/libgomp1.deb" model-staging/; fi
+""")
+
+            def remove_starter(replacement):
+                cli("oc", "local-model", "remove", target, timeout=420)
+                assert not shell("""
+test ! -e services/asb-local-model
+test ! -e .local/share/asb/openclaw/local-model
+ss -H -ltn 'sport = :8081'
+""")
+                assert status()["gateway"] == "healthy"
+                assert gateway_digest(False, replacement) == original
+
+            remove_starter(False)
+            shell("mv model-staging .local/share/asb/openclaw/local-model")
+            cli("oc", "local-model", "install", target, timeout=360)
+            check_starter_model()
+            shell("""
+python3 - <<'SWITCH'
+import json
+from pathlib import Path
+path = Path(".openclaw/openclaw.json")
+config = json.loads(path.read_text())
+config["agents"]["defaults"]["model"]["primary"] = "openai/gpt-4o"
+path.write_text(json.dumps(config))
+SWITCH
+""")
+            wait_healthy()
+            check_starter_model()
+            remove_starter(True)

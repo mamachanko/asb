@@ -193,6 +193,13 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
                 "context": "hetzner",
                 "provider_id": None,
                 "state": "pending",
+                "local_model": {
+                    "id": "asb-local/lfm1200",
+                    "installation": "unknown",
+                    "service": "unknown",
+                    "selected": None,
+                    "detail": "Skipped because the gateway installation is unverified.",
+                },
                 "openclaw": {
                     "installed": None,
                     "version": None,
@@ -369,6 +376,17 @@ def test_slow_status_without_animation(status_inventory, mode):
         else:
             assert terminal.output.count(b"Machine status") == 1
             assert b"Stopped" in terminal.output and b"Checking" not in terminal.output
+
+
+def test_status_shows_gateway_before_slow_model_check(ready_hetzner):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), "model_delay": 0.6}))
+    with asb.dashboard("status", "sandbox") as tty:
+        progress = tty.wait_for("Checking local model")
+        assert "Gateway healthy" in progress
+        tty.wait_for("·  Local model")
+        assert tty.process.wait(timeout=5) == 0
 
 
 def test_status_shows_saved_then_live_facts_through_an_ssh_timeout(ready_hetzner):
@@ -579,6 +597,7 @@ def test_terminal_status_separates_stopped_power_from_saved_success(status_inven
     assert "Docker" in report and "recorded" in report
     assert "Last readiness" in report and "Passed" in report and "ago" in report
     assert "Skipped" in report and "not running" in report
+    assert "·  Local model" in report
     assert "Machine ID" not in report and docker.provider_id not in report
     assert f"shell {docker.inventory_id}:{docker.id} --start" in report
     assert "2025-01-02" not in report
@@ -2050,6 +2069,7 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
         "readiness",
         "checked_at",
         "openclaw",
+        "local_model",
     }
     assert status["id"] == machine_id
     assert status["provider_id"] == "914"
@@ -2153,6 +2173,8 @@ def test_hetzner_commands_keep_saved_status_during_an_ssh_timeout(ready_hetzner)
     assert runtime["installed"] is None
     assert runtime["gateway"] == "unknown"
     assert "Operation timed out" in runtime["detail"]
+    assert saved.pop("local_model")["installation"] == "absent"
+    assert outage.pop("local_model")["installation"] == "unknown"
     assert outage == saved
 
     guest.write_text(json.dumps({**during_outage, "mode": "completed"}))

@@ -193,10 +193,14 @@ else:
     elif (
         state.get("fresh_openclaw")
         and role == "agent"
-        and command.startswith("/usr/bin/python3 -c ")
+        and command.startswith(("/usr/bin/python3 -c ", "exec python3 -c "))
     ):
-        _, _, program, *args = shlex.split(command)
+        _, _, program, *args = shlex.split(command.removeprefix("exec "))
         exec_guest(fixture, program, *args)
+    elif command.endswith(" model-status hetzner"):
+        if delay := state.get("model_delay"):
+            time.sleep(delay)
+        print(json.dumps(dict(installation="absent", service="absent", selected=False)))
     elif command.endswith(" dashboard"):
         assert role == "agent"
         _, _, program, *args = shlex.split(command)

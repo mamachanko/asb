@@ -6,10 +6,25 @@ import sys
 from pathlib import Path
 
 
+def model_memory(home, *, ram_limit=None, swap_limit=None):
+    (home / "proc/self").mkdir(parents=True)
+    (home / "proc/self/cgroup").write_text("0::/")
+    (home / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 4194304 kB")
+    for name, limit in (("memory.max", ram_limit), ("memory.swap.max", swap_limit)):
+        if limit is not None:
+            (home / "cgroup").mkdir(exist_ok=True)
+            (home / "cgroup" / name).write_text(str(limit))
+
+
 def guest_command(home, program, *args):
     simulation = Path(__file__).parent / "fixtures/hetzner/openclaw.py"
     program = program.replace("/home/agent", str(home)).replace(
         "/proc", str(home / "proc")
+    )
+    program = program.replace("/usr/bin/journalctl", str(home / "journalctl"))
+    program = program.replace("/sys/fs/cgroup", str(home / "cgroup"))
+    program = program.replace(
+        "/usr/lib/{arch}-linux-gnu/libgomp.so.1", str(home / "libgomp.so.1")
     )
     return [sys.executable, "-c", simulation.read_text() + "\n" + program, *args]
 
