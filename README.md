@@ -141,6 +141,12 @@ ASB sends one short request through the gateway and checks that the selected loc
 
 If activation fails, ASB undoes its unchanged settings, keeps the service and verified files for retry and checks gateway health. If someone changed the provider or another agent now uses it, inspect the configuration and the suggested gateway logs before retrying.
 
+### Remove the starter model
+
+Run `asb oc local-model remove sandbox` to stop the service, disable startup and reclaim the runtime, weights and partial downloads. Omit the target in a terminal to pick a machine. In scripts supply a name or ID and use `--start` to allow starting a stopped machine.
+
+ASB clears its unchanged primary and provider, leaving the gateway running with no model or with your replacement choice. It keeps credentials, agents and conversations. If another agent uses the local provider or ASB finds changed files, review the conflict before retrying. After interruption, wait for guest work to finish and repeat the printed removal command. Removing an already absent starter model succeeds.
+
 ### Read local model logs
 
 Use `asb oc local-model logs sandbox` for the starter model’s last 100 service entries, even if startup or activation failed. For gateway output, use `asb oc logs sandbox`.

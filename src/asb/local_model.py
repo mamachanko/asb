@@ -77,3 +77,22 @@ def install_model(record: MachineRecord, progress: InstallProgress) -> bool:
     _stage_result(f"{verified}. {current}", result)
     progress.complete(stage)
     return "asb:model-inactive" not in result.stdout.splitlines()
+
+
+def remove_model(record: MachineRecord) -> bool:
+    session = openclaw_session(record)
+    if session is None:
+        raise MachineError(
+            "The recorded guest must be running for local model removal."
+        )
+    command = shlex.join(
+        ("/usr/bin/python3", "-c", guest_program(), record.backend, "remove")
+    )
+    Inventory(record.root).recheck(record, require_unchanged=True)
+    result = session.run("agent", command, timeout=360)
+    output = _stage_result("Removing the starter model", result).splitlines()
+    if "asb:model-removed" in output:
+        return True
+    if "asb:model-absent" in output:
+        return False
+    raise MachineError("Could not verify removal of the starter model.")

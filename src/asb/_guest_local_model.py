@@ -1,6 +1,7 @@
 """Manage the optional starter model as agent on an Ubuntu ASB guest."""
 
 import copy
+import errno
 import fcntl
 import hashlib
 import json
@@ -328,9 +329,13 @@ def check_openmp(arch: str, package: Asset) -> Path:
     return path
 
 
-def check_runtime(archive: Path, arch: str, package: Asset | None) -> None:
+def check_runtime(
+    archive: Path, arch: str, package: Asset | None, *, removing: bool = False
+) -> None:
     with tarfile.open(archive, "r:gz") as tar:
         if not os.path.lexists(RUNTIME):
+            if removing:
+                return
             with tempfile.TemporaryDirectory(dir=ROOT) as temp:
                 tar.extractall(temp, filter="data")
                 (Path(temp) / RUNTIME.name).rename(RUNTIME)
@@ -341,6 +346,8 @@ def check_runtime(archive: Path, arch: str, package: Asset | None) -> None:
             if member.isdir():
                 continue
             path = ROOT / member.name
+            if removing and not os.path.lexists(path):
+                continue
             expected.add(path)
             if member.issym():
                 if path.is_symlink() and str(path.readlink()) == member.linkname:
@@ -355,10 +362,12 @@ def check_runtime(archive: Path, arch: str, package: Asset | None) -> None:
             raise ModelError(
                 "The starter model runtime differs from the verified build."
             )
-        if package:
+        if package and (not removing or os.path.lexists(RUNTIME / "libgomp.so.1")):
             expected.add(check_openmp(arch, package))
         if set(RUNTIME.iterdir()) != expected:
             raise ModelError("Unexpected files in the starter model runtime.")
+    if removing:
+        return
     try:
         run(SERVER, "--version")
     except (OSError, subprocess.SubprocessError) as error:
@@ -380,18 +389,23 @@ def owner_record(digest: str) -> dict:
     return {"schema": 1, "runtime": digest, "model": MODEL.digest}
 
 
-def prepare(lock_fd: int) -> None:
-    arch = run("/usr/bin/uname", "-m")
-    if arch not in ARCHIVES:
-        raise ModelError("Unsupported architecture. Use x86_64 or aarch64 Ubuntu.")
-    cpu, size, expanded, digest = ARCHIVES[arch]
-    archive = Asset(
+def runtime_asset(arch: str) -> Asset:
+    cpu, size, _, digest = ARCHIVES[arch]
+    return Asset(
         ROOT / "llama-b13435.tar.gz",
         "https://github.com/ggml-org/llama.cpp/releases/download/b13435/"
         f"llama-b13435-bin-ubuntu-{cpu}.tar.gz",
         size,
         digest,
     )
+
+
+def prepare(lock_fd: int) -> None:
+    arch = run("/usr/bin/uname", "-m")
+    if arch not in ARCHIVES:
+        raise ModelError("Unsupported architecture. Use x86_64 or aarch64 Ubuntu.")
+    archive = runtime_asset(arch)
+    _, size, expanded, _ = ARCHIVES[arch]
     owner = owner_record(archive.digest)
     if os.path.lexists(ROOT):
         check_owner(owner)
@@ -594,14 +608,14 @@ def start_systemd() -> None:
         run(*SYSTEMCTL, "start", UNIT.name)
 
 
-def check_runit() -> None:
+def check_runit(service: Path = RUNIT) -> None:
     check_service_owner()
     conflict = ModelError("Cannot verify ownership of the local model runit service.")
-    for path in (RUNIT.parent, RUNIT, RUNIT / "log", RUNIT / "log/main"):
+    for path in (service.parent, service, service / "log", service / "log/main"):
         if path.is_symlink() or not path.is_dir():
             raise conflict
     for name, script in RUN_SCRIPTS.items():
-        path = RUNIT / name
+        path = service / name
         if (
             path.is_symlink()
             or not path.is_file()
@@ -609,11 +623,11 @@ def check_runit() -> None:
             or not os.access(path, os.X_OK)
         ):
             raise conflict
-    for directory, subdir in ((RUNIT, "log"), (RUNIT / "log", "main")):
+    for directory, subdir in ((service, "log"), (service / "log", "main")):
         for path in directory.iterdir():
             if path.name not in {"run", "supervise", subdir} or path.is_symlink():
                 raise conflict
-    logs = RUNIT / "log/main"
+    logs = service / "log/main"
     if (logs / "current").is_symlink() or os.path.lexists(logs / "config"):
         raise conflict
 
@@ -822,7 +836,7 @@ def replace_config(before: dict, after: dict) -> None:
         staged = Path(temp) / CONFIG.name
         staged.write_text(json.dumps(after, indent=2) + "\n")
         if read_config() != before:
-            raise ModelError("OpenClaw configuration changed during activation.")
+            raise ModelError("OpenClaw configuration changed during the update.")
         staged.replace(CONFIG)
 
 
@@ -995,19 +1009,206 @@ def activate(
         ) from error
 
 
-def install(backend: str) -> None:
+RETIRED = ROOT / "runit"
+
+
+def removal_files() -> list[Path]:
+    check_service_owner()
+    arch = run("/usr/bin/uname", "-m")
+    archive, package = runtime_asset(arch), OPENMP[arch]
+    files = []
+    for asset in (MODEL, archive, package):
+        if not asset.missing():
+            files.append(asset.path)
+        part = asset.path.with_name(asset.path.name + ".part")
+        if os.path.lexists(part):
+            if part.is_symlink() or not part.is_file() or part.stat().st_nlink != 1:
+                raise ModelError("Unexpected starter model staging file.")
+            files.append(part)
+    if os.path.lexists(RUNTIME):
+        if archive.path not in files:
+            raise ModelError("Missing archive for starter model runtime verification.")
+        check_runtime(
+            archive.path,
+            arch,
+            package if package.path in files else None,
+            removing=True,
+        )
+    if set(ROOT.iterdir()) - {
+        ROOT / "owner.json",
+        ACTIVATION,
+        RUNTIME,
+        RETIRED,
+        *files,
+    }:
+        raise ModelError("Unexpected files in the starter model directory.")
+    return files
+
+
+def check_removal_service(backend: str) -> None:
+    check_service(backend)
+    if os.path.lexists(RETIRED):
+        if backend != "docker" or os.path.lexists(RUNIT):
+            raise ModelError("Unexpected local model service files.")
+        check_runit(RETIRED)
+    if backend != "docker":
+        return
+    service = RUNIT if RUNIT.exists() else RETIRED
+    for directory, pattern in (
+        (service / "log/main", r"current|lock|state|newstate|@[0-9a-f]{24}\.[sut]"),
+        (service / "supervise", r"control|ok|lock|pid|stat|status"),
+        (service / "log/supervise", r"control|ok|lock|pid|stat|status"),
+    ):
+        if directory.exists():
+            for path in directory.iterdir():
+                if (
+                    not re.fullmatch(pattern, path.name)
+                    or path.is_symlink()
+                    or not (path.is_file() or path.is_fifo())
+                ):
+                    raise ModelError("Unexpected files in the local model service.")
+
+
+def wait_for_runsv_exit() -> None:
+    # runsvdir notices a missing directory on its next scan. Keep the
+    # supervision files until runsv closes its readiness pipe.
+    ok = RETIRED / "supervise/ok"
+    if not ok.is_fifo():
+        return
+    for _ in range(60):
+        try:
+            fd = os.open(ok, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except OSError as error:
+            if error.errno in (errno.ENXIO, errno.ENOENT):
+                return
+            raise
+        os.close(fd)
+        time.sleep(0.25)
+    raise ModelError("The starter model supervisor is still stopping.")
+
+
+def stop_service(backend: str) -> None:
+    if backend == "docker" and RUNIT.exists():
+        if (RUNIT / "supervise/ok").exists():
+            run("/usr/bin/sv", "-w", "20", "down", RUNIT)
+        check_removal_service(backend)
+        # Move out of runsvdir's scan path before removing supervision files.
+        RUNIT.rename(RETIRED)
+    if backend == "docker" and RETIRED.exists():
+        wait_for_runsv_exit()
+    if backend == "hetzner" and UNIT.exists():
+        run(*SYSTEMCTL, "stop", UNIT.name)
+        check_boot_link()
+        if check_systemd().get("ActiveState") not in {"inactive", "failed"}:
+            raise ModelError("Could not stop the local model systemd service.")
+        # systemctl disable could remove other links created by the operator.
+        BOOT_LINK.unlink(missing_ok=True)
+        UNIT.unlink()
+        run(*SYSTEMCTL, "daemon-reload")
+    check_removal_service(backend)
+
+
+def without_starter(original: dict, record: dict | None) -> dict:
+    updated = copy.deepcopy(original)
+    providers = updated.get("models", {}).get("providers", {})
+    if (
+        record
+        and record["state"] == "pending"
+        and PROVIDER in json.dumps(original).lower()
+        and record["after"] != config_digest(original)
+    ):
+        raise ModelError("Starter model activation is uncertain. Review configuration.")
+    if record and PROVIDER in providers:
+        if providers[PROVIDER] != LOCAL_PROVIDER:
+            raise ModelError(
+                "The starter model provider changed. Review configuration."
+            )
+        del providers[PROVIDER]
+    if record:
+        defaults = updated.get("agents", {}).get("defaults", {})
+        model = defaults.get("model")
+        if isinstance(model, dict) and model.get("primary") == PRIMARY:
+            del model["primary"]
+            if not model:
+                del defaults["model"]
+    references = json.dumps(updated).lower()
+    if PROVIDER in references or re.search(
+        r"(?:127\.0\.0\.1|localhost):8081\b", references
+    ):
+        raise ModelError(
+            "The starter model provider is still referenced. Review configuration."
+        )
+    selected_model(updated)
+    return updated
+
+
+def remove(backend: str, workload: gateway.Workload) -> None:
+    check_removal_service(backend)
+    if not os.path.lexists(ROOT):
+        print("asb:model-absent")
+        return
+    removal_files()
+    workload.preflight()
+    record = activation_record()
+    original = read_config()
+    updated = without_starter(original, record)
+
+    def recheck(expected: dict) -> None:
+        check_removal_service(backend)
+        if activation_record() != record or read_config() != expected:
+            raise ModelError("OpenClaw configuration changed during removal.")
+
+    if updated != original:
+        validate_config(workload)
+        check_gateway(workload)
+        recheck(original)
+        replace_config(original, updated)
+    validate_config(workload)
+    check_gateway(workload)
+    recheck(updated)
+    stop_service(backend)
+    files = removal_files()
+    recheck(updated)
+    if RETIRED.exists():
+        shutil.rmtree(RETIRED)
+    if RUNTIME.exists():
+        shutil.rmtree(RUNTIME)
+    for path in files:
+        path.unlink()
+    ACTIVATION.unlink(missing_ok=True)
+    (ROOT / "owner.json").unlink()
+    ROOT.rmdir()
+    print("asb:model-removed")
+
+
+def manage(backend: str, action: str = "install") -> None:
     if Path("/home/agent") != HOME or run("/usr/bin/id", "-un") != "agent":
         raise ModelError("Local model setup requires the agent account.")
+    if GATEWAY.resolve() != GATEWAY or (GATEWAY / "install.lock").is_symlink():
+        raise ModelError("Cannot verify ownership of the OpenClaw directory.")
+    if action == "remove" and not GATEWAY.exists():
+        check_removal_service(backend)
+        print("asb:model-absent")
+        return
     with (GATEWAY / "install.lock").open("rb") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ModelError("OpenClaw is busy. Wait and retry.") from error
-        original = read_config()
-        installed = check_selection(original)
         workload = (
             gateway.RunitWorkload() if backend == "docker" else gateway.Workload()
         )
+        if action == "remove":
+            try:
+                return remove(backend, workload)
+            except ModelError:
+                raise
+            except ACTIVATION_ERRORS as error:
+                raise ModelError(
+                    "Could not verify gateway or service state. Removal is incomplete."
+                ) from error
+        original = read_config()
+        installed = check_selection(original)
         try:
             workload.preflight()
             validate_config(workload)
@@ -1042,7 +1243,7 @@ if __name__ == "__main__":
         if sys.argv[1] == "logs":
             read_logs(*sys.argv[2:])
         else:
-            install(sys.argv[1])
+            manage(*sys.argv[1:])
     except KeyboardInterrupt:
         sys.exit(130)
     except ModelError as error:

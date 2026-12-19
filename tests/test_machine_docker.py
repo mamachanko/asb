@@ -905,7 +905,7 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
     if docker or os.getenv("ASB_TEST_CPX02_SWAP") != "1":
         # Keep credentials in the guest. Compare a digest of the original
         # configuration, excluding exactly the two new model fields.
-        def gateway_digest(active):
+        def gateway_digest(active, replacement=False):
             return shell(f"""
 python3 - <<'CHECK'
 import hashlib, json
@@ -916,11 +916,13 @@ if {active}:
     assert model == dict(primary="asb-local/lfm1200")
     provider = config["models"]["providers"].pop("asb-local")
     assert provider["models"][0]["contextWindow"] == 32768
-    for parent, key in [("agents", "defaults"), ("models", "providers")]:
-        if not config[parent][key]:
-            del config[parent][key]
-        if not config[parent]:
-            del config[parent]
+if {replacement}:
+    assert config["agents"]["defaults"].pop("model") == dict(primary="openai/gpt-4o")
+for parent, key in [("agents", "defaults"), ("models", "providers")]:
+    if config.get(parent, {{}}).get(key) == {{}}:
+        del config[parent][key]
+    if config.get(parent) == {{}}:
+        del config[parent]
 print(hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest())
 CHECK
 """)
@@ -1019,3 +1021,41 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
         assert reply["provider"] == "asb-local" and reply["model"] == "lfm1200"
         assert reply["attempts"] == []
         assert any(part.get("text", "").strip() for part in reply["outputs"])
+
+        if docker:
+            # Keep only verified downloads and their original receipt to
+            # exercise resuming partial setup without a second 731 MB fetch.
+            shell("""
+mkdir -m 700 model-staging
+root=.local/share/asb/openclaw/local-model
+cp "$root"/owner.json "$root"/*.gguf "$root"/*.tar.gz model-staging/
+if test -f "$root/libgomp1.deb"; then cp "$root/libgomp1.deb" model-staging/; fi
+""")
+
+            def remove_starter(replacement):
+                cli("oc", "local-model", "remove", target, timeout=420)
+                assert not shell("""
+test ! -e services/asb-local-model
+test ! -e .local/share/asb/openclaw/local-model
+ss -H -ltn 'sport = :8081'
+""")
+                assert status()["gateway"] == "healthy"
+                assert gateway_digest(False, replacement) == original
+
+            remove_starter(False)
+            shell("mv model-staging .local/share/asb/openclaw/local-model")
+            cli("oc", "local-model", "install", target, timeout=360)
+            check_starter_model()
+            shell("""
+python3 - <<'SWITCH'
+import json
+from pathlib import Path
+path = Path(".openclaw/openclaw.json")
+config = json.loads(path.read_text())
+config["agents"]["defaults"]["model"]["primary"] = "openai/gpt-4o"
+path.write_text(json.dumps(config))
+SWITCH
+""")
+            wait_healthy()
+            check_starter_model()
+            remove_starter(True)

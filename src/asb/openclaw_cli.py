@@ -15,7 +15,7 @@ from asb import machine_cli
 from asb._guest_openclaw import InstallState, exact_release
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.hetzner_provision import GuestAccessUnavailable
-from asb.local_model import install_model
+from asb.local_model import install_model, remove_model
 from asb.machine import (
     ContainerStopped,
     Inventory,
@@ -1031,3 +1031,58 @@ def local_model_logs(
         _logs(ctx, picker, selector, start, follow, model=True)
     except BackToMenu:
         typer.echo("Cancelled.", err=True)
+
+
+@local_model_app.command("remove", cls=HelpCommand)
+def remove_local_model(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Remove the managed starter model, stopping its service and freeing disk space.
+
+    Keep the gateway and any replacement primary. Omit the machine name or ID
+    in a terminal to choose one. Repeat after interruption to finish cleanup.
+    """
+    picker = MachinePicker("Remove local model", "Remove")
+    try:
+        _with_machine(ctx, picker, selector, start, _remove_local_model)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def _remove_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
+    inventory = Inventory(record.root)
+    with inventory.locked_record(record, "remove a local model from") as current:
+        if observe_machine(current) in ("exited", "created", "off"):
+            if not start and not machine_cli._terminal():
+                retry = local_model_command(current, "remove", "--start")
+                raise MachineError(
+                    f"{record.name} is stopped. To start it, run: {retry}"
+                )
+            if not _start_for_inspection(inventory, current, start):
+                return None
+        retry = local_model_command(current, "remove")
+        try:
+            with waiting(f"Removing the starter model from {current.name}…"):
+                removed = remove_model(current)
+        except SelectionChanged:
+            raise
+        except MachineError as error:
+            logs = local_model_command(current, "logs")
+            raise MachineError(
+                f"{error}\nModel logs: {logs}\nRetry: {retry}"
+            ) from error
+        except (KeyboardInterrupt, typer.Abort) as error:
+            typer.echo(
+                f"Interrupted. Guest work may continue. Wait, then retry: {retry}",
+                err=True,
+            )
+            raise typer.Exit(130) from error
+    if removed:
+        typer.echo(f"{record.name} starter model removed. The gateway is healthy.")
+    else:
+        typer.echo(f"{record.name} has no managed starter model.")
+    return 0

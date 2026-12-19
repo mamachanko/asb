@@ -22,6 +22,15 @@ def start_model(command):
         (process / "exe").symlink_to(next(home.rglob("llama-server")))
 
 
+def stop_model():
+    import os
+
+    (home / "model-running").unlink(missing_ok=True)
+    if (home / "interrupt-stop").exists():
+        os._exit(9)
+    return ""
+
+
 def simulate(args, **options):
     command, *args = map(str, args)
     if command == "/usr/bin/id":
@@ -114,6 +123,16 @@ def simulate(args, **options):
         return ""
     if Path(command).name == "openclaw":
         if args == ["config", "validate"]:
+            if (home / "late-reference").exists():
+                import json
+
+                config = home / ".openclaw/openclaw.json"
+                state = json.loads(config.read_text())
+                if "asb-local" not in state["models"]["providers"]:
+                    state["agents"]["entries"] = {
+                        "main": {"model": "asb-local/lfm1200"}
+                    }
+                    config.write_text(json.dumps(state))
             return ""
         if args[:3] == ["infer", "model", "run"] and "--gateway" in args:
             (home / "routed-agent").write_text(args[args.index("--agent") + 1])
@@ -202,6 +221,8 @@ def simulate(args, **options):
                 f"FragmentPath={model}\nDropInPaths={drop_ins}\nActiveState={active}\n"
                 f"UnitFileState={enabled}\nMainPID=456"
             )
+        if "stop" in args:
+            return stop_model()
         if "enable" in args:
             if (home / "model-enable-failed").exists():
                 return ""
@@ -230,6 +251,8 @@ def simulate(args, **options):
             f"ActiveState={active}\nControlGroup=/gateway"
         )
     if command == "/usr/bin/sv" and args[-1].endswith("/asb-local-model"):
+        if "down" in args:
+            return stop_model()
         if args[0] == "up":
             script = (Path(args[-1]) / "run").read_text()
             start_model(script.splitlines()[-1].removeprefix("exec "))
