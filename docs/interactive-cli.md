@@ -8,7 +8,7 @@ Run `asb` in a terminal to choose a task. Run `asb -h` to see commands and flags
 | --- | --- |
 | `asb` | Home, with shortcuts beside each task where space permits |
 | `asb machine` or `asb m` | The dashboard, with actions for the selected machine |
-| `asb openclaw` or `asb oc` | Installation, recovery, [terminal and browser access](#openclaw-access) and gateway logs |
+| `asb openclaw` or `asb oc` | Installation, recovery, [terminal and browser access](#openclaw-access), gateway logs and [optional starter model setup](#optional-starter-model) |
 
 After an inline result, press Enter to return or Esc to exit. Direct commands return to the calling terminal.
 
@@ -75,7 +75,7 @@ Show aliases in help and shell completion. Complete machine names and IDs from l
 | `-i` | `--ids` | `-s` | `--start` |
 | `-a` | `--admin` | `-h` | `--help` |
 
-Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation, terminal and browser access, and gateway logs, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
+Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation, terminal and browser access, gateway logs and local model commands, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
 
 ## OpenClaw access
 
@@ -88,7 +88,7 @@ Run either command in an interactive terminal on your computer. Both work with D
 
 Both commands follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
 
-After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs** or **Finish**. Press Esc to finish. Scripted installs end with a summary.
+After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs**, **Set up a local model** or **Finish**. Press Esc to finish. Scripted installs and text-only terminals end with a summary.
 
 If you requested an interface directly, ASB checks the selected machine and its gateway before connecting.
 
@@ -100,9 +100,9 @@ If you requested an interface directly, ASB checks the selected machine and its 
 | Gateway unhealthy | View gateway logs or restore the installed release with its existing configuration and credentials. |
 | Busy or unverifiable | Check the reason and retry when the machine is ready. |
 
-After installation or recovery, ASB checks the same machine again and opens the requested interface directly. Cancelling leaves the interface closed.
+After installation or recovery, ASB checks the same machine again and opens the requested interface directly. Cancelling leaves the interface closed. Opening either interface never downloads a model.
 
-A healthy gateway is enough to open either interface. OpenClaw handles onboarding, provider sign-in, model configuration and your choice of agent and conversation. You may need to configure a model before an agent can reply.
+A healthy gateway is enough to open either interface. OpenClaw handles onboarding, provider sign-in, model configuration beyond the optional starter model and your choice of agent and conversation. You may need to configure a model before an agent can reply.
 
 ### Browser access
 
@@ -110,3 +110,25 @@ ASB starts a private tunnel in the foreground and opens the Control UI once the 
 
 - Closing a browser tab keeps the tunnel open. Press lowercase `o` in the terminal to reopen the Control UI or retry a failed browser launch through the same tunnel.
 - Press Ctrl+C to stop forwarding and return to the calling terminal or menu. The machine and gateway keep running. Your browser can retain administrator access through its pairing even after the tunnel closes.
+
+## Optional starter model
+
+Choose **Set up a local model** on the gateway success screen to use the machine you just configured. To do this later, run `asb oc`, choose the same action and pick a machine if prompted. Both Docker and Hetzner run inference on the gateway machine without a provider login.
+
+1. Review the machine and the download size. The experimental LFM2.5 1.2B Instruct Q4_K_M model needs 731 MB plus the llama.cpp CPU runtime. Press Enter on **Cancel** to skip the download and leave the gateway running.
+2. Choose **Set up model** to continue. ASB rechecks the machine and gateway, respects any model you already chose and checks free space before downloading. Allow 4 GB of RAM and 2 GiB of swap on smaller machines. ASB accounts for Docker memory limits and leaves machine size and swap unchanged.
+3. Wait for ASB to verify the service and check that a short request through the gateway returns text from the local model without a fallback. This check leaves your first conversation to you. Open the terminal or web UI when you’re ready to chat.
+
+The default agent keeps its workspace, skills and tools. These can make a conversation much slower than the routing check. In two fresh sessions on a 4 GB Hetzner server, first replies took over ten minutes. Follow-ups took 34–58 seconds. Both sessions lost track of a correction.
+
+### Operating the starter model
+
+| Command | Action |
+| --- | --- |
+| `asb openclaw local-model install [NAME_OR_ID]` | Install the starter model, finish interrupted setup or repair its service |
+| `asb openclaw local-model logs [NAME_OR_ID]` | Read inference service logs or add `--follow` to watch for new entries |
+| `asb openclaw local-model remove [NAME_OR_ID]` | Stop the service and remove the managed installation |
+
+Use `asb oc -p PATH` to select a project. Scripts must supply a machine name or ID. After an interruption, wait for remote work to finish and repeat the install command to reuse verified files. Gateway recovery runs independently.
+
+Check `asb machine status NAME_OR_ID` for installation, service health and whether the default agent uses the model. Switching providers leaves the service and files in place. Explicit removal frees those resources and preserves a replacement model, credentials and conversations. Removing the active starter model leaves the gateway running without a configured model.

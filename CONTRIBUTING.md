@@ -45,9 +45,9 @@ The workflow uses GitHub's built-in token and opens pull requests as `github-act
 2. [Set up OpenTofu and OpenSSH](README.md#create-a-hetzner-cloud-machine).
 3. Start Docker. Run `./scripts/verify integration --hetzner` locally. CI rejects this flag.
 
-The command runs the Docker tests, then creates a Hetzner machine with a temporary inventory and SSH key. It installs OpenClaw, reboots the server, interrupts the gateway, and verifies recovery.
+The command runs the Docker tests, then creates a Hetzner machine with a temporary inventory and SSH key. It installs OpenClaw, reboots the server, interrupts the gateway, and verifies recovery. It also installs the experimental starter model (731 MB plus runtime), checks the agent’s systemd service after logout and another reboot, then verifies a short inference through the gateway. Both checks run before the next agent login.
 
-For the 1 GB CPX02 memory test, run the following command instead. It stops before purchase if the recommended offer is a different server type or capacity.
+For the 1 GB CPX02 memory test, run the following command instead. This test skips the starter model on Hetzner. It stops before purchase if the recommended offer is a different server type or capacity.
 
 ```sh
 ASB_TEST_CPX02_SWAP=1 ./scripts/verify integration --hetzner

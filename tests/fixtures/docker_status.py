@@ -61,6 +61,15 @@ else:
             assert command[command.index("--workdir") + 1] == "/home/agent"
             print("Device flow")
             sys.exit(7)
+        if command[-1].endswith(" model-status docker") and not container.get(
+            "simulate_agent"
+        ):
+            print(
+                json.dumps(
+                    dict(installation="absent", service="absent", selected=False)
+                )
+            )
+            sys.exit(0)
         if command[-1].endswith(" status docker") and container.get("fresh"):
             print(
                 json.dumps(
@@ -92,7 +101,11 @@ else:
                     break
                 time.sleep(0.05)
             sys.exit(0)
-        if command[-1].endswith(" dashboard docker"):
+        if command[-1].endswith(" dashboard docker") or (
+            container.get("simulate_agent")
+            and not command[-1].endswith(" status docker")
+            and command[-1].startswith("/usr/bin/python3 -c ")
+        ):
             _, _, program, *args = shlex.split(command[-1])
             exec_guest(root, program, *args)
         if "gateway_port" in container and "python3" in command:

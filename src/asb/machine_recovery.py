@@ -99,3 +99,15 @@ def setup_diagnostic(record: MachineRecord, state: str | None = None) -> str | N
     }:
         return "Review and confirm a current offer with machine create in a terminal."
     return None
+
+
+def local_model_command(record: MachineRecord, action: str, *options: str) -> str:
+    return asb_command(
+        "openclaw",
+        "--project",
+        str(record.root),
+        "local-model",
+        action,
+        record.qualified_id,
+        *options,
+    )

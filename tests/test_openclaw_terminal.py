@@ -9,6 +9,7 @@ import termios
 from time import monotonic
 
 import pytest
+from simulated_guest import model_memory
 from terminal_fixtures import recovery_id
 
 
@@ -360,6 +361,7 @@ def test_guided_docker_result_waits_for_fresh_enter_to_open_chat(
             "Open web UI",
             "Open agent shell",
             "View logs",
+            "Set up a local model",
             "[Esc] Finish",
             frame=True,
         )
@@ -375,6 +377,33 @@ def test_guided_docker_result_waits_for_fresh_enter_to_open_chat(
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
+    assert not (tmp_path / "downloads").exists()
+
+
+def test_cancel_local_model_after_gateway_install(docker_install, tmp_path):
+    with docker_install(width=80, height=18) as tty:
+        tty.wait_for("OpenClaw gateway is ready", "Set up a local model", frame=True)
+        tty.click("Set up a local model")
+        tty.wait_for("stopped · Docker", "731 MB", "▸ [Esc] Cancel", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Cancelled.")
+        assert tty.process.wait(timeout=5) == 0
+    assert not (tmp_path / "downloads").exists()
+
+
+def test_local_model_rechecks_target_after_gateway_install(
+    docker_install, status_inventory, replace_target, tmp_path
+):
+    _, _, docker, _ = status_inventory
+    with docker_install() as tty:
+        tty.wait_for("OpenClaw gateway is ready", "Set up a local model", frame=True)
+        tty.click("Set up a local model")
+        tty.wait_for("stopped · Docker", "Set up model", frame=True)
+        replace_target(docker)
+        tty.click("Set up model")
+        tty.wait_for("changed")
+        assert tty.process.wait(timeout=5) == 1
+    assert not (tmp_path / "downloads").exists()
 
 
 def test_guided_failure_never_offers_gateway_actions(tmp_path, docker_install):
@@ -510,12 +539,13 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         assert b"\x1b[?2004l" in terminal.output
         assert b"Choose a machine" not in terminal.output
         terminal.wait_for("▸ Open terminal UI", frame=True)
-        terminal.send(b"\x1b[B" * 4)
+        terminal.send(b"\x1b[B" * 5)
         terminal.wait_for("▸ [Esc] Finish", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("stopped OpenClaw gateway is ready.")
         assert terminal.process.wait(timeout=5) == 0
         assert terminal.output.count(b"\x1b[?1049h") == 1
+    assert not (tmp_path / "downloads").exists()
 
 
 def test_stopped_logs_require_consent_and_follow_without_polluting_stdout(
@@ -653,7 +683,10 @@ def test_recovery_waits_for_enter_then_retries_the_displayed_release(
         )
         assert not (runtime / "bin").exists()
         terminal.send(b"\r")
-        terminal.wait_for("OpenClaw gateway is ready", "2026.11.3-beta.1", frame=True)
+        frame = terminal.wait_for(
+            "OpenClaw gateway is ready", "2026.11.3-beta.1", frame=True
+        )
+        assert "Set up a local model" not in frame
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
         assert b"Choose another release" not in terminal.output
@@ -1143,6 +1176,8 @@ def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
             "asb oc tui",
             "Open web UI",
             "asb oc ui",
+            "Set up a local model",
+            "asb oc local-model install",
             "[Esc] Exit",
             frame=True,
             timeout=2,
@@ -1151,6 +1186,153 @@ def test_openclaw_menu_shows_shortcuts_and_leaves_no_inventory(
         assert terminal.process.wait(timeout=5) == 0
         assert termios.tcgetattr(terminal.master) == mode
     assert not (tmp_path / ".asb").exists()
+
+
+def test_openclaw_menu_reviews_local_model_before_start_or_download(
+    status_inventory, tmp_path
+):
+    asb, _, docker, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root), group="oc", width=80, height=18) as tty:
+        tty.wait_for("Set up a local model", frame=True, timeout=2)
+        tty.click("Set up a local model")
+        tty.wait_for(
+            "stopped · Docker",
+            "same machine",
+            "no provider login",
+            "731 MB plus",
+            "4 GB RAM",
+            "2 GiB swap",
+            "experimental",
+            "over ten minutes",
+            "▸ [Esc] Cancel",
+            frame=True,
+        )
+        tty.send(b"\r")
+        tty.wait_for("▸ Set up a local model", "[Esc] Exit", frame=True)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+    trace = (tmp_path / "provider-requests").read_text()
+    assert "container start" not in trace and " exec" not in trace
+
+
+@pytest.fixture
+def starter_guest(ready_hetzner, tmp_path):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    model_memory(tmp_path)
+    return asb
+
+
+def test_local_model_removal_requires_deliberate_choice(starter_guest, tmp_path):
+    with starter_guest.dashboard("local-model", "remove", group="oc") as tty:
+        tty.wait_for("Move then Enter", "sandbox", frame=True, timeout=3)
+        tty.send(b"\r\x1b")
+        tty.wait_for("Cancelled.", timeout=3)
+        assert tty.process.wait(timeout=5) == 0
+        assert b"removed" not in tty.output and b"no managed" not in tty.output
+
+
+@pytest.mark.parametrize("operation", ["install", "remove"])
+def test_model_power_wait_clears_before_consent(status_inventory, operation):
+    asb, cloud, docker, _ = status_inventory
+    asb.environment.pop("CI", None)
+    state = cloud.parent / "docker-status.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "delay": 0.5}))
+    with asb.dashboard(
+        "-p", str(docker.root), "local-model", operation, docker.name, group="oc"
+    ) as tty:
+        tty.wait_for("Start stopped?", "[y/N]")
+        assert b"Checking machine power" in tty.output
+        assert b"\x1b[2K" in tty.output.rsplit(b"Checking machine power", 1)[-1]
+        tty.send(b"n\n")
+        assert tty.process.wait(timeout=5) == 0
+
+
+def test_local_model_reports_verified_service_on_interrupt(starter_guest, tmp_path):
+    with starter_guest.dashboard(
+        "install", "sandbox", "-V", "2026.11.12", group="oc"
+    ) as tty:
+        tty.wait_for("gateway is ready.")
+        assert tty.process.wait(timeout=5) == 0
+    hold = tmp_path / "hold-inference"
+    hold.touch()
+    with starter_guest.dashboard(
+        "local-model", "install", "sandbox", group="oc"
+    ) as tty:
+        tty.wait_for("Gateway routing verification")
+        tty.process.send_signal(signal.SIGINT)
+        tty.wait_for(
+            "Last verified: Verified starter model service",
+            "Guest work may continue.",
+            "local-model install",
+        )
+        hold.unlink()
+        assert tty.process.wait(timeout=5) == 130
+        tty.wait_for("✓ Verified starter model files")
+
+
+def test_guided_install_offers_local_model_on_the_same_machine(starter_guest, tmp_path):
+    with starter_guest.dashboard(
+        "-p",
+        str(tmp_path),
+        "install",
+        "-V",
+        "2026.11.12",
+        group="oc",
+        cwd=tmp_path.parent,
+    ) as tty:
+        tty.wait_for("OpenClaw gateway is ready", "▸ Open terminal UI", frame=True)
+        tty.click("Set up a local model")
+        tty.wait_for("sandbox · Hetzner", "731 MB", "▸ [Esc] Cancel", frame=True)
+        assert not (tmp_path / "downloads").exists()
+        tty.click("Set up model")
+        tty.wait_for("Downloading the starter model")
+        assert tty.process.wait(timeout=5) == 0
+    assert next(tmp_path.rglob("*.gguf")).read_bytes() == b"weights"
+
+
+def test_openclaw_text_menu_installs_local_model_in_chosen_project(
+    starter_guest, tmp_path
+):
+    asb = starter_guest
+    with asb.dashboard("install", "sandbox", "-V", "2026.11.12", group="oc") as tty:
+        tty.wait_for("gateway is ready.")
+        assert tty.process.wait(timeout=5) == 0
+    with asb.dashboard(
+        "-p", str(tmp_path), group="oc", term="dumb", cwd=tmp_path.parent
+    ) as tty:
+        tty.wait_for("6. Set up a local model", "local-model install", "Choice")
+        tty.send(b"6\n")
+        tty.wait_for("sandbox · Hetzner", "731 MB", "2. Set up model")
+        assert not (tmp_path / "downloads").exists()
+        tty.send(b"2\n")
+        tty.wait_for("Downloading the starter model", "1. OpenClaw")
+        tty.send(b"0\n")
+        assert tty.process.wait(timeout=5) == 0
+        assert b"\x1b" not in tty.output
+    assert next(tmp_path.rglob("*.gguf")).read_bytes() == b"weights"
+
+
+def test_openclaw_menu_rechecks_local_model_target_after_consent(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard("-p", str(docker.root), group="oc") as tty:
+        tty.wait_for("Set up a local model", frame=True)
+        tty.click("Set up a local model")
+        tty.wait_for("stopped · Docker", "Set up model", frame=True)
+        record = json.loads(docker.path.read_text())
+        record["provider_id"] = "e" * 64
+        docker.path.write_text(json.dumps(record))
+        tty.click("Set up model")
+        tty.wait_for("Selection changed", "Choose a machine again", frame=True)
+        tty.send(b"\x1b")
+        tty.wait_for("▸ Set up a local model", "[Esc] Exit", frame=True)
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+    trace = (cloud.parent / "provider-requests").read_text()
+    assert "container start" not in trace and " exec" not in trace
 
 
 def test_openclaw_menu_returns_through_filtered_install_choices(
@@ -1247,6 +1429,7 @@ def test_openclaw_menu_leaves_stopped_guest_untouched_on_escape(status_inventory
         "View gateway logs",
         "Open terminal UI",
         "Open web UI",
+        "Set up a local model",
     ],
 )
 def test_openclaw_menu_keeps_selection_when_backing_out(two_guests, task):

@@ -3,6 +3,7 @@ import shlex
 import subprocess
 
 import pytest
+from simulated_guest import model_memory
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -467,10 +468,11 @@ def test_doctor_isolates_failed_gateway_from_machine_readiness(
 def test_doctor_skips_confirmed_absence(tmp_path, container):
     info, gateway = container
     info["Config"]["Cmd"] = ["runsvdir", "/home/agent/services"]
-    gateway.update(installed=False, version=None, passed=None, detail="Not installed")
+    gateway.clear()  # Probe the empty guest for both OpenClaw and the local model.
     result = CliRunner().invoke(app, ["machine", "--project", str(tmp_path), "doctor"])
     assert result.exit_code == 0, result.stderr
     assert "SKIP  OpenClaw gateway" in result.stdout
+    assert "SKIP  Local model" in result.stdout
 
 
 def test_doctor_does_not_prescribe_install_for_unverified_access(tmp_path, container):
@@ -617,3 +619,409 @@ def test_container_exiting_on_start_never_counts_as_verified(tmp_path, container
     assert "Completed: Starting sandbox" not in result.stderr
     assert "Checking OpenClaw ownership" not in result.stderr
     assert result.stdout == ""
+
+
+@pytest.fixture
+def docker_model(tmp_path, guest_commands):
+    runner = CliRunner()
+    args = ["oc", "-p", str(tmp_path)]
+    (tmp_path / "services").mkdir()
+    interrupt = tmp_path / "interrupt-runit"
+    interrupt.touch()
+    gateway = [*args, "install", "sandbox", "--version", "2026.11.12"]
+    assert runner.invoke(app, gateway).exit_code == 1
+    interrupt.unlink()
+    (tmp_path / "services/openclaw/supervise").mkdir()
+    (tmp_path / "services/openclaw/supervise/ok").touch()
+    (tmp_path / "proc/123").mkdir(parents=True)
+    (tmp_path / "starts").touch()
+    restored = runner.invoke(app, gateway)
+    assert restored.exit_code == 0, restored.output
+    model_memory(tmp_path)
+    return lambda: runner.invoke(app, [*args, "local-model", "install", "sandbox"])
+
+
+def test_docker_model_connects_the_default_agent(tmp_path, docker_model):
+    config = tmp_path / ".openclaw/openclaw.json"
+    initial = json.loads(config.read_text())
+    initial.update(
+        agents={
+            "defaults": {"workspace": "/some/workspace"},
+            "list": [
+                {"id": "other", "model": "other/model"},
+                {"id": "personal", "default": True},
+            ],
+        },
+        models={"providers": {"other": {"apiKey": "guest-local-secret"}}},
+        tools={"profile": "full"},
+        skills={"entries": {"example": {"enabled": True}}},
+        channels={"signal": {"enabled": False}},
+    )
+    config.write_text(json.dumps(initial))
+    result = docker_model()
+    assert result.exit_code == 0, result.output
+    assert "gateway" in result.stdout and "asb-local/lfm1200" in result.stdout
+    assert "guest-local-secret" not in result.output
+    assert (tmp_path / "services/asb-local-model/run").is_file()
+    current = json.loads(config.read_text())
+    provider = current["models"]["providers"].pop("asb-local")
+    assert provider["baseUrl"] == "http://127.0.0.1:8081/v1"
+    assert provider["models"][0]["contextWindow"] == 32768
+    assert current["agents"]["list"][1].pop("model") == {"primary": "asb-local/lfm1200"}
+    assert current == initial
+    assert (tmp_path / "routed-agent").read_text() == "personal"
+
+
+def test_docker_model_refuses_foreign_listener_on_start(tmp_path, docker_model):
+    (tmp_path / "foreign-listener").touch()
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert "8081" in result.stderr and not result.stdout
+    assert not (tmp_path / "model-request").exists()
+
+
+@pytest.mark.parametrize("failure", ["wrong-model", "empty-text", "load-failure"])
+def test_failed_inference_keeps_verified_downloads(tmp_path, docker_model, failure):
+    fault = tmp_path / failure
+    fault.touch()
+    config = tmp_path / ".openclaw/openclaw.json"
+    before = config.read_bytes()
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert "starter model" in result.stderr.lower() and "Retry:" in result.stderr
+    assert not result.stdout
+    assert "guest-local-secret" not in result.output
+    assert config.read_bytes() == before
+    assert next(tmp_path.rglob("*.gguf")).read_bytes() == b"weights"
+
+    fault.unlink()
+    (tmp_path / "downloads").unlink()
+    retry = docker_model()
+    assert retry.exit_code == 0, retry.output
+    assert not (tmp_path / "downloads").exists()
+
+
+@pytest.mark.parametrize("filename", ["run", "log/run", "log/main/config", "notes"])
+def test_docker_model_refuses_changed_runit_service(tmp_path, docker_model, filename):
+    (tmp_path / "empty-text").touch()
+    assert docker_model().exit_code == 1
+    (tmp_path / "empty-text").unlink()
+    (tmp_path / "model-request").unlink()
+    changed = tmp_path / "services/asb-local-model" / filename
+    changed.write_text("operator file")
+    retry = docker_model()
+    assert retry.exit_code == 1, retry.output
+    assert "ownership" in retry.stderr
+    assert not (tmp_path / "model-request").exists()
+    assert changed.read_text() == "operator file"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "invalid-config",
+        "infer-timeout",
+        {"outputs": [{"text": "  "}]},
+        {"provider": "guest-local-secret"},
+        {"model": "another"},
+        {"attempts": [{"provider": "guest-local-secret"}]},
+        {"transport": "direct"},
+        {"ok": False},
+    ],
+)
+def test_failed_route_restores_gateway_and_preserves_assets(
+    tmp_path, docker_model, failure
+):
+    config = tmp_path / ".openclaw/openclaw.json"
+    initial = json.loads(config.read_text())
+    if isinstance(failure, str):
+        (tmp_path / failure).touch()
+    else:
+        response = {
+            "ok": True,
+            "capability": "model.run",
+            "transport": "gateway",
+            "provider": "asb-local",
+            "model": "lfm1200",
+            "attempts": [],
+            "outputs": [{"text": "guest-local-secret"}],
+        }
+        (tmp_path / "infer").write_text(json.dumps(response | failure))
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert not result.stdout
+    assert "guest-local-secret" not in result.output
+    assert "gateway is healthy" in result.stderr
+    assert f"local-model install {recovery_id(tmp_path)}" in result.stderr
+    assert json.loads(config.read_text()) == initial
+    assert next(tmp_path.rglob("*.gguf")).read_bytes() == b"weights"
+
+
+@pytest.mark.parametrize("edit", ["provider", "primary", "reference", "unrelated"])
+def test_activation_conflict_preserves_later_edits(tmp_path, docker_model, edit):
+    config = tmp_path / ".openclaw/openclaw.json"
+    initial = json.loads(config.read_text())
+    (tmp_path / "edit").write_text(edit)
+    if edit == "unrelated":
+        (tmp_path / "infer").write_text("bad json")
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert "operator-key" not in result.output
+    assert not result.stdout
+    assert f"logs {recovery_id(tmp_path)}" in result.stderr
+    state = json.loads(config.read_text())
+    assert state["tools"] == {"profile": "full"}
+    assert state["gateway"] == initial["gateway"]
+    model = state.get("agents", {}).get("defaults", {}).get("model")
+    if edit == "primary":
+        assert model == {"primary": "other/model"}
+    else:
+        assert model is None
+    local = state.get("models", {}).get("providers", {}).get("asb-local")
+    if edit == "provider":
+        assert local["apiKey"] == "operator-key"
+        assert "provider" in result.stderr
+    elif edit == "reference":
+        assert local["baseUrl"] == "http://127.0.0.1:8081/v1"
+    else:
+        assert local is None
+
+
+@pytest.mark.parametrize(
+    "change", ["invalid-original", "replace-gateway", "select-model"]
+)
+def test_activation_rechecks_gateway_before_edit(tmp_path, docker_model, change):
+    (tmp_path / change).touch()
+    config = tmp_path / ".openclaw/openclaw.json"
+    initial = json.loads(config.read_text())
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert "guest-local-secret" not in result.output
+    if change == "invalid-original":
+        assert not (tmp_path / "downloads").exists()
+    if change == "select-model":
+        initial["agents"] = {"defaults": {"model": "other/choice"}}
+    assert json.loads(config.read_text()) == initial
+    assert not (tmp_path / "routed-agent").exists()
+
+
+def test_repair_restores_missing_server_from_verified_archive(tmp_path, docker_model):
+    assert docker_model().exit_code == 0
+    (tmp_path / "model-running").unlink()
+    (tmp_path / "downloads").unlink()
+    server = next(tmp_path.rglob("llama-server"))
+    server.unlink()
+    extra = server.parent / "operator-file"
+    extra.touch()
+    assert docker_model().exit_code == 1
+    assert not server.exists()
+    extra.unlink()
+    retry = docker_model()
+    assert retry.exit_code == 0, retry.output
+    assert server.is_file()
+    assert not (tmp_path / "downloads").exists()
+
+
+def test_model_retry_verifies_route_without_touching_configuration(
+    tmp_path, docker_model
+):
+    assert docker_model().exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    previous = config.stat().st_ino, config.read_bytes()
+    (tmp_path / "routed-agent").unlink()
+    (tmp_path / "downloads").unlink()
+
+    result = docker_model()
+
+    assert result.exit_code == 0, result.output
+    assert "gateway verified" in result.stdout
+    assert previous == (config.stat().st_ino, config.read_bytes())
+    assert (tmp_path / "routed-agent").read_text() == "main"
+    assert not (tmp_path / "downloads").exists()
+
+
+@pytest.mark.parametrize("selection", ["replacement", "override", "removed", "unset"])
+def test_model_repair_preserves_new_choice(tmp_path, docker_model, selection):
+    assert docker_model().exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    changed = json.loads(config.read_text())
+    agents = changed["agents"]
+    if selection == "override":
+        agents["entries"] = {"main": {"model": {"primary": "other/choice"}}}
+    elif selection == "unset":
+        del agents["defaults"]["model"]
+    else:
+        agents["defaults"]["model"] = "other/choice"
+        if selection == "removed":
+            del changed["models"]["providers"]["asb-local"]
+    config.write_text(json.dumps(changed))
+    (tmp_path / "routed-agent").unlink()
+    (tmp_path / "model-running").unlink()
+    (tmp_path / "model-request").unlink()
+    (tmp_path / "downloads").unlink()
+
+    result = docker_model()
+
+    assert result.exit_code == 0, result.output
+    assert "not selected" in result.stdout
+    assert config.read_text() == json.dumps(changed)
+    assert (tmp_path / "model-running").exists()
+    assert (tmp_path / "model-request").exists()
+    assert not (tmp_path / "routed-agent").exists()
+    assert not (tmp_path / "downloads").exists()
+
+
+def test_model_retry_keeps_uncertain_rollback_for_review(tmp_path, docker_model):
+    (tmp_path / "edit").write_text("reference")
+    assert docker_model().exit_code == 1
+    (tmp_path / "edit").unlink()
+    (tmp_path / "routed-agent").unlink()
+    config = tmp_path / ".openclaw/openclaw.json"
+    previous = config.read_bytes()
+
+    result = docker_model()
+
+    assert result.exit_code == 1, result.output
+    assert "Review" in result.stderr
+    assert not result.stdout
+    assert not (tmp_path / "routed-agent").exists()
+    assert config.read_bytes() == previous
+
+
+@pytest.mark.parametrize("when", ["before-activation", "after-activation"])
+def test_model_retry_resumes_interrupted_activation(tmp_path, docker_model, when):
+    fault = tmp_path / when
+    fault.touch()
+    result = docker_model()
+    assert result.exit_code == 1, result.output
+    assert not result.stdout
+    assert not (tmp_path / "routed-agent").exists()
+    assert "Verified starter model service" in result.stderr
+    assert "Gateway routing" in result.stderr
+    assert f"local-model logs {recovery_id(tmp_path)}" in result.stderr
+    assert f"local-model install {recovery_id(tmp_path)}" in result.stderr
+    (tmp_path / "downloads").unlink()
+    fault.unlink()
+
+    retry = docker_model()
+    assert retry.exit_code == 0, retry.output
+    assert (tmp_path / "routed-agent").read_text() == "main"
+    assert not (tmp_path / "downloads").exists()
+    config = json.loads((tmp_path / ".openclaw/openclaw.json").read_text())
+    assert config["agents"]["defaults"]["model"]["primary"] == "asb-local/lfm1200"
+
+
+def test_failed_retry_reverts_interrupted_activation(tmp_path, docker_model):
+    config = tmp_path / ".openclaw/openclaw.json"
+    baseline = json.loads(config.read_text())
+    fault = tmp_path / "after-activation"
+    fault.touch()
+    assert docker_model().exit_code == 1
+    fault.unlink()
+    (tmp_path / "infer").write_text("bad json")
+    result = docker_model()
+    assert result.exit_code == 1
+    assert "gateway is healthy" in result.stderr
+    assert json.loads(config.read_text()) == baseline
+
+
+def test_model_retry_waits_for_guest_lock(tmp_path, docker_model):
+    import fcntl
+
+    with (tmp_path / ".local/share/asb/openclaw/install.lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = docker_model()
+        assert result.exit_code == 1, result.output
+        assert "busy" in result.stderr
+        assert f"local-model install {recovery_id(tmp_path)}" in result.stderr
+        assert "--resume" not in result.stderr
+        assert not result.stdout
+        assert not (tmp_path / "downloads").exists()
+
+    assert docker_model().exit_code == 0
+
+
+def test_agent_without_primary_inherits_the_starter_model(
+    tmp_path, docker_model, guest_commands
+):
+    assert docker_model().exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    changed = json.loads(config.read_text())
+    changed["agents"]["entries"] = {"main": {"model": {"fallbacks": []}}}
+    config.write_text(json.dumps(changed))
+    (tmp_path / "model-running").unlink()
+    assert guest_commands("doctor").exit_code == 1
+    assert json.loads(guest_commands("status", "--json").stdout)["local_model"][
+        "selected"
+    ]
+    (tmp_path / "routed-agent").unlink()
+    assert docker_model().exit_code == 0
+    assert (tmp_path / "routed-agent").read_text() == "main"
+
+
+def test_starter_model_status_is_read_only(tmp_path, docker_model, guest_commands):
+    before = guest_commands("status", "--json")
+    assert before.exit_code == 0 and not before.stderr
+    absent = json.loads(before.stdout)
+    assert absent["local_model"]["installation"] == "absent"
+    assert absent["local_model"]["selected"] is False
+    assert docker_model().exit_code == 0
+    (tmp_path / "routed-agent").unlink()
+    result = guest_commands("status", "--json")
+    assert result.exit_code == 0 and not result.stderr
+    report = json.loads(result.stdout)
+    assert report["openclaw"] == absent["openclaw"]
+    assert report["checked_at"] == absent["checked_at"]
+    model = report["local_model"]
+    assert model["id"] == "asb-local/lfm1200"
+    assert model["installation"] == "installed"
+    assert model["service"] == "healthy"
+    assert model["selected"] is True
+    assert not (tmp_path / "routed-agent").exists()
+
+
+def test_selected_model_failure_is_separate_from_readiness(
+    tmp_path, docker_model, guest_commands
+):
+    assert docker_model().exit_code == 0
+    assert "PASS  Local model" in guest_commands("doctor").stdout
+    (tmp_path / "wrong-model").touch()
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "FAIL  Local model" in doctor.stdout
+    assert "PASS  OpenClaw gateway" in doctor.stdout
+    repair = (
+        f"openclaw --project {tmp_path} local-model install {recovery_id(tmp_path)}"
+    )
+    assert repair in doctor.stderr
+    assert "remove" not in doctor.stderr and "guest-local-secret" not in doctor.output
+    for options in ((), ("--details",)):
+        result = guest_commands("status", *options)
+        assert result.exit_code == 0
+        assert "asb-local/lfm1200" in result.stdout
+        assert "installed · service unhealthy · selected" in result.stdout
+        assert repair in result.stdout
+    report = json.loads(guest_commands("status", "--json").stdout)
+    assert report["local_model"]["service"] == "unhealthy"
+    assert report["local_model"]["selected"] is True
+    assert report["openclaw"]["gateway"] == "healthy"
+    assert report["readiness"] == "ready" and report["setup_step"] == "ready"
+
+
+def test_docker_starter_model_diagnostics(tmp_path, docker_model):
+    from model_checks import check_model_diagnostics
+
+    check_model_diagnostics(Inventory(tmp_path).records()[0], docker_model)
+
+
+def test_absent_openclaw_does_not_hide_unverified_local_files(tmp_path, guest_commands):
+    local = tmp_path / ".local/share/asb/openclaw/local-model"
+    local.mkdir(parents=True)
+    (local / "owner.json").write_text("guest-local-secret")
+    result = guest_commands("status", "--json")
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    assert report["openclaw"]["installed"] is False
+    assert report["local_model"]["installation"] == "unknown"
+    assert "guest-local-secret" not in result.output
+    assert "local-model remove" not in guest_commands("doctor").output

@@ -31,17 +31,20 @@ from asb.theme import GOOD
 from asb.waiting import WaitIndicator, waiting
 
 
-def gateway_ready(fd: int, machine: str, detail: str) -> str:
+def gateway_ready(fd: int, machine: str, detail: str, *, resume: bool) -> str:
     clear_screen_input(fd)
+    actions = {
+        "tui": "Open terminal UI",
+        "ui": "Open web UI",
+        "shell": "Open agent shell",
+        "logs": "View logs",
+    }
+    if not resume:
+        actions["local-model"] = "Set up a local model"
+    actions["finish"] = "Finish"
     choice = choose_menu(
         "Install OpenClaw",
-        (
-            "Open terminal UI",
-            "Open web UI",
-            "Open agent shell",
-            "View logs",
-            "Finish",
-        ),
+        tuple(actions.values()),
         detail=[
             machine,
             Text(),
@@ -52,7 +55,7 @@ def gateway_ready(fd: int, machine: str, detail: str) -> str:
         cancel_on_row=True,
         require_detail=True,
     )
-    return {0: "tui", 1: "ui", 2: "shell", 3: "logs"}.get(choice, "finish")
+    return "finish" if choice is None else tuple(actions)[choice]
 
 
 def confirm_start(machine: str) -> bool:
@@ -108,6 +111,26 @@ def _menu(
         if 1 <= choice <= len(choices):
             return choice - 1
         typer.echo("Choose a listed number.", err=True)
+
+
+def confirm_local_model(machine: str) -> bool:
+    if (fd := current_screen_fd()) is not None:
+        clear_screen_input(fd)
+    return (
+        _menu(
+            "Set up a local model?",
+            ["Cancel", "Set up model"],
+            target=machine,
+            detail=(
+                "Runs on the same machine as OpenClaw with no provider login.\n"
+                "Download LFM2.5 1.2B Instruct (731 MB plus the CPU runtime).\n"
+                "We recommend 4 GB RAM. On smaller machines, allow 2 GiB swap.\n"
+                "Quality is experimental. First replies in fresh sessions took\n"
+                "over ten minutes in our trial."
+            ),
+        )
+        == 1
+    )
 
 
 def choose_gateway_action(

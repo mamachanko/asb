@@ -174,6 +174,7 @@ def test_ui_installs_then_opens_the_browser_without_a_second_choice(
         tty.wait_for("http://127.0.0.1:", "Ctrl+C")
         assert (tmp_path / "opened").exists()
         assert b"[Esc] Finish" not in tty.output
+        assert not (tmp_path / "downloads").exists()
         assert b"OpenClaw chat" not in tty.output
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
@@ -477,6 +478,7 @@ def test_ui_restores_installed_gateway_then_opens_browser(unhealthy_web_ui, tmp_
         assert b"OpenClaw chat" not in tty.output
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
+    assert not (tmp_path / "downloads").exists()
     assert not json.loads(state.read_text())["failed_gateway"]
 
 

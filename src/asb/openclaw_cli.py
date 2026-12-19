@@ -13,8 +13,10 @@ import typer
 
 from asb import machine_cli
 from asb._guest_openclaw import InstallState, exact_release
+from asb._starter_model import PRIMARY
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.hetzner_provision import GuestAccessUnavailable
+from asb.local_model import install_model, remove_model
 from asb.machine import (
     ContainerStopped,
     Inventory,
@@ -26,7 +28,7 @@ from asb.machine import (
 )
 from asb.machine_cli import _report_error, require_command
 from asb.machine_picker import MachineChoice, MachinePicker
-from asb.machine_recovery import asb_command, recovery_command
+from asb.machine_recovery import asb_command, local_model_command, recovery_command
 from asb.openclaw import (
     INSTALL_OPERATION,
     GatewayAvailability,
@@ -46,6 +48,7 @@ from asb.openclaw_picker import (
     RecoveryPicker,
     choose_gateway_action,
     choose_release,
+    confirm_local_model,
     confirm_start,
     gateway_ready,
     retry_release,
@@ -116,10 +119,16 @@ def openclaw_tasks(ctx: typer.Context, *, interfaces: bool = False) -> tuple[Tas
     )
     if not interfaces:
         return tasks
+    model_picker = MachinePicker("Set up a local model", "Set up")
     return (
         *tasks,
         _interface_task(ctx, "Open terminal UI", f"{command} tui", open_tui),
         _interface_task(ctx, "Open web UI", f"{command} ui", show_ui),
+        Task(
+            model_picker.title,
+            f"{command} local-model install",
+            lambda: _with_machine(ctx, model_picker, None, False, guided_local_model),
+        ),
     )
 
 
@@ -227,7 +236,8 @@ def install(
     """Install or recover the OpenClaw gateway as agent.
 
     On the guided success screen, press Enter to open the terminal UI or Esc to
-    finish. Supply both the machine and version to install without opening a UI.
+    finish. Choose Set up a local model to review the optional download.
+    Supply both the machine and version to install without opening a UI.
 
     Run asb oc install -r to choose an unfinished installation or an unhealthy gateway.
     Recovery never starts a fresh installation.
@@ -343,7 +353,7 @@ def _install(
                     changed = False
                     start = False
             action = (
-                gateway_ready(fd, MachineChoice(record).label, detail)
+                gateway_ready(fd, MachineChoice(record).label, detail, resume=resume)
                 if fd is not None
                 else "finish"
             )
@@ -359,7 +369,13 @@ def _install(
             raise typer.Exit(
                 machine_cli._open_machine_shell(record, start=False, terminal=True)
             )
-        if handoff := {"tui": open_tui, "ui": show_ui, "logs": show_logs}.get(action):
+        handoffs = {
+            "tui": open_tui,
+            "ui": show_ui,
+            "logs": show_logs,
+            "local-model": guided_local_model,
+        }
+        if handoff := handoffs.get(action):
             if from_menu and action in ("tui", "ui"):
                 code = _menu_interface(handoff, record)
             else:
@@ -768,10 +784,11 @@ def _logs(
     selector: str | None = None,
     start: bool = False,
     follow: bool = False,
+    *,
+    model: bool = False,
 ) -> None:
-    _with_machine(
-        ctx, picker, selector, start, partial(show_logs, follow=follow), interface=False
-    )
+    action = partial(show_logs, follow=follow, model=model)
+    _with_machine(ctx, picker, selector, start, action, interface=False)
 
 
 def _with_machine(
@@ -813,10 +830,15 @@ def show_logs(
     *,
     follow: bool = False,
     start: bool = False,
+    model: bool = False,
 ) -> int | None:
+    service = "local model" if model else "gateway"
+
     def stream(start: bool) -> int:
-        with waiting(f"Fetching gateway logs from {record.name}…") as stop:
-            return read_logs(record, follow=follow, start=start, connected=stop)
+        with waiting(f"Fetching {service} logs from {record.name}…") as stop:
+            return read_logs(
+                record, follow=follow, start=start, connected=stop, model=model
+            )
 
     try:
         return stream(start)
@@ -825,10 +847,11 @@ def show_logs(
             raise
     if not machine_cli._terminal():
         options = ("--follow",) if follow else ()
-        retry = recovery_command(record, "logs", "--start", *options)
+        command = local_model_command if model else recovery_command
+        retry = command(record, "logs", "--start", *options)
         raise MachineError(f"{record.name} is stopped. To start it, run: {retry}")
     if not machine_cli.confirm_machine_start(
-        f"Start {record.name} and read gateway logs?", "Start and read logs"
+        f"Start {record.name} and read {service} logs?", "Start and read logs"
     ):
         return None
     return stream(True)
@@ -892,3 +915,188 @@ def _launch_ui(record: MachineRecord) -> int:
     finally:
         tty.tcsetattr(fd, tty.TCSANOW, saved)
         tty.tcflush(fd, tty.TCIFLUSH)
+
+
+local_model_app = typer.Typer(
+    cls=HelpGroup,
+    help="Manage the optional local starter model.",
+    no_args_is_help=True,
+)
+openclaw_app.add_typer(local_model_app, name="local-model")
+
+
+@local_model_app.command("install", cls=HelpCommand)
+def install_local_model(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Set up, verify or repair the starter model on a healthy gateway.
+
+    Downloads experimental LFM2.5 1.2B Instruct (731 MB) plus a CPU runtime.
+    First replies can take over ten minutes. Omit the target in a terminal to pick.
+    """
+    picker = MachinePicker("Set up a local model", "Set up")
+    try:
+        _with_machine(ctx, picker, selector, start, setup_local_model)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def guided_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
+    with interactive_screen() if supports_interactive_screen() else nullcontext():
+        if not confirm_local_model(MachineChoice(record).label):
+            return None
+    return setup_local_model(record, start=start)
+
+
+def _model_power(
+    inventory: Inventory, record: MachineRecord, action: str, start: bool
+) -> tuple[str, bool] | None:
+    with waiting("Checking machine power…"):
+        power = observe_machine(record)
+    if power not in ("exited", "created", "off"):
+        return power, False
+    if not start and not machine_cli._terminal():
+        retry = local_model_command(record, action, "--start")
+        raise MachineError(f"{record.name} is stopped. To start it, run: {retry}")
+    if not _start_for_inspection(inventory, record, start):
+        return None
+    with waiting("Checking machine power…"):
+        return observe_machine(record), True
+
+
+def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
+    inventory = Inventory(record.root)
+    with inventory.locked_record(record, "install a local model on") as current:
+        power_check = _model_power(inventory, current, "install", start)
+        if power_check is None:
+            return None
+        power, started = power_check
+        with waiting(f"Checking OpenClaw on {current.name}…"):
+            status = check_gateway(current, power, started=started)
+            state = gateway_availability(current, power, status)
+        if state == "absent":
+            fresh = recovery_command(current, "install")
+            raise MachineError(
+                f"OpenClaw is not installed. Choose a release with: {fresh}"
+            )
+        if state in ("interrupted", "unhealthy"):
+            recovery = recovery_command(current, "install", "--resume")
+            raise MachineError(f"Recover OpenClaw before local model setup: {recovery}")
+        retry = local_model_command(current, "install")
+        logs = local_model_command(current, "logs")
+        if state == "busy":
+            raise MachineError(f"OpenClaw is busy. Wait, then retry: {retry}")
+        if state != "healthy":
+            raise MachineError(
+                f"Cannot verify a healthy gateway ({state}). {status.detail}"
+            )
+        typer.echo(
+            f"Target: {current.name} · experimental LFM2.5 1.2B Instruct "
+            "(731 MB plus CPU runtime). First replies can take over ten minutes.",
+            err=True,
+        )
+        progress = None
+        try:
+            with setup_display(
+                False, screen_title=f"Set up a local model on {current.name}"
+            ) as progress:
+                selected = install_model(current, progress)
+        except SelectionChanged:
+            raise
+        except MachineError as error:
+            gateway_logs = recovery_command(current, "logs")
+            raise MachineError(
+                f"{error}\nModel logs: {logs}\n"
+                f"Gateway logs: {gateway_logs}\nRetry: {retry}"
+            ) from error
+        except (KeyboardInterrupt, typer.Abort) as error:
+            last = (progress and progress.last_completed) or "Verified gateway health"
+            typer.echo(
+                f"Interrupted. Last verified: {last}.\n"
+                f"Guest work may continue. Wait, then retry: {retry}\n"
+                f"Model logs: {logs}",
+                err=True,
+            )
+            raise typer.Exit(130) from error
+    if not selected:
+        typer.echo(f"{record.name} starter model service verified. Model not selected.")
+        return 0
+    typer.echo(f"{record.name} gateway verified the starter model {PRIMARY}.")
+    return 0
+
+
+@local_model_app.command("logs", cls=HelpCommand)
+def local_model_logs(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+    follow: Annotated[
+        bool,
+        typer.Option("-f", "--follow", help="Stream new entries until interrupted."),
+    ] = False,
+) -> None:
+    """Show recent starter model service logs, even after a failed setup.
+
+    Omit the machine name or ID in a terminal to choose one. Press Ctrl+C to
+    stop following. Use openclaw logs for the gateway.
+    """
+    picker = MachinePicker("Local model logs", "View logs")
+    try:
+        _logs(ctx, picker, selector, start, follow, model=True)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+@local_model_app.command("remove", cls=HelpCommand)
+def remove_local_model(
+    ctx: typer.Context,
+    selector: Selector = None,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Remove the managed starter model, stopping its service and freeing disk space.
+
+    Keep the gateway and any replacement primary. Omit the machine name or ID
+    in a terminal to choose one. Repeat after interruption to finish cleanup.
+    """
+    picker = MachinePicker("Remove local model", "Remove", destructive=True)
+    try:
+        _with_machine(ctx, picker, selector, start, _remove_local_model)
+    except BackToMenu:
+        typer.echo("Cancelled.", err=True)
+
+
+def _remove_local_model(record: MachineRecord, *, start: bool = False) -> int | None:
+    inventory = Inventory(record.root)
+    with inventory.locked_record(record, "remove a local model from") as current:
+        if _model_power(inventory, current, "remove", start) is None:
+            return None
+        retry = local_model_command(current, "remove")
+        try:
+            with waiting(f"Removing the starter model from {current.name}…"):
+                removed = remove_model(current)
+        except SelectionChanged:
+            raise
+        except MachineError as error:
+            logs = local_model_command(current, "logs")
+            raise MachineError(
+                f"{error}\nModel logs: {logs}\nRetry: {retry}"
+            ) from error
+        except (KeyboardInterrupt, typer.Abort) as error:
+            typer.echo(
+                f"Interrupted. Guest work may continue. Wait, then retry: {retry}",
+                err=True,
+            )
+            raise typer.Exit(130) from error
+    if removed:
+        typer.echo(f"{record.name} starter model removed. The gateway is healthy.")
+    else:
+        typer.echo(f"{record.name} has no managed starter model.")
+    return 0
