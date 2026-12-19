@@ -1,5 +1,6 @@
 """Manage the optional starter model as agent on an Ubuntu ASB guest."""
 
+import copy
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
+
+import _guest_openclaw as gateway
 
 PROVIDER = "asb-local"
 HOME = Path.home()
@@ -540,6 +543,164 @@ def verify_service(backend: str) -> None:
         raise ModelError("Starter model listener changed during verification.")
 
 
+ACTIVATION = ROOT / "activation.json"
+PRIMARY = f"{PROVIDER}/{ALIAS}"
+LOCAL_PROVIDER = {
+    "baseUrl": "http://127.0.0.1:8081/v1",
+    "api": "openai-completions",
+    "apiKey": "local-only",
+    "models": [{"id": ALIAS, "name": "LFM2.5 1.2B Instruct", "contextWindow": 32768}],
+}
+
+
+def replace_config(before: dict, after: dict) -> None:
+    with tempfile.TemporaryDirectory(dir=CONFIG.parent) as temp:
+        staged = Path(temp) / CONFIG.name
+        staged.write_text(json.dumps(after, indent=2) + "\n")
+        if read_config() != before:
+            raise ModelError("OpenClaw configuration changed during activation.")
+        staged.replace(CONFIG)
+
+
+def check_gateway(workload: gateway.Workload) -> None:
+    workload.preflight()
+    workload._wait_for_gateway()
+
+
+def verify_route(workload: gateway.Workload, agent_id: str) -> None:
+    output = gateway._run(
+        workload.launcher,
+        "infer",
+        "model",
+        "run",
+        "--gateway",
+        "--agent",
+        agent_id,
+        "--model",
+        PRIMARY,
+        "--prompt",
+        "Reply with the single word pong.",
+        "--json",
+        timeout=135,
+    )
+    reply = json.loads(output, object_pairs_hook=_unique)
+    if not (
+        isinstance(reply, dict)
+        and reply.get("ok") is True
+        and reply.get("capability") == "model.run"
+        and reply.get("transport") == "gateway"
+        and reply.get("provider") == PROVIDER
+        and reply.get("model") == ALIAS
+        and reply.get("attempts") == []
+        and isinstance(reply.get("outputs"), list)
+        and any(
+            isinstance(part, dict)
+            and isinstance(part.get("text"), str)
+            and part["text"].strip()
+            for part in reply["outputs"]
+        )
+    ):
+        raise ModelError("Could not verify starter model routing through the gateway.")
+
+
+ACTIVATION_ERRORS = (
+    gateway.WorkloadError,
+    ModelError,
+    OSError,
+    subprocess.SubprocessError,
+    ValueError,
+    TypeError,
+    AttributeError,
+)
+
+
+def validate_config(workload: gateway.Workload) -> None:
+    gateway._run(workload.launcher, "config", "validate", timeout=30)
+
+
+def discard_added(config: dict, original: dict, *keys: str) -> None:
+    key, *rest = keys
+    if key in config:
+        if rest:
+            discard_added(config[key], original.get(key, {}), *rest)
+            if config[key] or key in original:
+                return
+        del config[key]
+
+
+def rollback(workload: gateway.Workload, original: dict) -> str:
+    try:
+        # Read again after the probe. Reversing just our two edits keeps later
+        # changes, including an operator switching to a different primary.
+        current = read_config()
+        restored = copy.deepcopy(current)
+        defaults = restored.get("agents", {}).get("defaults", {})
+        model = defaults.get("model")
+        if isinstance(model, dict) and model.get("primary") == PRIMARY:
+            discard_added(restored, original, "agents", "defaults", "model", "primary")
+        providers = restored.get("models", {}).get("providers", {})
+        if providers.get(PROVIDER) == LOCAL_PROVIDER:
+            candidate = copy.deepcopy(restored)
+            discard_added(candidate, original, "models", "providers", PROVIDER)
+            if PROVIDER not in json.dumps(candidate).lower():
+                restored = candidate
+        if restored != current:
+            replace_config(current, restored)
+        if PROVIDER in restored.get("models", {}).get("providers", {}):
+            outcome = "Kept the modified or referenced provider. Review configuration."
+        else:
+            ACTIVATION.unlink()
+            outcome = "Undid activation."
+        validate_config(workload)
+        check_gateway(workload)
+    except ACTIVATION_ERRORS:
+        return "Rollback or gateway health uncertain. Inspect OpenClaw configuration."
+    return f"{outcome} The gateway is healthy."
+
+
+def check_activation(backend: str, expected: dict, pid: str) -> None:
+    if read_config() != expected or check_listener(backend) != pid:
+        raise ModelError("Starter model configuration or listener changed.")
+
+
+def activate(backend: str, workload: gateway.Workload, original: dict) -> None:
+    print("asb:model-activation", flush=True)
+    workload.preflight()
+    if not workload.install_state().version:
+        raise ModelError("Cannot verify the installed OpenClaw version.")
+    workload.verify_gateway(workload.service_group())
+    agent_id = default_agent(original)["id"]
+    updated = copy.deepcopy(original)
+    providers = updated.setdefault("models", {}).setdefault("providers", {})
+    providers[PROVIDER] = LOCAL_PROVIDER
+    defaults = updated.setdefault("agents", {}).setdefault("defaults", {})
+    defaults["model"] = {"primary": PRIMARY}
+    pid = check_listener(backend)
+    if not pid:
+        raise ModelError("Starter model listener disappeared before activation.")
+    with ACTIVATION.open("x") as receipt:
+        json.dump({"agent": agent_id}, receipt)
+    try:
+        replace_config(original, updated)
+    except (OSError, ModelError):
+        ACTIVATION.unlink()
+        raise
+    stage = "OpenClaw configuration validation"
+    try:
+        validate_config(workload)
+        stage = "Gateway readiness"
+        check_gateway(workload)
+        stage = "Gateway inference verification"
+        check_activation(backend, updated, pid)
+        verify_route(workload, agent_id)
+        check_activation(backend, updated, pid)
+    except ACTIVATION_ERRORS as error:
+        outcome = rollback(workload, original)
+        raise ModelError(
+            f"{stage} failed. {outcome} Kept starter model service and files."
+        ) from error
+
+
 def install(backend: str) -> None:
     if Path("/home/agent") != HOME or run("/usr/bin/id", "-un") != "agent":
         raise ModelError("Local model setup requires the agent account.")
@@ -548,7 +709,16 @@ def install(backend: str) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ModelError("OpenClaw is busy. Wait and retry.") from error
-        check_selection(read_config())
+        original = read_config()
+        check_selection(original)
+        workload = (
+            gateway.RunitWorkload() if backend == "docker" else gateway.Workload()
+        )
+        try:
+            workload.preflight()
+            validate_config(workload)
+        except ACTIVATION_ERRORS as error:
+            raise ModelError("Cannot validate the OpenClaw configuration.") from error
         check_service(backend)
         prepare(lock.fileno())
         if backend == "docker":
@@ -567,6 +737,7 @@ def install(backend: str) -> None:
                 raise ModelError(
                     "Could not start or verify the starter model service."
                 ) from error
+            activate(backend, workload, original)
 
 
 if __name__ == "__main__":
@@ -576,6 +747,6 @@ if __name__ == "__main__":
     except ModelError as error:
         print(error, file=sys.stderr)
         sys.exit(1)
-    except (OSError, subprocess.SubprocessError, ValueError, tarfile.TarError):
+    except (*ACTIVATION_ERRORS, tarfile.TarError):
         print("Could not verify local model setup on this machine.", file=sys.stderr)
         sys.exit(1)

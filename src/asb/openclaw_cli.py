@@ -959,7 +959,10 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
         except SelectionChanged:
             raise
         except MachineError as error:
-            raise MachineError(f"{error}\nRetry: {retry}") from error
+            logs = recovery_command(current, "logs")
+            raise MachineError(
+                f"{error}\nGateway logs: {logs}\nRetry: {retry}"
+            ) from error
         except (KeyboardInterrupt, typer.Abort) as error:
             typer.echo(
                 f"Interrupted. Guest work may continue. Wait, then retry: {retry}",
@@ -967,7 +970,9 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
             )
             raise typer.Exit(130) from error
     if record.backend == "docker":
-        typer.echo(f"{record.name} starter model service ready. OpenClaw unchanged.")
+        typer.echo(
+            f"{record.name} gateway verified the starter model asb-local/lfm1200."
+        )
         return 0
     typer.echo(f"{record.name} starter model files prepared. Inference is not active.")
     return 0

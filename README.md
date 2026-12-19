@@ -119,7 +119,7 @@ Once the runtime is verified, use the same recovery command even if the gateway 
 
 The official installer supplies OpenClaw and its private Node.js runtime. The gateway starts at boot under runit on Docker or systemd on Hetzner. It listens only on the machine's loopback interface on port 18789. The configuration and gateway token stay in `~/.openclaw/openclaw.json` on the machine.
 
-### Prepare the optional local model
+### Set up the optional local model
 
 Run `asb openclaw local-model install sandbox` after installing the gateway. Use `asb oc -p PATH local-model install` in a terminal to choose a machine. In scripts supply a name or ID and pass `--start` to allow starting a stopped machine. Gateway installation, recovery and opening either interface skip this download.
 
@@ -129,7 +129,11 @@ ASB checks gateway health, the default agent’s model choice and free space bef
 
 Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB checks SHA-256 digests before using downloads and includes a private OpenMP library when needed. After an interruption wait for remote work to finish, then repeat the command to reuse verified files.
 
-On Docker, runit starts llama.cpp as `agent` on `127.0.0.1:8081` inside the container and brings it back after restart. ASB checks the supervised process, loaded model and a short local reply. A service failure keeps the verified files for retry. This check leaves the gateway configuration unchanged and does not start a conversation.
+On Docker, runit starts llama.cpp as `agent` on `127.0.0.1:8081` inside the container and brings it back after restart. ASB checks the supervised process and loaded model, then adds a local provider with a 32,768-token window and sets the default primary to `asb-local/lfm1200`. It keeps your workspace, tools, skills, credentials and existing conversations.
+
+ASB sends one short request through the gateway and checks that the selected local model returned text without a fallback. This tests routing. It skips the workspace and tools that make a real conversation slower. Open the TUI or Control UI when you’re ready to chat.
+
+If activation fails, ASB undoes its unchanged settings, keeps the service and verified files for retry and checks gateway health. If someone changed the provider or another agent now uses it, inspect the configuration and the suggested gateway logs before retrying.
 
 ### Chat in the terminal
 

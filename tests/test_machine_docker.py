@@ -902,7 +902,32 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
     assert shell(snapshot).splitlines()[0] == before.splitlines()[0]
 
     if record["backend"] == "docker":
-        cli("oc", "local-model", "install", name, timeout=1900)
+        # Keep credentials in the guest. Compare a digest of the original
+        # configuration, excluding exactly the two new model fields.
+        def gateway_digest(active):
+            return shell(f"""
+python3 - <<'CHECK'
+import hashlib, json
+from pathlib import Path
+config = json.loads(Path(".openclaw/openclaw.json").read_text())
+if {active}:
+    model = config["agents"]["defaults"].pop("model")
+    assert model == dict(primary="asb-local/lfm1200")
+    provider = config["models"]["providers"].pop("asb-local")
+    assert provider["models"][0]["contextWindow"] == 32768
+    for parent, key in [("agents", "defaults"), ("models", "providers")]:
+        if not config[parent][key]:
+            del config[parent][key]
+        if not config[parent]:
+            del config[parent]
+print(hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest())
+CHECK
+""")
+
+        original = gateway_digest(False)
+        activated = cli("oc", "local-model", "install", name, timeout=1900)
+        assert "asb-local/lfm1200" in activated.stdout
+        assert gateway_digest(True) == original
 
         def check_starter_model():
             lines = shell("""
@@ -925,3 +950,14 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
         restart()
         wait_healthy()
         check_starter_model()
+        assert gateway_digest(True) == original
+        reply = json.loads(
+            shell(
+                "~/.local/bin/openclaw infer model run --gateway --agent main "
+                "--model asb-local/lfm1200 --prompt 'Reply with a word.' --json"
+            )
+        )
+        assert reply["ok"] is True and reply["transport"] == "gateway"
+        assert reply["provider"] == "asb-local" and reply["model"] == "lfm1200"
+        assert reply["attempts"] == []
+        assert any(part.get("text", "").strip() for part in reply["outputs"])

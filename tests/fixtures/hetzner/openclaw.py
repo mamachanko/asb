@@ -49,6 +49,15 @@ def simulate(args, **options):
         elif args[-1].endswith(".gguf"):
             if (home / "interrupted").exists():
                 os._exit(9)
+            if (home / "replace-gateway").exists():
+                (home / ".openclaw/.asb-managed").write_text("installed 2026.1.1")
+            if (home / "select-model").exists():
+                import json
+
+                config = home / ".openclaw/openclaw.json"
+                state = json.loads(config.read_text())
+                state["agents"] = {"defaults": {"model": "other/choice"}}
+                config.write_text(json.dumps(state))
             output.write(b"bad" if (home / "bad").exists() else b"weights")
         else:
             with tarfile.open(fileobj=output, mode="w:gz") as archive:
@@ -92,6 +101,33 @@ def simulate(args, **options):
             os._exit(9)
         return ""
     if Path(command).name == "openclaw":
+        if args == ["config", "validate"]:
+            return ""
+        if args[:3] == ["infer", "model", "run"] and "--gateway" in args:
+            (home / "routed-agent").write_text(args[args.index("--agent") + 1])
+            if (home / "edit").is_file():
+                import json
+
+                config = home / ".openclaw/openclaw.json"
+                state = json.loads(config.read_text())
+                state["tools"] = {"profile": "full"}
+                edit = (home / "edit").read_text()
+                if edit == "provider":
+                    state["models"]["providers"]["asb-local"]["apiKey"] = "operator-key"
+                elif edit == "primary":
+                    state["agents"]["defaults"]["model"]["primary"] = "other/model"
+                elif edit == "reference":
+                    state["agents"]["entries"] = {
+                        "main": {"model": "asb-local/lfm1200"}
+                    }
+                config.write_text(json.dumps(state))
+            if (home / "infer").is_file():
+                return (home / "infer").read_text()
+            return (
+                '{"ok":true,"capability":"model.run","transport":"gateway",'
+                '"provider":"asb-local","model":"lfm1200","attempts":[],'
+                '"outputs":[{"text":"guest-local-secret"}]}'
+            )
         if args == ["--version"]:
             if (home / "version").exists():
                 return "OpenClaw " + (home / "version").read_text()
@@ -197,6 +233,16 @@ _run_command = subprocess.run
 
 
 def run(args, **options):
+    if args[1:] == ("config", "validate"):
+        config = (home / ".openclaw/openclaw.json").read_text()
+        if (home / "invalid-original").exists() or (
+            (home / "invalid-config").exists() and "asb-local" in config
+        ):
+            return subprocess.CompletedProcess(args, 1, "", "guest-local-secret")
+    if args[1:4] == ("infer", "model", "run") and (home / "infer-timeout").exists():
+        raise subprocess.TimeoutExpired(
+            args, options["timeout"], stderr=b"guest-local-secret"
+        )
     if (
         args[0] == "/usr/bin/curl"
         and "stdout" in options
