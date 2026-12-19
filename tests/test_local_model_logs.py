@@ -4,6 +4,7 @@ import json
 import signal
 
 import pytest
+from simulated_guest import model_memory
 
 
 @pytest.fixture
@@ -55,9 +56,7 @@ def failed_service(model_logs, status_inventory, docker_log_launcher):
     data.update(simulate_agent=True)
     state.write_text(json.dumps(data))
     (home / ".local/share/asb/openclaw/install.lock").touch()
-    (home / "proc/self").mkdir(parents=True)
-    (home / "proc/self/cgroup").write_text("0::/")
-    (home / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 0 kB")
+    model_memory(home)
     (home / "load-failure").touch()
     with asb.dashboard(
         "-p",

@@ -13,6 +13,7 @@ import typer
 
 from asb import machine_cli
 from asb._guest_openclaw import InstallState, exact_release
+from asb._starter_model import PRIMARY
 from asb.cli_help import HelpCommand, HelpGroup
 from asb.hetzner_provision import GuestAccessUnavailable
 from asb.local_model import install_model, remove_model
@@ -1017,7 +1018,7 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
     if not selected:
         typer.echo(f"{record.name} starter model service verified. Model not selected.")
         return 0
-    typer.echo(f"{record.name} gateway verified the starter model asb-local/lfm1200.")
+    typer.echo(f"{record.name} gateway verified the starter model {PRIMARY}.")
     return 0
 
 

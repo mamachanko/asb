@@ -3,6 +3,7 @@ import shlex
 
 import pytest
 from rich.text import Text
+from simulated_guest import model_memory
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -1624,15 +1625,8 @@ def model_target(verified_machine, simulated_agent):
         app, [*args, "install", record.name, "--version", "2026.11.12"]
     )
     assert result.exit_code == 0, result.output
-    (simulated_agent / "proc/self").mkdir()
-    (simulated_agent / "proc/self/cgroup").write_text("0::/")
-    (simulated_agent / "proc/meminfo").write_text(
-        "MemTotal: 8388608 kB\nSwapTotal: 4194304 kB"
-    )
+    model_memory(simulated_agent, ram_limit=2**31, swap_limit=0)
     (simulated_agent / "libgomp.so.1").touch()
-    (simulated_agent / "cgroup").mkdir()
-    (simulated_agent / "cgroup/memory.max").write_text("2147483648")
-    (simulated_agent / "cgroup/memory.swap.max").write_text("0")
     return [*args, "local-model", "install", record.name]
 
 

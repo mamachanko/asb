@@ -3,6 +3,7 @@ import shlex
 import subprocess
 
 import pytest
+from simulated_guest import model_memory
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -635,9 +636,7 @@ def docker_model(tmp_path, guest_commands):
     (tmp_path / "starts").touch()
     restored = runner.invoke(app, gateway)
     assert restored.exit_code == 0, restored.output
-    (tmp_path / "proc/self").mkdir()
-    (tmp_path / "proc/self/cgroup").write_text("0::/")
-    (tmp_path / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 0 kB")
+    model_memory(tmp_path)
     return lambda: runner.invoke(app, [*args, "local-model", "install", "sandbox"])
 
 

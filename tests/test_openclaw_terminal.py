@@ -9,6 +9,7 @@ import termios
 from time import monotonic
 
 import pytest
+from simulated_guest import model_memory
 from terminal_fixtures import recovery_id
 
 
@@ -1060,9 +1061,7 @@ def starter_guest(ready_hetzner, tmp_path):
     guest.write_text(
         json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
     )
-    (tmp_path / "proc/self").mkdir(parents=True)
-    (tmp_path / "proc/self/cgroup").write_text("0::/")
-    (tmp_path / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 0 kB")
+    model_memory(tmp_path)
     return asb
 
 

@@ -6,6 +6,7 @@ import shlex
 from dataclasses import dataclass
 from importlib.resources import files
 
+from asb._starter_model import PRIMARY
 from asb.machine import Inventory, MachineError, MachineRecord
 from asb.openclaw import (
     InstallProgress,
@@ -17,13 +18,16 @@ from asb.openclaw import (
 
 def guest_program() -> str:
     """Bundle the gateway checks for the standalone guest process."""
-    source = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
-    model = files("asb").joinpath("_guest_local_model.py").read_text(encoding="utf-8")
-    return (
-        "import sys, types\n"
-        "gateway = types.ModuleType('_guest_openclaw')\n"
-        "sys.modules[gateway.__name__] = gateway\n"
-        f"exec({source!r}, vars(gateway))\n" + model
+    program = "import sys, types\n"
+    for name in ("_guest_openclaw", "_starter_model"):
+        source = files("asb").joinpath(f"{name}.py").read_text(encoding="utf-8")
+        program += (
+            f"module = types.ModuleType({name!r})\n"
+            "sys.modules[module.__name__] = module\n"
+            f"exec({source!r}, vars(module))\n"
+        )
+    return program + files("asb").joinpath("_guest_local_model.py").read_text(
+        encoding="utf-8"
     )
 
 
@@ -130,7 +134,7 @@ class LocalModelStatus:
     service: str = "unknown"
     selected: bool | None = None
     detail: str = ""
-    id: str = "asb-local/lfm1200"
+    id: str = PRIMARY
 
     @property
     def outcome(self) -> str:

@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import _guest_openclaw as gateway
+from _starter_model import ALIAS, PRIMARY, PROVIDER
 
-PROVIDER = "asb-local"
 HOME = Path.home()
 GATEWAY = HOME / ".local/share/asb/openclaw"
 CONFIG = HOME / ".openclaw/openclaw.json"
@@ -223,13 +223,18 @@ class Asset(NamedTuple):
         self.verify(self.path)
         return False
 
+    def staging_path(self) -> Path:
+        part = self.path.with_name(self.path.name + ".part")
+        if os.path.lexists(part) and (
+            part.is_symlink() or not part.is_file() or part.stat().st_nlink != 1
+        ):
+            raise ModelError("Unexpected starter model staging file.")
+        return part
+
     def download(self, lock_fd: int) -> None:
         print(f"asb:download:{self.path.name}", flush=True)
-        part = self.path.with_suffix(self.path.suffix + ".part")
-        if os.path.lexists(part):
-            if part.is_symlink() or not part.is_file() or part.stat().st_nlink != 1:
-                raise ModelError("Unexpected starter model staging file.")
-            part.unlink()
+        part = self.staging_path()
+        part.unlink(missing_ok=True)
         with part.open("xb") as target:
             result = subprocess.run(
                 [
@@ -473,7 +478,6 @@ def prepare(lock_fd: int) -> None:
 
 RUNIT = HOME / "services/asb-local-model"
 UNIT = HOME / ".config/systemd/user/asb-local-model.service"
-ALIAS = "lfm1200"
 SERVER_ARGS = [
     str(SERVER),
     "-m",
@@ -506,29 +510,290 @@ RUN_SCRIPTS = {
 }
 
 
-def publish_runit() -> None:
-    with tempfile.TemporaryDirectory(dir=RUNIT.parent, prefix=".asb-") as temp:
-        staging = Path(temp) / RUNIT.name
-        (staging / "log/main").mkdir(parents=True)
+RETIRED = ROOT / "runit"
+
+
+class Runit:
+    path = RUNIT
+    workload = gateway.RunitWorkload
+
+    def preflight(self) -> None:
+        if os.path.lexists(UNIT) or RUNIT.parent.is_symlink():
+            raise ModelError("An independent local model service already exists.")
+
+    def owns_pid(self, pid: str) -> bool:
+        status = run("/usr/bin/sv", "status", RUNIT)
+        return (
+            bool(re.match(rf"run: [^;]*: \(pid {pid}\)", status))
+            and "want down" not in status
+        )
+
+    def check_owner(self, service: Path = RUNIT) -> None:
+        check_service_owner()
+        conflict = ModelError(
+            "Cannot verify ownership of the local model runit service."
+        )
+        # The atomic move to RETIRED records a verified, stopped service.
+        # An interrupted rmtree can leave any subset of its original entries.
+        retired = service == RETIRED
+        for path in (service.parent, service, service / "log", service / "log/main"):
+            if retired and not os.path.lexists(path):
+                continue
+            if path.is_symlink() or not path.is_dir():
+                raise conflict
         for name, script in RUN_SCRIPTS.items():
-            path = staging / name
-            path.write_text(script)
-            path.chmod(0o700)
-        staging.rename(RUNIT)
+            path = service / name
+            if retired and not os.path.lexists(path):
+                continue
+            if (
+                path.is_symlink()
+                or not path.is_file()
+                or path.read_bytes() != script.encode()
+                or not os.access(path, os.X_OK)
+            ):
+                raise conflict
+        for directory, subdir in ((service, "log"), (service / "log", "main")):
+            if retired and not os.path.lexists(directory):
+                continue
+            for path in directory.iterdir():
+                if path.name not in {"run", "supervise", subdir} or path.is_symlink():
+                    raise conflict
+        logs = service / "log/main"
+        if (logs / "current").is_symlink() or os.path.lexists(logs / "config"):
+            raise conflict
+
+    def publish(self) -> None:
+        with tempfile.TemporaryDirectory(dir=RUNIT.parent, prefix=".asb-") as temp:
+            staging = Path(temp) / RUNIT.name
+            (staging / "log/main").mkdir(parents=True)
+            for name, script in RUN_SCRIPTS.items():
+                path = staging / name
+                path.write_text(script)
+                path.chmod(0o700)
+            staging.rename(RUNIT)
+
+    def start(self) -> None:
+        if not os.path.lexists(RUNIT):
+            self.publish()
+        self.check_owner()
+        for _ in range(15):
+            if (RUNIT / "supervise/ok").exists():
+                break
+            time.sleep(1)
+        run("/usr/bin/sv", "up", RUNIT)
+
+    def logs(self, follow: bool):
+        current = RUNIT / "log/main/current"
+        first = True
+        while True:
+            self.check_owner()
+            with os.fdopen(
+                os.open(current, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+                errors="replace",
+            ) as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ModelError("Cannot verify ownership of the local model logs.")
+                yield from deque(stream, maxlen=100) if first else stream
+                if not follow:
+                    return
+                first = False
+                # svlogd rotates by renaming current. Recheck before each new file.
+                while True:
+                    time.sleep(0.25)
+                    yield from stream
+                    if not os.path.samestat(info, current.lstat()):
+                        break
+
+    def wait_for_exit(self) -> None:
+        # runsvdir notices a missing directory on its next scan. Keep the
+        # supervision files until runsv closes its readiness pipe.
+        ok = RETIRED / "supervise/ok"
+        if not ok.is_fifo():
+            return
+        for _ in range(60):
+            try:
+                fd = os.open(ok, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            except OSError as error:
+                if error.errno in (errno.ENXIO, errno.ENOENT):
+                    return
+                raise
+            os.close(fd)
+            time.sleep(0.25)
+        raise ModelError("The starter model supervisor is still stopping.")
+
+    def check_removal(self) -> None:
+        check_service(self)
+        if os.path.lexists(RETIRED):
+            if os.path.lexists(RUNIT):
+                raise ModelError("Unexpected local model service files.")
+            self.check_owner(RETIRED)
+        service = RUNIT if RUNIT.exists() else RETIRED
+        for directory, pattern in (
+            (service / "log/main", r"current|lock|state|newstate|@[0-9a-f]{24}\.[sut]"),
+            (service / "supervise", r"control|ok|lock|pid|stat|status"),
+            (service / "log/supervise", r"control|ok|lock|pid|stat|status"),
+        ):
+            if directory.exists():
+                for path in directory.iterdir():
+                    if (
+                        not re.fullmatch(pattern, path.name)
+                        or path.is_symlink()
+                        or not (path.is_file() or path.is_fifo())
+                    ):
+                        raise ModelError("Unexpected files in the local model service.")
+
+    def stop(self) -> None:
+        if RUNIT.exists():
+            if (RUNIT / "supervise/ok").exists():
+                run("/usr/bin/sv", "-w", "20", "down", RUNIT)
+            self.check_removal()
+            # Move out of runsvdir's scan path before removing supervision files.
+            RUNIT.rename(RETIRED)
+        if RETIRED.exists():
+            self.wait_for_exit()
+        self.check_removal()
 
 
-def start_runit() -> None:
-    if not os.path.lexists(RUNIT):
-        publish_runit()
-    check_runit()
-    for _ in range(15):
-        if (RUNIT / "supervise/ok").exists():
-            break
-        time.sleep(1)
-    run("/usr/bin/sv", "up", RUNIT)
+class Systemd:
+    path = UNIT
+    workload = gateway.Workload
+
+    def preflight(self) -> None:
+        self.check_boot_link()
+        if os.path.lexists(RUNIT) or os.path.lexists(RETIRED):
+            raise ModelError("An independent runit service already exists.")
+        if not os.path.lexists(UNIT) and run(
+            *SYSTEMCTL, "show", "-p", "FragmentPath", "--value", UNIT.name
+        ):
+            raise ModelError("A local model service is already loaded.")
+
+    def owns_pid(self, pid: str) -> bool:
+        service = self.check_owner()
+        return service.get("MainPID") == pid and service.get("ActiveState") == "active"
+
+    def check_boot_link(self) -> None:
+        if (
+            UNIT.parent.resolve() != UNIT.parent
+            or BOOT_LINK.parent.is_symlink()
+            or (
+                os.path.lexists(BOOT_LINK)
+                and (
+                    not BOOT_LINK.is_symlink()
+                    or BOOT_LINK.resolve() != UNIT
+                    or not UNIT.exists()
+                )
+            )
+        ):
+            raise ModelError("Cannot verify ownership of the local model boot link.")
+
+    def check_owner(self) -> dict[str, str]:
+        conflict = ModelError(
+            "Cannot verify ownership of the local model systemd service."
+        )
+        if (
+            UNIT.is_symlink()
+            or not UNIT.is_file()
+            or UNIT.resolve() != UNIT
+            or UNIT.stat().st_uid != os.getuid()
+            or UNIT.read_bytes() != SYSTEMD_UNIT.encode()
+        ):
+            raise conflict
+        check_service_owner()
+        state = run(
+            *SYSTEMCTL,
+            "show",
+            "--all",
+            "-p",
+            "FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState",
+            UNIT.name,
+        )
+        properties = dict(line.split("=", 1) for line in state.splitlines())
+        if (
+            properties.get("FragmentPath") != str(UNIT)
+            or properties.get("DropInPaths") != ""
+        ):
+            raise conflict
+        return properties
+
+    def start(self) -> None:
+        if not os.path.lexists(UNIT):
+            with tempfile.TemporaryDirectory(dir=UNIT.parent) as temp:
+                staged = Path(temp) / UNIT.name
+                staged.write_text(SYSTEMD_UNIT)
+                UNIT.hardlink_to(staged)
+            run(*SYSTEMCTL, "daemon-reload")
+        service = self.check_owner()
+        self.check_boot_link()
+        if service.get("UnitFileState") != "enabled" or not BOOT_LINK.exists():
+            run(*SYSTEMCTL, "enable", UNIT.name)
+            service = self.check_owner()
+            self.check_boot_link()
+            if service.get("UnitFileState") != "enabled" or not BOOT_LINK.exists():
+                raise ModelError("Starter model service is not enabled at boot.")
+        if service.get("ActiveState") != "active":
+            run(*SYSTEMCTL, "start", UNIT.name)
+
+    def logs(self, follow: bool):
+        self.check_owner()
+        unit = UNIT.stat()
+        command = [
+            "/usr/bin/journalctl",
+            "--user",
+            "-u",
+            UNIT.name,
+            "--since",
+            f"@{unit.st_ctime:.6f}",
+            "-n",
+            "100",
+            "--no-pager",
+            "--quiet",
+        ]
+        if follow:
+            command.append("--follow")
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            errors="replace",
+        ) as journal:
+            try:
+                for line in journal.stdout:
+                    if follow and UNIT.lstat().st_ctime_ns != unit.st_ctime_ns:
+                        raise ModelError("The local model systemd unit changed.")
+                    yield line
+                if journal.wait():
+                    raise ModelError("Cannot read the local model service journal.")
+            finally:
+                if journal.poll() is None:
+                    journal.kill()
+
+    def check_removal(self) -> None:
+        check_service(self)
+
+    def stop(self) -> None:
+        if UNIT.exists():
+            run(*SYSTEMCTL, "stop", UNIT.name)
+            self.check_boot_link()
+            if self.check_owner().get("ActiveState") not in {"inactive", "failed"}:
+                raise ModelError("Could not stop the local model systemd service.")
+            # systemctl disable could remove other links created by the operator.
+            BOOT_LINK.unlink(missing_ok=True)
+            UNIT.unlink()
+            run(*SYSTEMCTL, "daemon-reload")
+        self.check_removal()
 
 
-def check_listener(backend: str) -> str | None:
+Supervisor = Runit | Systemd
+
+
+def supervisor_for(backend: str) -> Supervisor:
+    return {"docker": Runit, "hetzner": Systemd}[backend]()
+
+
+def check_listener(supervisor: Supervisor) -> str | None:
     listeners = run("/usr/bin/ss", "-H", "-ltnp", "sport = :8081").splitlines()
     if not listeners:
         return None
@@ -541,14 +806,8 @@ def check_listener(backend: str) -> str | None:
     ):
         raise conflict
     pid = pids[0]
-    if backend == "hetzner":
-        service = check_systemd()
-        if service.get("MainPID") != pid or service.get("ActiveState") != "active":
-            raise conflict
-    else:
-        status = run("/usr/bin/sv", "status", RUNIT)
-        if not re.match(rf"run: [^;]*: \(pid {pid}\)", status) or "want down" in status:
-            raise conflict
+    if not supervisor.owns_pid(pid):
+        raise conflict
     process = Path("/proc") / pid
     if (
         process.stat().st_uid != os.getuid()
@@ -571,121 +830,12 @@ SYSTEMCTL = ("/usr/bin/systemctl", "--user")
 BOOT_LINK = UNIT.parent / "default.target.wants" / UNIT.name
 
 
-def check_boot_link() -> None:
-    if (
-        UNIT.parent.resolve() != UNIT.parent
-        or BOOT_LINK.parent.is_symlink()
-        or (
-            os.path.lexists(BOOT_LINK)
-            and (
-                not BOOT_LINK.is_symlink()
-                or BOOT_LINK.resolve() != UNIT
-                or not UNIT.exists()
-            )
-        )
-    ):
-        raise ModelError("Cannot verify ownership of the local model boot link.")
-
-
-def check_systemd() -> dict[str, str]:
-    conflict = ModelError("Cannot verify ownership of the local model systemd service.")
-    if (
-        UNIT.is_symlink()
-        or not UNIT.is_file()
-        or UNIT.resolve() != UNIT
-        or UNIT.stat().st_uid != os.getuid()
-        or UNIT.read_bytes() != SYSTEMD_UNIT.encode()
-    ):
-        raise conflict
-    check_service_owner()
-    state = run(
-        *SYSTEMCTL,
-        "show",
-        "--all",
-        "-p",
-        "FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState",
-        UNIT.name,
-    )
-    properties = dict(line.split("=", 1) for line in state.splitlines())
-    if (
-        properties.get("FragmentPath") != str(UNIT)
-        or properties.get("DropInPaths") != ""
-    ):
-        raise conflict
-    return properties
-
-
-def start_systemd() -> None:
-    if not os.path.lexists(UNIT):
-        with tempfile.TemporaryDirectory(dir=UNIT.parent) as temp:
-            staged = Path(temp) / UNIT.name
-            staged.write_text(SYSTEMD_UNIT)
-            UNIT.hardlink_to(staged)
-        run(*SYSTEMCTL, "daemon-reload")
-    service = check_systemd()
-    check_boot_link()
-    if service.get("UnitFileState") != "enabled" or not BOOT_LINK.exists():
-        run(*SYSTEMCTL, "enable", UNIT.name)
-        service = check_systemd()
-        check_boot_link()
-        if service.get("UnitFileState") != "enabled" or not BOOT_LINK.exists():
-            raise ModelError("Starter model service is not enabled at boot.")
-    if service.get("ActiveState") != "active":
-        run(*SYSTEMCTL, "start", UNIT.name)
-
-
-def check_runit(service: Path = RUNIT) -> None:
-    check_service_owner()
-    conflict = ModelError("Cannot verify ownership of the local model runit service.")
-    # The atomic move to RETIRED records a verified, stopped service.
-    # An interrupted rmtree can leave any subset of its original entries.
-    retired = service == RETIRED
-    for path in (service.parent, service, service / "log", service / "log/main"):
-        if retired and not os.path.lexists(path):
-            continue
-        if path.is_symlink() or not path.is_dir():
-            raise conflict
-    for name, script in RUN_SCRIPTS.items():
-        path = service / name
-        if retired and not os.path.lexists(path):
-            continue
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or path.read_bytes() != script.encode()
-            or not os.access(path, os.X_OK)
-        ):
-            raise conflict
-    for directory, subdir in ((service, "log"), (service / "log", "main")):
-        if retired and not os.path.lexists(directory):
-            continue
-        for path in directory.iterdir():
-            if path.name not in {"run", "supervise", subdir} or path.is_symlink():
-                raise conflict
-    logs = service / "log/main"
-    if (logs / "current").is_symlink() or os.path.lexists(logs / "config"):
-        raise conflict
-
-
-def check_service(backend: str) -> None:
-    if backend == "hetzner":
-        check_boot_link()
-        if os.path.lexists(RUNIT):
-            raise ModelError("An independent runit service already exists.")
-        if os.path.lexists(UNIT):
-            check_systemd()
-            check_listener(backend)
-            return
-        if run(*SYSTEMCTL, "show", "-p", "FragmentPath", "--value", UNIT.name):
-            raise ModelError("A local model service is already loaded.")
-    else:
-        if os.path.lexists(UNIT) or RUNIT.parent.is_symlink():
-            raise ModelError("An independent local model service already exists.")
-        if os.path.lexists(RUNIT):
-            check_runit()
-            check_listener(backend)
-            return
-    if run("/usr/bin/ss", "-H", "-ltn", "sport = :8081"):
+def check_service(supervisor: Supervisor) -> None:
+    supervisor.preflight()
+    if os.path.lexists(supervisor.path):
+        supervisor.check_owner()
+        check_listener(supervisor)
+    elif run("/usr/bin/ss", "-H", "-ltn", "sport = :8081"):
         raise ModelError("Another service is using port 8081.")
 
 
@@ -724,17 +874,17 @@ def present(path: Path) -> bool:
         return False
 
 
-def inspect_model(backend: str) -> dict:
+def inspect_model(supervisor: Supervisor) -> dict:
     if Path("/home/agent") != HOME or run("/usr/bin/id", "-un") != "agent":
         raise ModelError("The starter model check requires the agent account.")
     if not any(map(present, (ROOT, UNIT, RUNIT, CONFIG.parent))):
         return {"installation": "absent", "service": "absent", "selected": False}
     with (GATEWAY / "install.lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        return model_status(backend)
+        return model_status(supervisor)
 
 
-def model_status(backend: str) -> dict:
+def model_status(supervisor: Supervisor) -> dict:
     try:
         config = read_config()
         selected = selected_model(config) == PRIMARY
@@ -742,7 +892,6 @@ def model_status(backend: str) -> dict:
         selected = None
 
     result = {"installation": "unknown", "service": "unknown", "selected": selected}
-    service = RUNIT if backend == "docker" else UNIT
     if not present(ROOT):
         if not present(UNIT) and not present(RUNIT):
             result.update(installation="absent", service="absent")
@@ -771,15 +920,12 @@ def model_status(backend: str) -> dict:
             )
         )
         result["installation"] = "installed" if complete else "partial"
-        if not present(service):
+        if not present(supervisor.path):
             result["service"] = "absent"
             return result
-        if backend == "docker":
-            check_runit()
-        else:
-            check_boot_link()
-            check_systemd()
-        pid = check_listener(backend)
+        supervisor.preflight()
+        supervisor.check_owner()
+        pid = check_listener(supervisor)
     except ACTIVATION_ERRORS:
         return result
 
@@ -787,17 +933,17 @@ def model_status(backend: str) -> dict:
     try:
         if pid and model_request("health").get("status") == "ok":
             check_loaded_model()
-            if check_listener(backend) == pid:
+            if check_listener(supervisor) == pid:
                 result["service"] = "healthy"
     except (*ACTIVATION_ERRORS, LookupError):
         pass
     return result
 
 
-def verify_service(backend: str) -> None:
+def verify_service(supervisor: Supervisor) -> None:
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        pid = check_listener(backend)
+        pid = check_listener(supervisor)
         try:
             if pid and model_request("health").get("status") == "ok":
                 break
@@ -826,69 +972,8 @@ def verify_service(backend: str) -> None:
         or not content.strip()
     ):
         raise ModelError("The starter model did not return text.")
-    if check_listener(backend) != pid:
+    if check_listener(supervisor) != pid:
         raise ModelError("Starter model listener changed during verification.")
-
-
-def runit_logs(follow: bool):
-    current = RUNIT / "log/main/current"
-    first = True
-    while True:
-        check_runit()
-        with os.fdopen(
-            os.open(current, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
-            errors="replace",
-        ) as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ModelError("Cannot verify ownership of the local model logs.")
-            yield from deque(stream, maxlen=100) if first else stream
-            if not follow:
-                return
-            first = False
-            # svlogd rotates by renaming current. Recheck before each new file.
-            while True:
-                time.sleep(0.25)
-                yield from stream
-                if not os.path.samestat(info, current.lstat()):
-                    break
-
-
-def systemd_logs(follow: bool):
-    check_systemd()
-    unit = UNIT.stat()
-    command = [
-        "/usr/bin/journalctl",
-        "--user",
-        "-u",
-        UNIT.name,
-        "--since",
-        f"@{unit.st_ctime:.6f}",
-        "-n",
-        "100",
-        "--no-pager",
-        "--quiet",
-    ]
-    if follow:
-        command.append("--follow")
-    with subprocess.Popen(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        errors="replace",
-    ) as journal:
-        try:
-            for line in journal.stdout:
-                if follow and UNIT.lstat().st_ctime_ns != unit.st_ctime_ns:
-                    raise ModelError("The local model systemd unit changed.")
-                yield line
-            if journal.wait():
-                raise ModelError("Cannot read the local model service journal.")
-        finally:
-            if journal.poll() is None:
-                journal.kill()
 
 
 def log_secrets(data):
@@ -906,9 +991,9 @@ def log_secrets(data):
             yield from log_secrets(value)
 
 
-def read_logs(backend: str, *options: str) -> None:
+def read_logs(supervisor: Supervisor, *options: str) -> None:
     try:
-        if not os.path.lexists(RUNIT if backend == "docker" else UNIT):
+        if not os.path.lexists(supervisor.path):
             raise ModelError("No ASB local model service is installed.")
         secrets = sorted(set(log_secrets(read_config())), key=len, reverse=True)
         follow = "--follow" in options
@@ -922,9 +1007,8 @@ def read_logs(backend: str, *options: str) -> None:
         if "--notify-ready" in options:
             sys.stdout.buffer.write(b"\0")
             sys.stdout.buffer.flush()
-        entries = runit_logs if backend == "docker" else systemd_logs
         pending = ""
-        for chunk in entries(follow):
+        for chunk in supervisor.logs(follow):
             # A credential may span writes to svlogd's current file.
             line = pending + chunk
             if follow and not line.endswith("\n"):
@@ -946,7 +1030,6 @@ def read_logs(backend: str, *options: str) -> None:
 
 
 ACTIVATION = ROOT / "activation.json"
-PRIMARY = f"{PROVIDER}/{ALIAS}"
 LOCAL_PROVIDER = {
     "baseUrl": "http://127.0.0.1:8081/v1",
     "api": "openai-completions",
@@ -1089,23 +1172,26 @@ def rollback(workload: gateway.Workload, pending: dict) -> str:
     return f"{outcome} The gateway is healthy."
 
 
-def check_activation(backend: str, expected: dict, pid: str) -> None:
-    if read_config() != expected or check_listener(backend) != pid:
+def check_activation(supervisor: Supervisor, expected: dict, pid: str) -> None:
+    if read_config() != expected or check_listener(supervisor) != pid:
         raise ModelError("Starter model configuration or listener changed.")
 
 
 def activate(
-    backend: str, workload: gateway.Workload, original: dict, record: dict | None
+    supervisor: Supervisor,
+    workload: gateway.Workload,
+    original: dict,
+    record: dict | None,
 ) -> None:
     print("asb:model-service-ready", flush=True)
     workload.preflight()
     if not workload.install_state().version:
         raise ModelError("Cannot verify the installed OpenClaw version.")
     workload.verify_gateway(workload.service_group())
-    pid = check_listener(backend)
+    pid = check_listener(supervisor)
     if not pid:
         raise ModelError("Starter model listener disappeared before activation.")
-    check_activation(backend, original, pid)
+    check_activation(supervisor, original, pid)
     if activation_record() != record:
         raise ModelError("Starter model activation changed. Review configuration.")
 
@@ -1148,9 +1234,9 @@ def activate(
         stage = "Gateway readiness"
         check_gateway(workload)
         stage = "Gateway inference verification"
-        check_activation(backend, updated, pid)
+        check_activation(supervisor, updated, pid)
         verify_route(workload, agent_id)
-        check_activation(backend, updated, pid)
+        check_activation(supervisor, updated, pid)
         if record["state"] == "pending":
             record_activation(
                 record,
@@ -1167,9 +1253,6 @@ def activate(
         ) from error
 
 
-RETIRED = ROOT / "runit"
-
-
 def removal_files() -> list[Path]:
     check_service_owner()
     arch = run("/usr/bin/uname", "-m")
@@ -1178,10 +1261,8 @@ def removal_files() -> list[Path]:
     for asset in (MODEL, archive, package):
         if not asset.missing():
             files.append(asset.path)
-        part = asset.path.with_name(asset.path.name + ".part")
+        part = asset.staging_path()
         if os.path.lexists(part):
-            if part.is_symlink() or not part.is_file() or part.stat().st_nlink != 1:
-                raise ModelError("Unexpected starter model staging file.")
             files.append(part)
     if os.path.lexists(RUNTIME):
         if archive.path not in files:
@@ -1201,69 +1282,6 @@ def removal_files() -> list[Path]:
     }:
         raise ModelError("Unexpected files in the starter model directory.")
     return files
-
-
-def check_removal_service(backend: str) -> None:
-    check_service(backend)
-    if os.path.lexists(RETIRED):
-        if backend != "docker" or os.path.lexists(RUNIT):
-            raise ModelError("Unexpected local model service files.")
-        check_runit(RETIRED)
-    if backend != "docker":
-        return
-    service = RUNIT if RUNIT.exists() else RETIRED
-    for directory, pattern in (
-        (service / "log/main", r"current|lock|state|newstate|@[0-9a-f]{24}\.[sut]"),
-        (service / "supervise", r"control|ok|lock|pid|stat|status"),
-        (service / "log/supervise", r"control|ok|lock|pid|stat|status"),
-    ):
-        if directory.exists():
-            for path in directory.iterdir():
-                if (
-                    not re.fullmatch(pattern, path.name)
-                    or path.is_symlink()
-                    or not (path.is_file() or path.is_fifo())
-                ):
-                    raise ModelError("Unexpected files in the local model service.")
-
-
-def wait_for_runsv_exit() -> None:
-    # runsvdir notices a missing directory on its next scan. Keep the
-    # supervision files until runsv closes its readiness pipe.
-    ok = RETIRED / "supervise/ok"
-    if not ok.is_fifo():
-        return
-    for _ in range(60):
-        try:
-            fd = os.open(ok, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        except OSError as error:
-            if error.errno in (errno.ENXIO, errno.ENOENT):
-                return
-            raise
-        os.close(fd)
-        time.sleep(0.25)
-    raise ModelError("The starter model supervisor is still stopping.")
-
-
-def stop_service(backend: str) -> None:
-    if backend == "docker" and RUNIT.exists():
-        if (RUNIT / "supervise/ok").exists():
-            run("/usr/bin/sv", "-w", "20", "down", RUNIT)
-        check_removal_service(backend)
-        # Move out of runsvdir's scan path before removing supervision files.
-        RUNIT.rename(RETIRED)
-    if backend == "docker" and RETIRED.exists():
-        wait_for_runsv_exit()
-    if backend == "hetzner" and UNIT.exists():
-        run(*SYSTEMCTL, "stop", UNIT.name)
-        check_boot_link()
-        if check_systemd().get("ActiveState") not in {"inactive", "failed"}:
-            raise ModelError("Could not stop the local model systemd service.")
-        # systemctl disable could remove other links created by the operator.
-        BOOT_LINK.unlink(missing_ok=True)
-        UNIT.unlink()
-        run(*SYSTEMCTL, "daemon-reload")
-    check_removal_service(backend)
 
 
 def without_starter(original: dict, record: dict | None) -> dict:
@@ -1317,8 +1335,8 @@ def verify_gateway_selection(workload: gateway.Workload, config: dict) -> None:
         )
 
 
-def remove(backend: str, workload: gateway.Workload) -> None:
-    check_removal_service(backend)
+def remove(supervisor: Supervisor, workload: gateway.Workload) -> None:
+    supervisor.check_removal()
     if not os.path.lexists(ROOT):
         print("asb:model-absent")
         return
@@ -1331,7 +1349,7 @@ def remove(backend: str, workload: gateway.Workload) -> None:
     updated = without_starter(original, record)
 
     def recheck(expected: dict) -> None:
-        check_removal_service(backend)
+        supervisor.check_removal()
         if activation_record() != record or read_config() != expected:
             raise ModelError("OpenClaw configuration changed during removal.")
 
@@ -1345,7 +1363,7 @@ def remove(backend: str, workload: gateway.Workload) -> None:
     if record:
         verify_gateway_selection(workload, updated)
     recheck(updated)
-    stop_service(backend)
+    supervisor.stop()
     files = removal_files()
     recheck(updated)
     if RETIRED.exists():
@@ -1360,13 +1378,13 @@ def remove(backend: str, workload: gateway.Workload) -> None:
     print("asb:model-removed")
 
 
-def manage(backend: str, action: str = "install") -> None:
+def manage(supervisor: Supervisor, action: str = "install") -> None:
     if Path("/home/agent") != HOME or run("/usr/bin/id", "-un") != "agent":
         raise ModelError("Local model setup requires the agent account.")
     if GATEWAY.resolve() != GATEWAY or (GATEWAY / "install.lock").is_symlink():
         raise ModelError("Cannot verify ownership of the OpenClaw directory.")
     if action == "remove" and not GATEWAY.exists():
-        check_removal_service(backend)
+        supervisor.check_removal()
         print("asb:model-absent")
         return
     with (GATEWAY / "install.lock").open("rb") as lock:
@@ -1374,12 +1392,10 @@ def manage(backend: str, action: str = "install") -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ModelError("OpenClaw is busy. Wait and retry.") from error
-        workload = (
-            gateway.RunitWorkload() if backend == "docker" else gateway.Workload()
-        )
+        workload = supervisor.workload()
         if action == "remove":
             try:
-                return remove(backend, workload)
+                return remove(supervisor, workload)
             except ModelError:
                 raise
             except ACTIVATION_ERRORS as error:
@@ -1393,16 +1409,13 @@ def manage(backend: str, action: str = "install") -> None:
             validate_config(workload)
         except ACTIVATION_ERRORS as error:
             raise ModelError("Cannot validate the OpenClaw configuration.") from error
-        check_service(backend)
+        check_service(supervisor)
         prepare(lock.fileno())
         print("asb:model-service", flush=True)
         try:
-            check_service(backend)
-            if backend == "docker":
-                start_runit()
-            else:
-                start_systemd()
-            verify_service(backend)
+            check_service(supervisor)
+            supervisor.start()
+            verify_service(supervisor)
         except (
             OSError,
             ValueError,
@@ -1413,18 +1426,18 @@ def manage(backend: str, action: str = "install") -> None:
             raise ModelError(
                 "Could not start or verify the starter model service."
             ) from error
-        activate(backend, workload, original, installed)
+        activate(supervisor, workload, original, installed)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     try:
         if sys.argv[1] == "logs":
-            read_logs(*sys.argv[2:])
+            read_logs(supervisor_for(sys.argv[2]), *sys.argv[3:])
         elif sys.argv[1] == "model-status":
-            print(json.dumps(inspect_model(sys.argv[2])))
+            print(json.dumps(inspect_model(supervisor_for(sys.argv[2]))))
         else:
-            manage(*sys.argv[1:])
+            manage(supervisor_for(sys.argv[1]), *sys.argv[2:])
     except KeyboardInterrupt:
         sys.exit(130)
     except ModelError as error:

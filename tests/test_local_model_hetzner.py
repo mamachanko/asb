@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from simulated_guest import model_memory
 
 
 @pytest.fixture
@@ -16,9 +17,7 @@ def model_guest(ready_hetzner, tmp_path):
     ) as terminal:
         terminal.wait_for("gateway is ready", timeout=15)
         assert terminal.process.wait(timeout=5) == 0
-    (tmp_path / "proc/self").mkdir()
-    (tmp_path / "proc/self/cgroup").write_text("0::/")
-    (tmp_path / "proc/meminfo").write_text("MemTotal: 8388608 kB\nSwapTotal: 0 kB")
+    model_memory(tmp_path)
 
     def install(expected=0):
         with asb.dashboard(
