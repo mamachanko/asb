@@ -10,6 +10,18 @@ home = Path.home()
 unit = home / ".config/systemd/user/openclaw-gateway.service"
 
 
+def start_model(command):
+    import shlex
+
+    (home / "model-running").touch()
+    process = home / "proc/456"
+    if not process.exists():
+        process.mkdir()
+        argv = shlex.split(command)
+        (process / "cmdline").write_bytes(("\0".join(argv) + "\0").encode())
+        (process / "exe").symlink_to(next(home.rglob("llama-server")))
+
+
 def simulate(args, **options):
     command, *args = map(str, args)
     if command == "/usr/bin/id":
@@ -175,12 +187,36 @@ def simulate(args, **options):
         return ""
     if command == "/usr/bin/loginctl":
         return "yes"
-    if command == "/usr/bin/systemctl" and "show" in args:
-        if "asb-local-model.service" in args:
-            model = unit.with_name("asb-local-model.service")
-            if model.exists():
-                return f"FragmentPath={model}\nDropInPaths=\nActiveState=failed"
+    if command == "/usr/bin/systemctl" and args == ["--user", "daemon-reload"]:
+        return ""
+    if command == "/usr/bin/systemctl" and "asb-local-model.service" in args:
+        model = unit.with_name("asb-local-model.service")
+        if "show" in args:
+            if not model.exists():
+                return ""
+            enabled = "enabled" if (home / "model-enabled").exists() else "disabled"
+            override = model.with_name(model.name + ".d") / "other.conf"
+            drop_ins = str(override) if override.exists() else ""
+            active = "active" if (home / "model-running").exists() else "inactive"
+            return (
+                f"FragmentPath={model}\nDropInPaths={drop_ins}\nActiveState={active}\n"
+                f"UnitFileState={enabled}\nMainPID=456"
+            )
+        if "enable" in args:
+            if (home / "model-enable-failed").exists():
+                return ""
+            link = model.parent / "default.target.wants" / model.name
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(model)
+            (home / "model-enabled").touch()
             return ""
+        if "start" in args:
+            line = next(
+                s for s in model.read_text().splitlines() if s.startswith("ExecStart=")
+            )
+            start_model(line.removeprefix("ExecStart="))
+            return ""
+    if command == "/usr/bin/systemctl" and "show" in args:
         if (home / "vendor-unit").exists():
             return "FragmentPath=/usr/lib/systemd/user/openclaw-gateway.service"
         if (home / "oom").exists():
@@ -195,16 +231,8 @@ def simulate(args, **options):
         )
     if command == "/usr/bin/sv" and args[-1].endswith("/asb-local-model"):
         if args[0] == "up":
-            (home / "model-running").touch()
-            process = home / "proc/456"
-            if not process.exists():
-                import shlex
-
-                process.mkdir()
-                script = (Path(args[-1]) / "run").read_text()
-                argv = shlex.split(script.splitlines()[-1])[1:]
-                (process / "cmdline").write_bytes(("\0".join(argv) + "\0").encode())
-                (process / "exe").symlink_to(next(home.rglob("llama-server")))
+            script = (Path(args[-1]) / "run").read_text()
+            start_model(script.splitlines()[-1].removeprefix("exec "))
             return ""
         return "run: asb-local-model: (pid 456) 30s"
     if command == "/usr/bin/sv" and args[0] == "status":

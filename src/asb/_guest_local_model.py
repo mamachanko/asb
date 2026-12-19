@@ -498,13 +498,17 @@ def check_listener(backend: str) -> str | None:
         len(listeners) != 1
         or listeners[0].split()[3:4] != ["127.0.0.1:8081"]
         or len(pids) != 1
-        or backend != "docker"
     ):
         raise conflict
     pid = pids[0]
-    status = run("/usr/bin/sv", "status", RUNIT)
-    if not re.match(rf"run: [^;]*: \(pid {pid}\)", status) or "want down" in status:
-        raise conflict
+    if backend == "hetzner":
+        service = check_systemd()
+        if service.get("MainPID") != pid or service.get("ActiveState") != "active":
+            raise conflict
+    else:
+        status = run("/usr/bin/sv", "status", RUNIT)
+        if not re.match(rf"run: [^;]*: \(pid {pid}\)", status) or "want down" in status:
+            raise conflict
     process = Path("/proc") / pid
     if (
         process.stat().st_uid != os.getuid()
@@ -523,7 +527,27 @@ def check_service_owner() -> None:
     check_owner(owner_record(ARCHIVES[arch][-1]))
 
 
-def check_systemd() -> None:
+SYSTEMCTL = ("/usr/bin/systemctl", "--user")
+BOOT_LINK = UNIT.parent / "default.target.wants" / UNIT.name
+
+
+def check_boot_link() -> None:
+    if (
+        UNIT.parent.resolve() != UNIT.parent
+        or BOOT_LINK.parent.is_symlink()
+        or (
+            os.path.lexists(BOOT_LINK)
+            and (
+                not BOOT_LINK.is_symlink()
+                or BOOT_LINK.resolve() != UNIT
+                or not UNIT.exists()
+            )
+        )
+    ):
+        raise ModelError("Cannot verify ownership of the local model boot link.")
+
+
+def check_systemd() -> dict[str, str]:
     check_service_owner()
     conflict = ModelError("Cannot verify ownership of the local model systemd unit.")
     if (
@@ -534,12 +558,11 @@ def check_systemd() -> None:
     ):
         raise conflict
     state = run(
-        "/usr/bin/systemctl",
-        "--user",
+        *SYSTEMCTL,
         "show",
         "--all",
         "-p",
-        "FragmentPath,DropInPaths",
+        "FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState",
         UNIT.name,
     )
     properties = dict(line.split("=", 1) for line in state.splitlines())
@@ -548,6 +571,26 @@ def check_systemd() -> None:
         or properties.get("DropInPaths") != ""
     ):
         raise conflict
+    return properties
+
+
+def start_systemd() -> None:
+    if not os.path.lexists(UNIT):
+        with tempfile.TemporaryDirectory(dir=UNIT.parent) as temp:
+            staged = Path(temp) / UNIT.name
+            staged.write_text(SYSTEMD_UNIT)
+            UNIT.hardlink_to(staged)
+        run(*SYSTEMCTL, "daemon-reload")
+    service = check_systemd()
+    check_boot_link()
+    if service.get("UnitFileState") != "enabled" or not BOOT_LINK.exists():
+        run(*SYSTEMCTL, "enable", UNIT.name)
+        service = check_systemd()
+        check_boot_link()
+        if service.get("UnitFileState") != "enabled" or not BOOT_LINK.exists():
+            raise ModelError("Starter model service is not enabled at boot.")
+    if service.get("ActiveState") != "active":
+        run(*SYSTEMCTL, "start", UNIT.name)
 
 
 def check_runit() -> None:
@@ -575,17 +618,22 @@ def check_runit() -> None:
 
 
 def check_service(backend: str) -> None:
+    if backend == "hetzner":
+        check_boot_link()
+        if os.path.lexists(RUNIT):
+            raise ModelError("An independent runit service already exists.")
+        if os.path.lexists(UNIT):
+            check_systemd()
+            check_listener(backend)
+            return
     if os.path.lexists(UNIT) or RUNIT.parent.is_symlink():
         raise ModelError("An independent local model service already exists.")
     if os.path.lexists(RUNIT):
-        if backend != "docker":
-            raise ModelError("An independent runit service already exists.")
         check_runit()
         check_listener(backend)
         return
     if backend == "hetzner" and run(
-        "/usr/bin/systemctl",
-        "--user",
+        *SYSTEMCTL,
         "show",
         "-p",
         "FragmentPath",
@@ -972,23 +1020,25 @@ def install(backend: str) -> None:
             raise ModelError("Cannot validate the OpenClaw configuration.") from error
         check_service(backend)
         prepare(lock.fileno())
-        if backend == "docker":
-            print("asb:model-service", flush=True)
-            try:
-                check_service(backend)
+        print("asb:model-service", flush=True)
+        try:
+            check_service(backend)
+            if backend == "docker":
                 start_runit()
-                verify_service(backend)
-            except (
-                OSError,
-                ValueError,
-                LookupError,
-                TypeError,
-                subprocess.SubprocessError,
-            ) as error:
-                raise ModelError(
-                    "Could not start or verify the starter model service."
-                ) from error
-            activate(backend, workload, original, installed)
+            else:
+                start_systemd()
+            verify_service(backend)
+        except (
+            OSError,
+            ValueError,
+            LookupError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as error:
+            raise ModelError(
+                "Could not start or verify the starter model service."
+            ) from error
+        activate(backend, workload, original, installed)
 
 
 if __name__ == "__main__":

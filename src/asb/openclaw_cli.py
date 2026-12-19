@@ -998,12 +998,7 @@ def setup_local_model(record: MachineRecord, *, start: bool = False) -> int | No
     if not selected:
         typer.echo(f"{record.name} starter model service verified. Model not selected.")
         return 0
-    if record.backend == "docker":
-        typer.echo(
-            f"{record.name} gateway verified the starter model asb-local/lfm1200."
-        )
-        return 0
-    typer.echo(f"{record.name} starter model files prepared. Inference is not active.")
+    typer.echo(f"{record.name} gateway verified the starter model asb-local/lfm1200.")
     return 0
 
 
