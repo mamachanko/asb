@@ -751,6 +751,11 @@ def model_status(backend: str) -> dict:
     try:
         check_service_owner()
         activation = activation_record()
+        if selected is not None and (activation or selected):
+            try:
+                check_selection(config)
+            except ModelError:
+                result["conflict"] = True
         complete = (
             activation
             and activation["state"] == "active"

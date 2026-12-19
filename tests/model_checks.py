@@ -1,5 +1,6 @@
 """Public status and doctor journey shared by Docker and Hetzner simulations."""
 
+import copy
 import json
 import shlex
 
@@ -31,6 +32,7 @@ def check_model_diagnostics(record, install):
         assert model["service"] == service
         assert model["selected"] is selected
         if outcome == "WARN":
+            assert "local-model install" not in doctor.stderr
             assert (
                 f"openclaw --project {project} local-model remove {target}"
                 in doctor.stderr
@@ -45,7 +47,8 @@ def check_model_diagnostics(record, install):
     missing = json.loads(baseline)
     missing["agents"] = {"defaults": {"model": "asb-local/lfm1200"}}
     config.write_text(json.dumps(missing))
-    inspect("absent", "absent", True, "FAIL")
+    conflict = inspect("absent", "absent", True, "FAIL")
+    assert "Review" in conflict.stderr and "local-model install" not in conflict.stderr
     config.write_bytes(baseline)
     partial = home / "interrupted"
     partial.touch()
@@ -56,6 +59,11 @@ def check_model_diagnostics(record, install):
     inspect("installed", "healthy", True, "PASS")
     original = json.loads(config.read_text())
     changed = json.loads(config.read_text())
+    changed["models"]["providers"]["asb-local"]["apiKey"] = "guest-local-secret"
+    config.write_text(json.dumps(changed))
+    conflict = inspect("partial", "healthy", True, "FAIL")
+    assert "Review" in conflict.stderr and "local-model install" not in conflict.stderr
+    changed = copy.deepcopy(original)
     changed["agents"]["entries"] = {"main": {"model": "other/choice"}}
     config.write_text(json.dumps(changed))
     inspect("installed", "healthy", False, "PASS")
@@ -73,6 +81,7 @@ def check_model_diagnostics(record, install):
     config.write_text(json.dumps(changed))
     unknown = inspect("partial", "unhealthy", None, "FAIL")
     assert "selection unknown" in unknown.stdout
+    assert "Review" in unknown.stderr
     assert "local-model remove" not in unknown.output
 
     (home / "unhealthy").touch()

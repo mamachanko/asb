@@ -378,6 +378,17 @@ def test_slow_status_without_animation(status_inventory, mode):
             assert b"Stopped" in terminal.output and b"Checking" not in terminal.output
 
 
+def test_status_shows_gateway_before_slow_model_check(ready_hetzner):
+    asb, _, guest, _ = ready_hetzner
+    asb.environment.pop("CI", None)
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), "model_delay": 0.6}))
+    with asb.dashboard("status", "sandbox") as tty:
+        progress = tty.wait_for("Checking local model")
+        assert "Gateway healthy" in progress
+        tty.wait_for("·  Local model")
+        assert tty.process.wait(timeout=5) == 0
+
+
 def test_status_shows_saved_then_live_facts_through_an_ssh_timeout(ready_hetzner):
     asb, cloud, guest, _ = ready_hetzner
     asb.environment.pop("CI", None)
@@ -586,6 +597,7 @@ def test_terminal_status_separates_stopped_power_from_saved_success(status_inven
     assert "Docker" in report and "recorded" in report
     assert "Last readiness" in report and "Passed" in report and "ago" in report
     assert "Skipped" in report and "not running" in report
+    assert "·  Local model" in report
     assert "Machine ID" not in report and docker.provider_id not in report
     assert f"shell {docker.inventory_id}:{docker.id} --start" in report
     assert "2025-01-02" not in report

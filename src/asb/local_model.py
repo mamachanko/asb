@@ -105,6 +105,9 @@ def remove_model(record: MachineRecord) -> bool:
     raise MachineError("Could not verify removal of the starter model.")
 
 
+SKIPPED = "Skipped because the gateway installation is unverified."
+
+
 @dataclass(frozen=True)
 class LocalModelStatus:
     installation: str = "unknown"
@@ -115,6 +118,8 @@ class LocalModelStatus:
 
     @property
     def outcome(self) -> str:
+        if self.detail == SKIPPED:
+            return "SKIP"
         if self.detail:
             return "FAIL"
         if self.installation == "absent" and self.selected is False:
@@ -126,9 +131,7 @@ class LocalModelStatus:
 
 def model_status(record: MachineRecord, runtime: OpenClawStatus) -> LocalModelStatus:
     if runtime.installed is None:
-        return LocalModelStatus(
-            detail="Skipped because the gateway installation is unverified."
-        )
+        return LocalModelStatus(detail=SKIPPED)
     try:
         session = openclaw_session(record)
         if session is None:
@@ -154,6 +157,8 @@ def model_status(record: MachineRecord, runtime: OpenClawStatus) -> LocalModelSt
         detail = ""
         if selected is None:
             detail = "Could not verify the default agent's model selection."
+        elif data.get("conflict"):
+            detail = "Cannot verify ownership of the configured starter model."
         elif installation == "unknown" or service == "unknown":
             detail = "Could not verify the local model files or service ownership."
         return LocalModelStatus(installation, service, selected, detail)

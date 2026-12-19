@@ -89,15 +89,17 @@ def show_status(
 
     with waiting("Checking gateway health…"):
         runtime = gateway_status(record, result.state)
+    for line in _gateway_lines(record, result, runtime):
+        console.print(line, soft_wrap=True)
     with waiting("Checking local model…"):
         model = model_status(record, runtime)
-    lines = _gateway_lines(record, result, runtime)
-    lines.append(
-        Text(
-            f"   Local model   {model_summary(model)}",
-            WARN if model.outcome in ("WARN", "FAIL") else MUTED,
-        )
-    )
+    marker, style = {
+        "SKIP": ("·", MUTED),
+        "PASS": ("✓", GOOD),
+        "FAIL": ("!", WARN),
+        "WARN": ("!", WARN),
+    }[model.outcome]
+    lines = [Text(f"{marker}  Local model   {model_summary(model)}", style)]
     action = next_step(record, result, runtime) or model_guidance(record, model)
     if action:
         lines.extend([Text(), Text(action, INFO)])
@@ -258,9 +260,13 @@ def model_summary(model: LocalModelStatus) -> str:
 
 
 def model_guidance(record: MachineRecord, model: LocalModelStatus) -> str | None:
-    if model.detail or model.outcome not in ("FAIL", "WARN"):
+    if model.outcome not in ("FAIL", "WARN"):
         return None
-    guidance = f"Repair with: {local_model_command(record, 'install')}"
+    if model.detail or (model.selected and model.installation == "absent"):
+        return (
+            "Review the OpenClaw configuration and local model ownership with: "
+            + recovery_command(record, "shell")
+        )
     if model.outcome == "WARN":
-        guidance += f"\nOr remove with: {local_model_command(record, 'remove')}"
-    return guidance
+        return f"Remove the unused installation with: {local_model_command(record, 'remove')}"
+    return f"Repair with: {local_model_command(record, 'install')}"
