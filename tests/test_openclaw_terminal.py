@@ -1066,6 +1066,15 @@ def starter_guest(ready_hetzner, tmp_path):
     return asb
 
 
+def test_local_model_removal_requires_deliberate_choice(starter_guest, tmp_path):
+    with starter_guest.dashboard("local-model", "remove", group="oc") as tty:
+        tty.wait_for("Move then Enter", "sandbox", frame=True, timeout=3)
+        tty.send(b"\r\x1b")
+        tty.wait_for("Cancelled.", timeout=3)
+        assert tty.process.wait(timeout=5) == 0
+        assert b"removed" not in tty.output and b"no managed" not in tty.output
+
+
 def test_guided_install_offers_local_model_on_the_same_machine(starter_guest, tmp_path):
     with starter_guest.dashboard(
         "-p",

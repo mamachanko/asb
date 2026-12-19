@@ -101,10 +101,15 @@ def activation_record() -> dict | None:
         record = json.loads(ACTIVATION.read_bytes(), object_pairs_hook=_unique)
         if not isinstance(record["agent"], str) or not record["agent"]:
             raise conflict
-        if set(record) == {"agent", "state"} and record["state"] == "active":
+        if type(record["scoped"]) is not bool:
+            raise conflict
+        if set(record) == {"agent", "state", "scoped"} and record["state"] == "active":
             return record
         if (
-            set(record) != {"agent", "state", "before", "after"}
+            set(record) != {"agent", "state", "scoped", "before", "after", "parents"}
+            or not isinstance(record["parents"], list)
+            or not set(record["parents"])
+            <= {"agents", "defaults", "models", "providers"}
             or record["state"] != "pending"
             or not all(
                 re.fullmatch("[0-9a-f]{64}", record[key]) for key in ("before", "after")
@@ -128,12 +133,15 @@ def record_activation(previous: dict | None, record: dict) -> None:
 def selected_model(config: dict) -> str | None:
     agent = default_agent(config)
     defaults = config.get("agents", {}).get("defaults", {})
-    model = agent.get("model", defaults.get("model"))
-    if isinstance(model, dict):
-        model = model.get("primary")
-    if model is not None and (not isinstance(model, str) or not model.strip()):
-        raise ValueError
-    return model
+    for source in (agent, defaults):
+        model = source.get("model")
+        if isinstance(model, dict):
+            model = model.get("primary")
+        if model is not None:
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError
+            return model.strip()
+    return None
 
 
 def check_selection(config: dict) -> dict | None:
@@ -342,11 +350,13 @@ def check_runtime(
         if RUNTIME.is_symlink() or not RUNTIME.is_dir():
             raise ModelError("Unexpected starter model runtime directory.")
         expected = set()
+        missing = []
         for member in tar:
             if member.isdir():
                 continue
             path = ROOT / member.name
-            if removing and not os.path.lexists(path):
+            if not os.path.lexists(path):
+                missing.append(member)
                 continue
             expected.add(path)
             if member.issym():
@@ -366,6 +376,22 @@ def check_runtime(
             expected.add(check_openmp(arch, package))
         if set(RUNTIME.iterdir()) != expected:
             raise ModelError("Unexpected files in the starter model runtime.")
+        if missing and not removing:
+            required = sum(member.size for member in missing)
+            available = shutil.disk_usage(ROOT).free
+            if required > available:
+                raise ModelError(
+                    f"Need {required} bytes to repair the starter model runtime. "
+                    f"Only {available} bytes available."
+                )
+            with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+                tar.extractall(temp, members=missing, filter="data")
+                for member in missing:
+                    os.link(
+                        Path(temp) / member.name,
+                        ROOT / member.name,
+                        follow_symlinks=False,
+                    )
     if removing:
         return
     try:
@@ -611,11 +637,18 @@ def start_systemd() -> None:
 def check_runit(service: Path = RUNIT) -> None:
     check_service_owner()
     conflict = ModelError("Cannot verify ownership of the local model runit service.")
+    # The atomic move to RETIRED records a verified, stopped service.
+    # An interrupted rmtree can leave any subset of its original entries.
+    retired = service == RETIRED
     for path in (service.parent, service, service / "log", service / "log/main"):
+        if retired and not os.path.lexists(path):
+            continue
         if path.is_symlink() or not path.is_dir():
             raise conflict
     for name, script in RUN_SCRIPTS.items():
         path = service / name
+        if retired and not os.path.lexists(path):
+            continue
         if (
             path.is_symlink()
             or not path.is_file()
@@ -624,6 +657,8 @@ def check_runit(service: Path = RUNIT) -> None:
         ):
             raise conflict
     for directory, subdir in ((service, "log"), (service / "log", "main")):
+        if retired and not os.path.lexists(directory):
+            continue
         for path in directory.iterdir():
             if path.name not in {"run", "supervise", subdir} or path.is_symlink():
                 raise conflict
@@ -854,7 +889,7 @@ def systemd_logs(follow: bool):
 def log_secrets(data):
     if isinstance(data, dict):
         for key, value in data.items():
-            if isinstance(value, str) and key.lower().endswith(
+            if isinstance(value, str) and re.sub(r"[-_.\s]", "", key.lower()).endswith(
                 ("token", "apikey", "password", "secret")
             ):
                 if value:
@@ -891,6 +926,13 @@ def read_logs(backend: str, *options: str) -> None:
                 pending = line
                 continue
             pending = ""
+            if re.search(
+                r"(?i)\b(?:authorization|[\w.-]*(?:api[-_]?key|token|password|secret))"
+                r"[\"']?\s*[:=]|\bbearer\s+\S+",
+                line,
+            ):
+                print("[redacted]", flush=True)
+                continue
             for secret in secrets:
                 line = line.replace(secret, "[redacted]")
             print(line, end="", flush=True)
@@ -973,17 +1015,45 @@ def validate_config(workload: gateway.Workload) -> None:
     gateway._run(workload.launcher, "config", "validate", timeout=30)
 
 
-def discard_added(config: dict, original: dict, *keys: str) -> None:
+def existing_parents(config: dict) -> list[str]:
+    parents = []
+    for key, child in (("agents", "defaults"), ("models", "providers")):
+        if key in config:
+            parents.append(key)
+            if child in config[key]:
+                parents.append(child)
+    return parents
+
+
+def discard_added(config: dict, parents: list[str], *keys: str) -> None:
     key, *rest = keys
     if key in config:
         if rest:
-            discard_added(config[key], original.get(key, {}), *rest)
-            if config[key] or key in original:
+            discard_added(config[key], parents, *rest)
+            if config[key] or key in parents:
                 return
         del config[key]
 
 
-def rollback(workload: gateway.Workload, original: dict, pending: dict) -> str:
+def clear_primary(config: dict, record: dict) -> None:
+    agents = config.get("agents", {})
+    if record["scoped"]:
+        matches = [a for a in agents.get("list", []) if a.get("id") == record["agent"]]
+        if len(matches) != 1:
+            return
+        target = matches[0]
+    else:
+        target = agents.get("defaults", {})
+    model = target.get("model")
+    if isinstance(model, dict) and model.get("primary") == PRIMARY:
+        if record["scoped"]:
+            discard_added(target, [], "model", "primary")
+        else:
+            parents = record.get("parents", ["agents", "defaults"])
+            discard_added(config, parents, "agents", "defaults", "model", "primary")
+
+
+def rollback(workload: gateway.Workload, pending: dict) -> str:
     try:
         if activation_record() != pending:
             raise ModelError("Activation ownership changed.")
@@ -991,14 +1061,13 @@ def rollback(workload: gateway.Workload, original: dict, pending: dict) -> str:
         # changes, including an operator switching to a different primary.
         current = read_config()
         restored = copy.deepcopy(current)
-        defaults = restored.get("agents", {}).get("defaults", {})
-        model = defaults.get("model")
-        if isinstance(model, dict) and model.get("primary") == PRIMARY:
-            discard_added(restored, original, "agents", "defaults", "model", "primary")
+        clear_primary(restored, pending)
         providers = restored.get("models", {}).get("providers", {})
         if providers.get(PROVIDER) == LOCAL_PROVIDER:
             candidate = copy.deepcopy(restored)
-            discard_added(candidate, original, "models", "providers", PROVIDER)
+            discard_added(
+                candidate, pending["parents"], "models", "providers", PROVIDER
+            )
             if PROVIDER not in json.dumps(candidate).lower():
                 restored = candidate
         if restored != current:
@@ -1048,13 +1117,17 @@ def activate(
         updated = copy.deepcopy(original)
         providers = updated.setdefault("models", {}).setdefault("providers", {})
         providers[PROVIDER] = LOCAL_PROVIDER
-        defaults = updated.setdefault("agents", {}).setdefault("defaults", {})
-        defaults["model"] = {"primary": PRIMARY}
+        agents = updated.setdefault("agents", {})
+        scoped = len(agents.get("list", [])) > 1
+        target = default_agent(updated) if scoped else agents.setdefault("defaults", {})
+        target["model"] = {"primary": PRIMARY}
         pending = {
             "agent": agent_id,
+            "scoped": scoped,
             "state": "pending",
             "before": config_digest(original),
             "after": config_digest(updated),
+            "parents": existing_parents(original),
         }
         record_activation(record, pending)
         record = pending
@@ -1074,11 +1147,14 @@ def activate(
         verify_route(workload, agent_id)
         check_activation(backend, updated, pid)
         if record["state"] == "pending":
-            record_activation(record, {"agent": agent_id, "state": "active"})
+            record_activation(
+                record,
+                {"agent": agent_id, "state": "active", "scoped": record["scoped"]},
+            )
     except ACTIVATION_ERRORS as error:
         outcome = (
-            rollback(workload, original, record)
-            if write
+            rollback(workload, record)
+            if record["state"] == "pending"
             else "Kept existing configuration."
         )
         raise ModelError(
@@ -1202,12 +1278,7 @@ def without_starter(original: dict, record: dict | None) -> dict:
             )
         del providers[PROVIDER]
     if record:
-        defaults = updated.get("agents", {}).get("defaults", {})
-        model = defaults.get("model")
-        if isinstance(model, dict) and model.get("primary") == PRIMARY:
-            del model["primary"]
-            if not model:
-                del defaults["model"]
+        clear_primary(updated, record)
     references = json.dumps(updated).lower()
     if PROVIDER in references or re.search(
         r"(?:127\.0\.0\.1|localhost):8081\b", references
@@ -1219,6 +1290,28 @@ def without_starter(original: dict, record: dict | None) -> dict:
     return updated
 
 
+def verify_gateway_selection(workload: gateway.Workload, config: dict) -> None:
+    # agents.list reads the running gateway's configuration, including a
+    # primary inherited from agent defaults. A healthy listener can be stale.
+    output = gateway._run(
+        workload.launcher, "gateway", "call", "agents.list", "--json", timeout=30
+    )
+    agents = json.loads(output).get("agents", [])
+    target = default_agent(config)["id"].lower()
+    expected = selected_model(config)
+    matches = [a for a in agents if a.get("id") == target]
+    if (
+        len(matches) != 1
+        or any(PROVIDER in json.dumps(a.get("model")).lower() for a in agents)
+        or not isinstance(matches[0].get("model"), dict)
+        or (expected and matches[0]["model"].get("primary") != expected)
+    ):
+        raise ModelError(
+            "Cannot verify the running gateway's model selection. "
+            "Check gateway reload before retrying removal."
+        )
+
+
 def remove(backend: str, workload: gateway.Workload) -> None:
     check_removal_service(backend)
     if not os.path.lexists(ROOT):
@@ -1228,6 +1321,8 @@ def remove(backend: str, workload: gateway.Workload) -> None:
     workload.preflight()
     record = activation_record()
     original = read_config()
+    if record and original.get("gateway", {}).get("reload", {}).get("mode") == "off":
+        raise ModelError("Enable gateway reload before removing the starter model.")
     updated = without_starter(original, record)
 
     def recheck(expected: dict) -> None:
@@ -1242,6 +1337,8 @@ def remove(backend: str, workload: gateway.Workload) -> None:
         replace_config(original, updated)
     validate_config(workload)
     check_gateway(workload)
+    if record:
+        verify_gateway_selection(workload, updated)
     recheck(updated)
     stop_service(backend)
     files = removal_files()

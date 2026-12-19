@@ -667,9 +667,7 @@ def test_docker_model_connects_the_default_agent(tmp_path, docker_model):
     provider = current["models"]["providers"].pop("asb-local")
     assert provider["baseUrl"] == "http://127.0.0.1:8081/v1"
     assert provider["models"][0]["contextWindow"] == 32768
-    assert current["agents"]["defaults"].pop("model") == {
-        "primary": "asb-local/lfm1200"
-    }
+    assert current["agents"]["list"][1].pop("model") == {"primary": "asb-local/lfm1200"}
     assert current == initial
     assert (tmp_path / "routed-agent").read_text() == "personal"
 
@@ -807,6 +805,23 @@ def test_activation_rechecks_gateway_before_edit(tmp_path, docker_model, change)
     assert not (tmp_path / "routed-agent").exists()
 
 
+def test_repair_restores_missing_server_from_verified_archive(tmp_path, docker_model):
+    assert docker_model().exit_code == 0
+    (tmp_path / "model-running").unlink()
+    (tmp_path / "downloads").unlink()
+    server = next(tmp_path.rglob("llama-server"))
+    server.unlink()
+    extra = server.parent / "operator-file"
+    extra.touch()
+    assert docker_model().exit_code == 1
+    assert not server.exists()
+    extra.unlink()
+    retry = docker_model()
+    assert retry.exit_code == 0, retry.output
+    assert server.is_file()
+    assert not (tmp_path / "downloads").exists()
+
+
 def test_model_retry_verifies_route_without_touching_configuration(
     tmp_path, docker_model
 ):
@@ -896,6 +911,20 @@ def test_model_retry_resumes_interrupted_activation(tmp_path, docker_model, when
     assert config["agents"]["defaults"]["model"]["primary"] == "asb-local/lfm1200"
 
 
+def test_failed_retry_reverts_interrupted_activation(tmp_path, docker_model):
+    config = tmp_path / ".openclaw/openclaw.json"
+    baseline = json.loads(config.read_text())
+    fault = tmp_path / "after-activation"
+    fault.touch()
+    assert docker_model().exit_code == 1
+    fault.unlink()
+    (tmp_path / "infer").write_text("bad json")
+    result = docker_model()
+    assert result.exit_code == 1
+    assert "gateway is healthy" in result.stderr
+    assert json.loads(config.read_text()) == baseline
+
+
 def test_model_retry_waits_for_guest_lock(tmp_path, docker_model):
     import fcntl
 
@@ -910,6 +939,24 @@ def test_model_retry_waits_for_guest_lock(tmp_path, docker_model):
         assert not (tmp_path / "downloads").exists()
 
     assert docker_model().exit_code == 0
+
+
+def test_agent_without_primary_inherits_the_starter_model(
+    tmp_path, docker_model, guest_commands
+):
+    assert docker_model().exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    changed = json.loads(config.read_text())
+    changed["agents"]["entries"] = {"main": {"model": {"fallbacks": []}}}
+    config.write_text(json.dumps(changed))
+    (tmp_path / "model-running").unlink()
+    assert guest_commands("doctor").exit_code == 1
+    assert json.loads(guest_commands("status", "--json").stdout)["local_model"][
+        "selected"
+    ]
+    (tmp_path / "routed-agent").unlink()
+    assert docker_model().exit_code == 0
+    assert (tmp_path / "routed-agent").read_text() == "main"
 
 
 def test_starter_model_status_is_read_only(tmp_path, docker_model, guest_commands):

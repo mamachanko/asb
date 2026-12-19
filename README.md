@@ -135,7 +135,7 @@ If you switch providers or clear the primary later, the local service stays avai
 
 On both backends, llama.cpp runs as `agent` and listens only on guest loopback at `127.0.0.1:8081`. Docker uses runit to bring it back after restart. On Hetzner, ASB verifies the saved SSH host key and enables `asb-local-model.service` under the agent’s systemd user manager. The service stays up after logout and starts at boot alongside the gateway. The firewall stays unchanged.
 
-ASB checks the supervised process and loaded model, then adds a local provider with a 32,768-token window and sets the default primary to `asb-local/lfm1200`. It keeps your workspace, tools, skills, credentials and existing conversations.
+ASB checks the supervised process and loaded model, then adds a local provider with a 32,768-token window and sets the default agent’s primary to `asb-local/lfm1200`. On machines with several agents, only the default agent gets the new primary. It keeps your workspace, tools, skills, credentials and existing conversations.
 
 ASB sends one short request through the gateway and checks that the selected local model returned text without a fallback. This tests routing. It skips the workspace and tools that make a real conversation slower. Open the TUI or Control UI when you’re ready to chat.
 
@@ -145,7 +145,7 @@ If activation fails, ASB undoes its unchanged settings, keeps the service and ve
 
 Run `asb oc local-model remove sandbox` to stop the service, disable startup and reclaim the runtime, weights and partial downloads. Omit the target in a terminal to pick a machine. In scripts supply a name or ID and use `--start` to allow starting a stopped machine.
 
-ASB clears its unchanged primary and provider, leaving the gateway running with no model or with your replacement choice. It keeps credentials, agents and conversations. If another agent uses the local provider or ASB finds changed files, review the conflict before retrying. After interruption, wait for guest work to finish and repeat the printed removal command. Removing an already absent starter model succeeds.
+ASB clears its unchanged primary and provider, then checks the running gateway’s agent list before stopping the service. Enable gateway configuration reload before removal if you disabled it. It keeps credentials, agents and conversations. If another agent uses the local provider or ASB finds changed files, review the conflict before retrying. After interruption, wait for guest work to finish and repeat the printed removal command. Removing an already absent starter model succeeds.
 
 ### Read local model logs
 

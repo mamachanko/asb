@@ -1046,7 +1046,7 @@ def remove_local_model(
     Keep the gateway and any replacement primary. Omit the machine name or ID
     in a terminal to choose one. Repeat after interruption to finish cleanup.
     """
-    picker = MachinePicker("Remove local model", "Remove")
+    picker = MachinePicker("Remove local model", "Remove", destructive=True)
     try:
         _with_machine(ctx, picker, selector, start, _remove_local_model)
     except BackToMenu:

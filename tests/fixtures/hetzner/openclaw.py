@@ -122,6 +122,21 @@ def simulate(args, **options):
             os._exit(9)
         return ""
     if Path(command).name == "openclaw":
+        if args[:3] == ["gateway", "call", "agents.list"]:
+            import json
+
+            config = json.loads((home / ".openclaw/openclaw.json").read_text())
+            roster = config.get("agents", {})
+            defaults = roster.get("defaults", {}).get("model", "default/model")
+            rows = []
+            for agent in roster.get("list", [{"id": "main"}]):
+                model = agent.get("model", defaults)
+                if (home / "stale-gateway").exists():
+                    model = "asb-local/lfm1200"
+                if isinstance(model, str):
+                    model = {"primary": model}
+                rows.append({"id": agent["id"], "model": model})
+            return json.dumps({"agents": rows})
         if args == ["config", "validate"]:
             if (home / "late-reference").exists():
                 import json

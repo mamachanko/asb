@@ -27,6 +27,47 @@ def model(request, tmp_path):
     return invoke
 
 
+def test_starter_model_is_scoped_to_the_default_agent(tmp_path, model):
+    config = tmp_path / ".openclaw/openclaw.json"
+    baseline = json.loads(config.read_text())
+    baseline["agents"] = {
+        "list": [{"id": "other"}, {"id": "personal", "default": True}]
+    }
+    config.write_text(json.dumps(baseline))
+    assert model("install").exit_code == 0
+    roster = json.loads(config.read_text())["agents"]
+    assert roster["list"][1]["model"] == {"primary": "asb-local/lfm1200"}
+    assert "model" not in roster.get("defaults", {})
+    assert "model" not in roster["list"][0]
+    assert model("remove").exit_code == 0
+    assert json.loads(config.read_text())["agents"] == baseline["agents"]
+
+
+def test_removal_requires_gateway_reload(tmp_path, model):
+    assert model("install").exit_code == 0
+    config = tmp_path / ".openclaw/openclaw.json"
+    changed = json.loads(config.read_text())
+    changed["gateway"]["reload"] = {"mode": "off"}
+    config.write_text(json.dumps(changed))
+    result = model("remove")
+    assert result.exit_code == 1
+    assert "reload" in result.stderr
+    assert (tmp_path / "model-running").exists()
+    assert json.loads(config.read_text()) == changed
+
+
+def test_removal_keeps_service_until_gateway_releases_model(tmp_path, model):
+    assert model("install").exit_code == 0
+    stale = tmp_path / "stale-gateway"
+    stale.touch()
+    refused = model("remove")
+    assert refused.exit_code == 1
+    assert "gateway" in refused.stderr
+    assert (tmp_path / "model-running").exists()
+    stale.unlink()
+    assert model("remove").exit_code == 0
+
+
 def test_remove_active_model_leaves_a_healthy_gateway(tmp_path, model):
     config = tmp_path / ".openclaw/openclaw.json"
     initial = json.loads(config.read_text())
@@ -163,6 +204,22 @@ def test_remove_preserves_foreign_service_files(tmp_path, docker_model, path):
     assert result.exit_code == 1
     assert extra.read_text() == "operator file"
     assert (tmp_path / "model-running").exists()
+
+
+def test_retry_removes_partly_deleted_retired_service(tmp_path, docker_model):
+    assert docker_model().exit_code == 0
+    (tmp_path / "model-running").unlink()
+    retired = tmp_path / ".local/share/asb/openclaw/local-model/runit"
+    (tmp_path / "services/asb-local-model").rename(retired)
+    (retired / "log/run").unlink()
+    args = ["oc", "-p", str(tmp_path), "local-model", "remove", "sandbox"]
+    extra = retired / "notes"
+    extra.touch()
+    assert CliRunner().invoke(app, args).exit_code == 1
+    extra.unlink()
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert not retired.exists()
 
 
 def test_remove_waits_for_exclusive_access(tmp_path, model):

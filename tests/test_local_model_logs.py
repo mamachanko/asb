@@ -76,23 +76,32 @@ def failed_service(model_logs, status_inventory, docker_log_launcher):
     return current
 
 
-def test_logs_after_failed_load(model_logs, failed_service):
+def test_logs_after_failed_load(model_logs, failed_service, tmp_path):
+    config = tmp_path / ".openclaw/openclaw.json"
+    values = json.loads(config.read_text())
+    values["env"] = {"OPENAI_API_KEY": "configured-api-key"}
+    config.write_text(json.dumps(values))
+    with failed_service.open("a") as log:
+        log.write("failed configured-api-key\nAuthorization: Bearer rotated-token\n")
     with model_logs("stopped", capture_stdout=True) as terminal:
         stdout, _ = terminal.process.communicate(timeout=5)
         assert terminal.process.returncode == 0
-        assert stdout == b"loading\n" * 99 + b"failed [redacted]\n"
+        assert (
+            stdout == b"loading\n" * 97 + b"failed [redacted]\n" * 2 + b"[redacted]\n"
+        )
 
     with failed_service.open("a") as log:
         log.write("partial guest-only-")
     with model_logs("-f") as terminal:
         terminal.wait_for("failed [redacted]")
         with failed_service.open("a") as log:
-            log.write("secret\n")
+            log.write("secret\nAuthorization: Bearer new-token\n")
         terminal.wait_for("partial [redacted]", timeout=3)
         failed_service.rename(failed_service.with_name("rotated"))
         failed_service.write_text("retrying guest-only-secret\n")
         terminal.wait_for("retrying [redacted]", timeout=3)
         assert b"guest-only-secret" not in terminal.output
+        assert b"new-token" not in terminal.output
         assert b"\0" not in terminal.output
         terminal.process.send_signal(signal.SIGINT)
         assert terminal.process.wait(timeout=3) == 130
