@@ -71,7 +71,7 @@ from asb.machine_recovery import (
     setup_diagnostic,
 )
 from asb.machine_review import review_deletion, show_machines
-from asb.openclaw import OpenClawStatus, gateway_status
+from asb.openclaw import OpenClawStatus, connect_codex, gateway_status, openclaw_session
 from asb.setup_display import setup_display
 from asb.status_report import model_guidance, model_summary, next_step, show_status
 from asb.task_menu import BackToMenu, Task
@@ -1665,7 +1665,10 @@ def codex_login(
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
-    """Sign in to Codex on a furnished machine using the device flow."""
+    """Sign in to Codex and connect OpenClaw if it has no primary model.
+
+    OpenClaw reuses the machine's Codex login, settings, plugins and conversations.
+    """
     with _report_error():
         if selector is None and not _terminal():
             raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
@@ -1679,6 +1682,21 @@ def codex_login(
             picker = _access_picker(login=True)
             code = _pick_and_connect(ctx, inventory, picker, login=True, start=start)
     raise typer.Exit(code)
+
+
+def _connect_codex(record: MachineRecord) -> None:
+    try:
+        with Inventory(record.root).locked_record(
+            record, "connect Codex to"
+        ) as current:
+            session = openclaw_session(current)
+            if session is None:
+                raise MachineError
+            message = connect_codex(session, lambda line: typer.echo(line, err=True))
+    except MachineError:
+        message = "Signed in to Codex. Could not check OpenClaw on this machine."
+    if message:
+        typer.echo(message, err=True)
 
 
 def _access(
@@ -1715,13 +1733,16 @@ def _access(
     typer.echo(f"Sign in to Codex as {record.shell_user} on {target}", err=True)
     try:
         with waiting(f"Connecting to {record.name}…") as stop:
-            return run_machine_command(
+            code = run_machine_command(
                 record,
                 (codex, "login", "--device-auth"),
                 start=start,
                 terminal=_terminal(),
                 run=terminal_runner(stop),
             )
+        if code == 0 and record.openclaw_interface_allowed:
+            _connect_codex(record)
+        return code
     except GuestSSHIdentityError as error:
         raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
     except GuestSSHError as error:

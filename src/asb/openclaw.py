@@ -1,6 +1,7 @@
 """Install and independently check OpenClaw on a running guest."""
 
 import json
+import re
 import shlex
 import subprocess
 import time
@@ -54,6 +55,68 @@ def start_for_install(record: MachineRecord) -> None:
         check_guest(record)
         return
     start_guest(record)
+
+
+def model_guest_program(entry: str, *modules: str) -> str:
+    """Bundle the gateway checks for the standalone guest process."""
+    program = "import sys, types\n"
+    for name in ("_guest_openclaw", "_guest_model_config", *modules):
+        source = files("asb").joinpath(f"{name}.py").read_text(encoding="utf-8")
+        program += (
+            f"module = types.ModuleType({name!r})\n"
+            "sys.modules[module.__name__] = module\n"
+            f"exec({source!r}, vars(module))\n"
+        )
+    return program + files("asb").joinpath(f"{entry}.py").read_text(encoding="utf-8")
+
+
+def connect_codex(
+    session: GuestSSH | DockerGuest, notify: Callable[[str], None]
+) -> str:
+    """Run under the machine lock. Only expose known guest events and model IDs."""
+    backend = "docker" if isinstance(session, DockerGuest) else "hetzner"
+    command = shlex.join(
+        (
+            "/usr/bin/python3",
+            "-c",
+            model_guest_program("_guest_codex"),
+            "codex-setup",
+            backend,
+        )
+    )
+    stages = {
+        "plugin": "preparing the official Codex plugin",
+        "sharing": "sharing the Codex login, settings, plugins and conversations",
+        "discovery": "looking for an available Codex subscription model",
+        "selection": "selecting and verifying the OpenClaw primary model",
+    }
+    stage = "checking the login and gateway"
+
+    def event(line: str) -> None:
+        nonlocal stage
+        if line in stages:
+            stage = stages[line]
+            notify(stage[0].upper() + stage[1:] + "…")
+
+    try:
+        result = session.run("agent", command, timeout=1200, output=event)
+    except MachineError:
+        result = None
+    if result and not result.returncode:
+        outcome = result.stdout.strip().split("\n")[-1]
+        if outcome == "skip":
+            return ""
+        if outcome == "existing":
+            return "Kept the existing OpenClaw primary model."
+        if outcome == "custom":
+            return "Kept the existing OpenAI settings. Choose a model in OpenClaw."
+        if outcome == "unavailable":
+            return "No recommended Codex model is available. Check OpenClaw Models."
+        if outcome == "signed-out":
+            return "Codex sign-in changed. Sign in again to select a model."
+        if re.fullmatch(r"openai/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", outcome):
+            return f"OpenClaw uses {outcome} with the machine's Codex login."
+    return f"Codex setup for OpenClaw failed while {stage}. Check OpenClaw Models."
 
 
 def _guest_command(action: str, *args: str, docker: bool = False) -> str:

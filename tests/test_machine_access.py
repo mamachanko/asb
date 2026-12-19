@@ -3,6 +3,42 @@ import json
 import pytest
 
 
+@pytest.mark.parametrize("login_first", [True, False])
+def test_second_command_connects_codex_to_openclaw(
+    ready_hetzner, codex_catalog, login_first
+):
+    asb, _, guest, machine_id = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    config = guest.parent / ".openclaw/openclaw.json"
+
+    def login():
+        code, stdout, stderr = asb("codex-login", machine_id)
+        assert code == 0, stderr
+        assert stdout.strip() == "Follow the device sign-in instructions"
+        assert ("OpenClaw uses openai/first-choice" in stderr) is not login_first
+
+    def install():
+        with asb.dashboard(
+            "install", machine_id, "--version", "2026.12.15", group="oc", term="dumb"
+        ) as terminal:
+            terminal.wait_for("OpenClaw gateway is ready", timeout=15)
+            assert terminal.process.wait(timeout=5) == 0
+            assert (
+                b"OpenClaw uses openai/first-choice" in terminal.output
+            ) is login_first
+
+    first, second = (login, install) if login_first else (install, login)
+    first()
+    assert not (guest.parent / "codex-plugin").exists()
+    second()
+    state = json.loads(config.read_text())
+    assert state["agents"]["defaults"]["model"]["primary"] == "openai/first-choice"
+    assert "auth" not in state
+    assert not (guest.parent / "routed-agent").exists()
+
+
 def test_codex_login_identifies_sole_target_before_device_flow(ready_hetzner):
     asb, _, guest, _ = ready_hetzner
     state = json.loads(guest.read_text())

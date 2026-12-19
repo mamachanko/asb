@@ -25,6 +25,39 @@ def pytest_configure(config):
 
 
 @pytest.fixture
+def codex_catalog(tmp_path):
+    import json
+
+    def model(name, **changes):
+        return {
+            "id": name,
+            "provider": "openai",
+            "available": True,
+            "agentRuntime": {"id": "codex"},
+            "recommended": True,
+            **changes,
+        }
+
+    catalog = tmp_path / "codex-catalog"
+    catalog.write_text(
+        json.dumps(
+            {
+                "models": [
+                    model("unavailable", available=False),
+                    model("other", provider="other"),
+                    model("api", agentRuntime={"id": "openclaw"}),
+                    model("blocked", manualSelectionAllowed=False),
+                    model("also-available", recommended=False),
+                    model("first-choice"),
+                    model("second-choice"),
+                ]
+            }
+        )
+    )
+    return catalog
+
+
+@pytest.fixture
 def openclaw_guest(tmp_path):
     """Run ASB's guest command in a temporary agent home with simulated system tools."""
     import shlex
