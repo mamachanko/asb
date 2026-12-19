@@ -34,6 +34,7 @@ from asb.openclaw import (
     GatewayAvailability,
     OpenClawStatus,
     check_gateway,
+    connect_codex,
     gateway_availability,
     inspect_install,
     inspect_release,
@@ -234,6 +235,9 @@ def install(
     ] = False,
 ) -> None:
     """Install or recover the OpenClaw gateway as agent.
+
+    With no primary model, installation reuses the machine's ChatGPT sign-in
+    and shares its Codex settings, plugins and conversations.
 
     On the guided success screen, press Enter to open the terminal UI or Esc to
     finish. Choose Set up a local model to review the optional download.
@@ -631,6 +635,16 @@ def _install_on(
                         failure=f"{error}\nRetry: {retry()}",
                     )
                     session = recheck(installation)
+            if not resume or installation.version is None:
+                progress.step("Checking for a Codex sign-in")
+                message = connect_codex(
+                    session, lambda line: progress.output(line, immediate=True)
+                )
+                progress.complete("Checked Codex setup")
+                if message:
+                    if visual:
+                        return f"{check.detail}\n{message}"
+                    typer.echo(message, err=True)
     except (KeyboardInterrupt, typer.Abort) as error:
         last_verified = (
             progress and progress.last_completed

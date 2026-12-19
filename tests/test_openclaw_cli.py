@@ -167,6 +167,8 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
                     command, 1, "", "Gateway service failed to start."
                 )
             active = True
+        elif operation == "codex-setup":
+            return CompletedProcess(command, 0, "skip", "")
         elif operation == "model-status":
             response = dict(installation="absent", service="absent", selected=False)
             return CompletedProcess(command, 0, json.dumps(response), "")
@@ -273,6 +275,110 @@ def test_install_preserves_independent_openclaw(verified_machine, simulated_agen
     assert "independent" in result.stderr
     assert config.read_text() == '{"existing":true}'
     assert not (simulated_agent / "linger").exists()
+
+
+@pytest.fixture
+def codex_install(verified_machine, simulated_agent, codex_catalog):
+    record, _, _ = verified_machine
+    (simulated_agent / "codex-login").write_text("Logged in using ChatGPT\n")
+    command = ["oc", "-p", str(record.root), "install", record.name]
+
+    def install(*extra):
+        result = runner.invoke(app, [*command, "--version", "2026.12.15", *extra])
+        assert result.exit_code == 0, result.output
+        assert "OpenClaw gateway is ready" in result.stdout
+        assert len(result.stdout.splitlines()) == 1
+        assert "guest-local-secret" not in result.output
+        return result
+
+    return install
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_install_after_login_uses_first_available_codex_recommendation(
+    tmp_path, codex_install, installed
+):
+    if installed:
+        (tmp_path / "codex-plugin").write_text("disabled")
+    result = codex_install()
+    assert (
+        "Sharing the Codex login, settings, plugins and conversations" in result.stderr
+    )
+    assert "OpenClaw uses openai/first-choice" in result.stderr
+    config = tmp_path / ".openclaw/openclaw.json"
+    initial = config.read_bytes()
+    state = json.loads(initial)
+    assert state["agents"]["defaults"]["model"]["primary"] == "openai/first-choice"
+    plugin = state["plugins"]["entries"]["codex"]
+    assert plugin["config"]["appServer"]["homeScope"] == "user"
+    operations = tmp_path / "codex-operations"
+    first = operations.read_text()
+    assert ("plugins install" in first) is not installed
+    assert ("plugins enable" in first) is installed
+    assert not (tmp_path / "routed-agent").exists()
+    assert "Kept the existing" in codex_install().stderr
+    assert config.read_bytes() == initial
+    assert operations.read_text() == first
+
+
+@pytest.mark.parametrize("login", ["Not logged in", "Logged in using an API key"])
+def test_install_without_chatgpt_login_leaves_gateway_alone(
+    tmp_path, codex_install, login
+):
+    (tmp_path / "codex-login").write_text(login)
+    result = codex_install()
+    assert "failed" not in result.stderr
+    assert not (tmp_path / "codex-operations").exists()
+    assert set(json.loads((tmp_path / ".openclaw/openclaw.json").read_text())) == {
+        "gateway"
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "plugin-failure",
+        "empty",
+        "disappear",
+        "choose-during-discovery",
+        "stale-gateway",
+    ],
+)
+def test_codex_setup_failure_is_separate_from_gateway_health(
+    tmp_path, codex_install, codex_catalog, fault
+):
+    (tmp_path / fault).touch()
+    if fault == "empty":
+        codex_catalog.write_text('{"models":[]}')
+    result = codex_install()
+    assert "Check OpenClaw Models" in result.stderr
+    config = json.loads((tmp_path / ".openclaw/openclaw.json").read_text())
+    if fault == "choose-during-discovery":
+        assert config["agents"]["defaults"]["model"] == "other/choice"
+    else:
+        assert "agents" not in config
+    if fault == "plugin-failure":
+        (tmp_path / fault).unlink()
+        assert "openai/first-choice" in codex_install().stderr
+
+
+def test_codex_setup_never_shares_login_with_untrusted_plugin(tmp_path, codex_install):
+    plugin = tmp_path / "codex-plugin"
+    plugin.write_text("untrusted")
+    result = codex_install()
+    assert "preparing the official Codex plugin" in result.stderr
+    assert plugin.read_text() == "untrusted"
+    assert "Sharing" not in result.stderr
+
+
+def test_codex_setup_keeps_saved_api_credentials(tmp_path, codex_install):
+    (tmp_path / "saved-api-key").touch()
+    result = codex_install()
+    assert "Kept the existing OpenAI settings" in result.stderr
+    assert not (tmp_path / "codex-plugin").exists()
+    assert set(json.loads((tmp_path / ".openclaw/openclaw.json").read_text())) == {
+        "gateway"
+    }
 
 
 def test_install_checks_native_gateway(verified_machine, simulated_agent):

@@ -22,69 +22,20 @@ from pathlib import Path
 from typing import NamedTuple
 
 import _guest_openclaw as gateway
+from _guest_model_config import (
+    CONFIG,
+    ModelError,
+    _unique,
+    default_agent,
+    read_config,
+    replace_config,
+    selected_model,
+)
 from _starter_model import ALIAS, PRIMARY, PROVIDER
 
 HOME = Path.home()
 GATEWAY = HOME / ".local/share/asb/openclaw"
-CONFIG = HOME / ".openclaw/openclaw.json"
 ROOT = GATEWAY / "local-model"
-
-
-class ModelError(Exception):
-    pass
-
-
-def _unique(items):
-    result = dict(items)
-    if len(result) != len(items) or "$include" in result:
-        raise ValueError
-    return result
-
-
-def read_config() -> dict:
-    try:
-        if CONFIG.is_symlink() or not CONFIG.is_file():
-            raise ValueError
-        return json.loads(CONFIG.read_bytes(), object_pairs_hook=_unique)
-    except (OSError, ValueError) as error:
-        raise ModelError(
-            "OpenClaw configuration is ambiguous or unreadable."
-        ) from error
-
-
-def default_agent(config: dict) -> dict:
-    roster = config.get("agents", {})
-    if "entries" in roster:
-        if "list" in roster:
-            raise ValueError
-        agents = []
-        for name, entry in roster["entries"].items():
-            if "id" in entry:
-                raise ValueError
-            agents.append({**entry, "id": name})
-    else:
-        agents = roster.get("list", [{"id": "main"}])
-    if not isinstance(agents, list) or not agents:
-        raise ValueError
-    ids = set()
-    for agent in agents:
-        name = agent.get("id")
-        if (
-            not isinstance(name, str)
-            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name)
-            or name.lower() in ids
-        ):
-            raise ValueError
-        ids.add(name.lower())
-        if not isinstance(agent.get("default", False), bool):
-            raise ValueError
-    if len(agents) > 1:
-        if "entries" in roster or roster.get("ownership") == "explicit":
-            raise ValueError
-        agents = [agent for agent in agents if agent.get("default")]
-    if len(agents) != 1 or agents[0].get("runtime", {}).get("type") == "acp":
-        raise ValueError
-    return agents[0]
 
 
 def config_digest(config: dict) -> str:
@@ -128,20 +79,6 @@ def record_activation(previous: dict | None, record: dict) -> None:
         if activation_record() != previous:
             raise ModelError("Starter model activation changed. Review configuration.")
         staged.replace(ACTIVATION)
-
-
-def selected_model(config: dict) -> str | None:
-    agent = default_agent(config)
-    defaults = config.get("agents", {}).get("defaults", {})
-    for source in (agent, defaults):
-        model = source.get("model")
-        if isinstance(model, dict):
-            model = model.get("primary")
-        if model is not None:
-            if not isinstance(model, str) or not model.strip():
-                raise ValueError
-            return model.strip()
-    return None
 
 
 def check_selection(config: dict) -> dict | None:
@@ -1036,15 +973,6 @@ LOCAL_PROVIDER = {
     "apiKey": "local-only",
     "models": [{"id": ALIAS, "name": "LFM2.5 1.2B Instruct", "contextWindow": 32768}],
 }
-
-
-def replace_config(before: dict, after: dict) -> None:
-    with tempfile.TemporaryDirectory(dir=CONFIG.parent) as temp:
-        staged = Path(temp) / CONFIG.name
-        staged.write_text(json.dumps(after, indent=2) + "\n")
-        if read_config() != before:
-            raise ModelError("OpenClaw configuration changed during the update.")
-        staged.replace(CONFIG)
 
 
 def check_gateway(workload: gateway.Workload) -> None:

@@ -10,6 +10,77 @@ home = Path.home()
 unit = home / ".config/systemd/user/openclaw-gateway.service"
 
 
+def codex_setup(args, options):
+    import json
+
+    path = home / ".openclaw/openclaw.json"
+    config = json.loads(path.read_text())
+    with (home / "codex-operations").open("a") as log:
+        print(*args, file=log)
+    if args[:2] == ["models", "status"]:
+        providers = []
+        if (home / "saved-api-key").exists():
+            providers.append({"provider": "openai", "profiles": {"apiKey": 1}})
+        return json.dumps(
+            {
+                "defaultModel": "openai/builtin-fallback",
+                "resolvedDefault": "openai/builtin-fallback",
+                "auth": {"providers": providers},
+            }
+        )
+    if args == ["plugins", "list", "--json"]:
+        installed = home / "codex-plugin"
+        return json.dumps(
+            {
+                "plugins": [
+                    dict(
+                        id="codex",
+                        origin="global",
+                        trustedOfficialInstall=installed.read_text() != "untrusted",
+                        enabled=installed.read_text() == "enabled",
+                    )
+                ]
+                if installed.exists()
+                else []
+            }
+        )
+    if args[:2] == ["plugins", "install"]:
+        assert args[2:] == ["@openclaw/codex", "--accept-capabilities"]
+        assert options["env"]["PATH"].startswith(str(home / ".openclaw/tools/node/bin"))
+        if (home / "plugin-failure").exists():
+            raise subprocess.TimeoutExpired(args, 1, stderr=b"guest-local-secret")
+        (home / "codex-plugin").write_text("enabled")
+        return "guest-local-secret"
+    if args == ["plugins", "enable", "codex"]:
+        (home / "codex-plugin").write_text("enabled")
+        return ""
+    if args == [
+        "config",
+        "set",
+        "plugins.entries.codex.config.appServer.homeScope",
+        "user",
+    ]:
+        assert (home / "codex-plugin").read_text() == "enabled"
+        config["plugins"] = {
+            "entries": {
+                "codex": {
+                    "enabled": True,
+                    "config": {"appServer": {"homeScope": "user"}},
+                }
+            }
+        }
+        path.write_text(json.dumps(config))
+        return ""
+    if args[:3] == ["gateway", "call", "models.list"]:
+        if (home / "choose-during-discovery").exists():
+            config["agents"] = {"defaults": {"model": "other/choice"}}
+            path.write_text(json.dumps(config))
+        if (home / "disappear").exists() and "agents" in config:
+            return '{"models":[]}'
+        return (home / "codex-catalog").read_text()
+    raise AssertionError(args)
+
+
 def start_model(command):
     import shlex
 
@@ -122,6 +193,12 @@ def simulate(args, **options):
             os._exit(9)
         return ""
     if Path(command).name == "openclaw":
+        if (
+            args[:2] in (["models", "status"], ["config", "set"])
+            or args[0] == "plugins"
+            or args[:3] == ["gateway", "call", "models.list"]
+        ):
+            return codex_setup(args, options)
         if args[:3] == ["gateway", "call", "agents.list"]:
             import json
 
@@ -306,6 +383,11 @@ _run_command = subprocess.run
 
 
 def run(args, **options):
+    if Path(args[0]).name == "codex" and args[1:] == ("login", "status"):
+        login = home / "codex-login"
+        if login.exists():
+            return subprocess.CompletedProcess(args, 0, "", login.read_text())
+        return subprocess.CompletedProcess(args, 1, "", "Not logged in")
     if args[1:] == ("config", "validate"):
         config = (home / ".openclaw/openclaw.json").read_text()
         if (home / "invalid-original").exists() or (

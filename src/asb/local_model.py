@@ -4,7 +4,6 @@ import json
 import re
 import shlex
 from dataclasses import dataclass
-from importlib.resources import files
 
 from asb._starter_model import PRIMARY
 from asb.machine import Inventory, MachineError, MachineRecord
@@ -12,23 +11,13 @@ from asb.openclaw import (
     InstallProgress,
     OpenClawStatus,
     _stage_result,
+    model_guest_program,
     openclaw_session,
 )
 
 
 def guest_program() -> str:
-    """Bundle the gateway checks for the standalone guest process."""
-    program = "import sys, types\n"
-    for name in ("_guest_openclaw", "_starter_model"):
-        source = files("asb").joinpath(f"{name}.py").read_text(encoding="utf-8")
-        program += (
-            f"module = types.ModuleType({name!r})\n"
-            "sys.modules[module.__name__] = module\n"
-            f"exec({source!r}, vars(module))\n"
-        )
-    return program + files("asb").joinpath("_guest_local_model.py").read_text(
-        encoding="utf-8"
-    )
+    return model_guest_program("_guest_local_model", "_starter_model")
 
 
 DOWNLOADS = {
