@@ -133,7 +133,9 @@ Files stay under `~/.local/share/asb/openclaw/local-model` on the machine. ASB c
 
 If you switch providers or clear the primary later, the local service stays available. A repeat install checks the service directly and keeps your current selection. If activation was interrupted and ASB cannot match your configuration to its saved progress, review the provider and agent settings before retrying.
 
-On Docker, runit starts llama.cpp as `agent` on `127.0.0.1:8081` inside the container and brings it back after restart. ASB checks the supervised process and loaded model, then adds a local provider with a 32,768-token window and sets the default primary to `asb-local/lfm1200`. It keeps your workspace, tools, skills, credentials and existing conversations.
+On both backends, llama.cpp runs as `agent` and listens only on guest loopback at `127.0.0.1:8081`. Docker uses runit to bring it back after restart. On Hetzner, ASB verifies the saved SSH host key and enables `asb-local-model.service` under the agent’s systemd user manager. The service stays up after logout and starts at boot alongside the gateway. The firewall stays unchanged.
+
+ASB checks the supervised process and loaded model, then adds a local provider with a 32,768-token window and sets the default primary to `asb-local/lfm1200`. It keeps your workspace, tools, skills, credentials and existing conversations.
 
 ASB sends one short request through the gateway and checks that the selected local model returned text without a fallback. This tests routing. It skips the workspace and tools that make a real conversation slower. Open the TUI or Control UI when you’re ready to chat.
 

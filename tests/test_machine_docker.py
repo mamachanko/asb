@@ -901,7 +901,8 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
     assert status()["version"] == OPENCLAW_TEST_VERSION
     assert shell(snapshot).splitlines()[0] == before.splitlines()[0]
 
-    if record["backend"] == "docker":
+    docker = record["backend"] == "docker"
+    if docker or os.getenv("ASB_TEST_CPX02_SWAP") != "1":
         # Keep credentials in the guest. Compare a digest of the original
         # configuration, excluding exactly the two new model fields.
         def gateway_digest(active):
@@ -927,12 +928,42 @@ CHECK
         original = gateway_digest(False)
         activated = cli("oc", "local-model", "install", name, timeout=1900)
         assert "asb-local/lfm1200" in activated.stdout
+
+        def check_without_agent_login():
+            # Only admin may sign in between the reboot and this check.
+            cli(
+                "machine",
+                "shell",
+                name,
+                "--admin",
+                input="""set -eu
+test "$(loginctl show-user agent -p Linger --value)" = yes
+for attempt in $(seq 1 15); do
+  sessions=$(loginctl show-user agent -p Sessions --value)
+  test -n "$sessions" || break
+  sleep 1
+done
+test -z "$sessions"
+curl --noproxy '*' -fsS --retry 10 --retry-connrefused --retry-delay 2 \
+  --max-time 5 http://127.0.0.1:8081/health
+""",
+            )
+
+        if not docker:
+            check_without_agent_login()
         assert gateway_digest(True) == original
 
         def check_starter_model():
-            lines = shell("""
+            supervisor = (
+                "pid=$(cat services/asb-local-model/supervise/pid)"
+                if docker
+                else "systemctl --user is-enabled --quiet asb-local-model.service\n"
+                "pid=$(systemctl --user show -p MainPID --value "
+                "asb-local-model.service)"
+            )
+            lines = shell(f"""
 ss -H -ltnp 'sport = :8081'
-pid=$(cat services/asb-local-model/supervise/pid)
+{supervisor}
 test "$(stat -c %U /proc/$pid)" = agent
 runtime=.local/share/asb/openclaw/local-model/llama-b13435
 test "/proc/$pid/exe" -ef "$runtime/llama-server"
@@ -954,17 +985,27 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
         assert check_starter_model() == pid
         assert shell(snapshot) == gateway_before
 
-        shell("sv -w 30 down /home/agent/services/asb-local-model")
+        shell(
+            "sv -w 30 down /home/agent/services/asb-local-model"
+            if docker
+            else "systemctl --user stop asb-local-model.service"
+        )
         assert not shell("ss -H -ltn 'sport = :8081'")
         cli("oc", "local-model", "install", target, timeout=360)
         assert check_starter_model() != pid
         assert shell(snapshot) == gateway_before
         assert status()["version"] == OPENCLAW_TEST_VERSION
-        recent = shell("tail -n 10 services/asb-local-model/log/main/current")
+        recent = shell(
+            "tail -n 10 services/asb-local-model/log/main/current"
+            if docker
+            else "journalctl --user -u asb-local-model.service -n 10 --quiet --no-pager"
+        )
         logs = cli("oc", "local-model", "logs", name)
         assert recent and recent in logs.stdout
         follow_logs("local-model")
         restart()
+        if not docker:
+            check_without_agent_login()
         wait_healthy()
         check_starter_model()
         assert gateway_digest(True) == original

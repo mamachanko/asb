@@ -1682,12 +1682,14 @@ def test_local_model_prepares_verified_files(model_target, simulated_agent):
     previous = config.read_bytes()
     result = runner.invoke(app, model_target)
     assert result.exit_code == 0, result.output
-    assert "files prepared" in result.stdout
+    assert "gateway verified the starter model asb-local/lfm1200" in result.stdout
     assert "731 MB" in result.stderr and "ten minutes" in result.stderr
     assert "2048 MiB RAM" in result.stderr and "0 MiB swap" in result.stderr
     assert "4 GB" in result.stderr and "2 GiB" in result.stderr
     assert "guest-local-secret" not in result.output
-    assert config.read_bytes() == previous
+    active = json.loads(config.read_bytes())
+    assert active["gateway"] == json.loads(previous)["gateway"]
+    assert active["agents"]["defaults"]["model"]["primary"] == "asb-local/lfm1200"
     assert next(simulated_agent.rglob("llama-server")).is_file()
     assert next(simulated_agent.rglob("*.gguf")).read_bytes() == b"weights"
     downloads = simulated_agent / "downloads"
@@ -1695,6 +1697,7 @@ def test_local_model_prepares_verified_files(model_target, simulated_agent):
     (simulated_agent / "space").write_text("2")
     repeat = runner.invoke(app, model_target)
     assert repeat.exit_code == 0, repeat.output
+    assert json.loads(config.read_bytes()) == active
     assert not downloads.exists()
 
 

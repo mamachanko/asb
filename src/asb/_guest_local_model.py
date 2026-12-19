@@ -548,15 +548,16 @@ def check_boot_link() -> None:
 
 
 def check_systemd() -> dict[str, str]:
-    check_service_owner()
-    conflict = ModelError("Cannot verify ownership of the local model systemd unit.")
+    conflict = ModelError("Cannot verify ownership of the local model systemd service.")
     if (
         UNIT.is_symlink()
         or not UNIT.is_file()
         or UNIT.resolve() != UNIT
+        or UNIT.stat().st_uid != os.getuid()
         or UNIT.read_bytes() != SYSTEMD_UNIT.encode()
     ):
         raise conflict
+    check_service_owner()
     state = run(
         *SYSTEMCTL,
         "show",
@@ -626,21 +627,15 @@ def check_service(backend: str) -> None:
             check_systemd()
             check_listener(backend)
             return
-    if os.path.lexists(UNIT) or RUNIT.parent.is_symlink():
-        raise ModelError("An independent local model service already exists.")
-    if os.path.lexists(RUNIT):
-        check_runit()
-        check_listener(backend)
-        return
-    if backend == "hetzner" and run(
-        *SYSTEMCTL,
-        "show",
-        "-p",
-        "FragmentPath",
-        "--value",
-        UNIT.name,
-    ):
-        raise ModelError("A local model service is already loaded.")
+        if run(*SYSTEMCTL, "show", "-p", "FragmentPath", "--value", UNIT.name):
+            raise ModelError("A local model service is already loaded.")
+    else:
+        if os.path.lexists(UNIT) or RUNIT.parent.is_symlink():
+            raise ModelError("An independent local model service already exists.")
+        if os.path.lexists(RUNIT):
+            check_runit()
+            check_listener(backend)
+            return
     if run("/usr/bin/ss", "-H", "-ltn", "sport = :8081"):
         raise ModelError("Another service is using port 8081.")
 
