@@ -193,6 +193,13 @@ def test_terminal_status_picks_exact_record_in_explicit_project(
                 "context": "hetzner",
                 "provider_id": None,
                 "state": "pending",
+                "local_model": {
+                    "id": "asb-local/lfm1200",
+                    "installation": "unknown",
+                    "service": "unknown",
+                    "selected": None,
+                    "detail": "Skipped because the gateway installation is unverified.",
+                },
                 "openclaw": {
                     "installed": None,
                     "version": None,
@@ -2050,6 +2057,7 @@ def test_hetzner_return_checks_are_independent_and_status_keeps_its_json(ready_h
         "readiness",
         "checked_at",
         "openclaw",
+        "local_model",
     }
     assert status["id"] == machine_id
     assert status["provider_id"] == "914"
@@ -2153,6 +2161,8 @@ def test_hetzner_commands_keep_saved_status_during_an_ssh_timeout(ready_hetzner)
     assert runtime["installed"] is None
     assert runtime["gateway"] == "unknown"
     assert "Operation timed out" in runtime["detail"]
+    assert saved.pop("local_model")["installation"] == "absent"
+    assert outage.pop("local_model")["installation"] == "unknown"
     assert outage == saved
 
     guest.write_text(json.dumps({**during_outage, "mode": "completed"}))

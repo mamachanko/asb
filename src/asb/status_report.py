@@ -10,9 +10,15 @@ from rich.segment import ControlType
 from rich.text import Text
 
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
+from asb.local_model import LocalModelStatus, model_status
 from asb.machine import MachineRecord, MachineStatus, observe_status, recorded_status
 from asb.machine_assessment import assess, docker_state_issue
-from asb.machine_recovery import recovery_command, resume_command, setup_diagnostic
+from asb.machine_recovery import (
+    local_model_command,
+    recovery_command,
+    resume_command,
+    setup_diagnostic,
+)
 from asb.machine_review import machine_location
 from asb.openclaw import OpenClawStatus, gateway_status
 from asb.terminal_ui import output_size
@@ -83,8 +89,16 @@ def show_status(
 
     with waiting("Checking gateway health…"):
         runtime = gateway_status(record, result.state)
+    with waiting("Checking local model…"):
+        model = model_status(record, runtime)
     lines = _gateway_lines(record, result, runtime)
-    action = next_step(record, result, runtime)
+    lines.append(
+        Text(
+            f"   Local model   {model_summary(model)}",
+            WARN if model.outcome in ("WARN", "FAIL") else MUTED,
+        )
+    )
+    action = next_step(record, result, runtime) or model_guidance(record, model)
     if action:
         lines.extend([Text(), Text(action, INFO)])
     for line in lines:
@@ -230,3 +244,23 @@ def gateway_command(
     if runtime.gateway == "unhealthy":
         return recovery_command(record, "logs")
     return None
+
+
+def model_summary(model: LocalModelStatus) -> str:
+    selection = {True: "selected", False: "not selected", None: "selection unknown"}
+    summary = (
+        f"{model.id} · {model.installation} · service {model.service}"
+        f" · {selection[model.selected]}"
+    )
+    if model.detail:
+        summary += f" · {model.detail}"
+    return summary
+
+
+def model_guidance(record: MachineRecord, model: LocalModelStatus) -> str | None:
+    if model.detail or model.outcome not in ("FAIL", "WARN"):
+        return None
+    guidance = f"Repair with: {local_model_command(record, 'install')}"
+    if model.outcome == "WARN":
+        guidance += f"\nOr remove with: {local_model_command(record, 'remove')}"
+    return guidance

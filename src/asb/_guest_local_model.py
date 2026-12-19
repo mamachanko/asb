@@ -675,6 +675,85 @@ def model_request(endpoint: str, payload: dict | None = None) -> dict:
     return response
 
 
+def check_loaded_model() -> None:
+    models = model_request("v1/models").get("data")
+    if not isinstance(models, list) or [model["id"] for model in models] != [ALIAS]:
+        raise ModelError("The starter model is not loaded.")
+
+
+def present(path: Path) -> bool:
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def inspect_model(backend: str) -> dict:
+    if Path("/home/agent") != HOME or run("/usr/bin/id", "-un") != "agent":
+        raise ModelError("The starter model check requires the agent account.")
+    if not any(map(present, (ROOT, UNIT, RUNIT, CONFIG.parent))):
+        return {"installation": "absent", "service": "absent", "selected": False}
+    with (GATEWAY / "install.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return model_status(backend)
+
+
+def model_status(backend: str) -> dict:
+    try:
+        config = read_config()
+        selected = selected_model(config) == PRIMARY
+    except (ModelError, ValueError, TypeError, AttributeError):
+        selected = None
+
+    result = {"installation": "unknown", "service": "unknown", "selected": selected}
+    service = RUNIT if backend == "docker" else UNIT
+    if not present(ROOT):
+        if not present(UNIT) and not present(RUNIT):
+            result.update(installation="absent", service="absent")
+        return result
+
+    try:
+        check_service_owner()
+        activation = activation_record()
+        complete = (
+            activation
+            and activation["state"] == "active"
+            and not RUNTIME.is_symlink()
+            and not SERVER.is_symlink()
+            and SERVER.is_file()
+            and not WEIGHTS.is_symlink()
+            and WEIGHTS.is_file()
+            and (
+                not selected
+                or config.get("models", {}).get("providers", {}).get(PROVIDER)
+                == LOCAL_PROVIDER
+            )
+        )
+        result["installation"] = "installed" if complete else "partial"
+        if not present(service):
+            result["service"] = "absent"
+            return result
+        if backend == "docker":
+            check_runit()
+        else:
+            check_boot_link()
+            check_systemd()
+        pid = check_listener(backend)
+    except ACTIVATION_ERRORS:
+        return result
+
+    result["service"] = "unhealthy"
+    try:
+        if pid and model_request("health").get("status") == "ok":
+            check_loaded_model()
+            if check_listener(backend) == pid:
+                result["service"] = "healthy"
+    except (*ACTIVATION_ERRORS, LookupError):
+        pass
+    return result
+
+
 def verify_service(backend: str) -> None:
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -688,9 +767,7 @@ def verify_service(backend: str) -> None:
     else:
         raise ModelError("Starter model service failed to become ready on 8081.")
 
-    models = model_request("v1/models").get("data")
-    if not isinstance(models, list) or [model["id"] for model in models] != [ALIAS]:
-        raise ModelError("The starter model is not loaded.")
+    check_loaded_model()
     reply = model_request(
         "v1/chat/completions",
         {
@@ -1242,6 +1319,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "logs":
             read_logs(*sys.argv[2:])
+        elif sys.argv[1] == "model-status":
+            print(json.dumps(inspect_model(sys.argv[2])))
         else:
             manage(*sys.argv[1:])
     except KeyboardInterrupt:

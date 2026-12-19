@@ -61,6 +61,15 @@ else:
             assert command[command.index("--workdir") + 1] == "/home/agent"
             print("Device flow")
             sys.exit(7)
+        if command[-1].endswith(" model-status docker") and not container.get(
+            "simulate_agent"
+        ):
+            print(
+                json.dumps(
+                    dict(installation="absent", service="absent", selected=False)
+                )
+            )
+            sys.exit(0)
         if command[-1].endswith(" status docker") and container.get("fresh"):
             print(
                 json.dumps(

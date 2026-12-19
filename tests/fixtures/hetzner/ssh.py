@@ -197,6 +197,8 @@ else:
     ):
         _, _, program, *args = shlex.split(command.removeprefix("exec "))
         exec_guest(fixture, program, *args)
+    elif command.endswith(" model-status hetzner"):
+        print(json.dumps(dict(installation="absent", service="absent", selected=False)))
     elif command.endswith(" dashboard"):
         assert role == "agent"
         _, _, program, *args = shlex.split(command)

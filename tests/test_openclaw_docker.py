@@ -910,3 +910,71 @@ def test_model_retry_waits_for_guest_lock(tmp_path, docker_model):
         assert not (tmp_path / "downloads").exists()
 
     assert docker_model().exit_code == 0
+
+
+def test_starter_model_status_is_read_only(tmp_path, docker_model, guest_commands):
+    before = guest_commands("status", "--json")
+    assert before.exit_code == 0 and not before.stderr
+    absent = json.loads(before.stdout)
+    assert absent["local_model"]["installation"] == "absent"
+    assert absent["local_model"]["selected"] is False
+    assert docker_model().exit_code == 0
+    (tmp_path / "routed-agent").unlink()
+    result = guest_commands("status", "--json")
+    assert result.exit_code == 0 and not result.stderr
+    report = json.loads(result.stdout)
+    assert report["openclaw"] == absent["openclaw"]
+    assert report["checked_at"] == absent["checked_at"]
+    model = report["local_model"]
+    assert model["id"] == "asb-local/lfm1200"
+    assert model["installation"] == "installed"
+    assert model["service"] == "healthy"
+    assert model["selected"] is True
+    assert not (tmp_path / "routed-agent").exists()
+
+
+def test_selected_model_failure_is_separate_from_readiness(
+    tmp_path, docker_model, guest_commands
+):
+    assert docker_model().exit_code == 0
+    assert "PASS  Local model" in guest_commands("doctor").stdout
+    (tmp_path / "wrong-model").touch()
+    doctor = guest_commands("doctor")
+    assert doctor.exit_code == 1
+    assert "FAIL  Local model" in doctor.stdout
+    assert "PASS  OpenClaw gateway" in doctor.stdout
+    repair = (
+        f"openclaw --project {tmp_path} local-model install {recovery_id(tmp_path)}"
+    )
+    assert repair in doctor.stderr
+    assert "remove" not in doctor.stderr and "guest-local-secret" not in doctor.output
+    for options in ((), ("--details",)):
+        result = guest_commands("status", *options)
+        assert result.exit_code == 0
+        assert "asb-local/lfm1200" in result.stdout
+        assert "installed · service unhealthy · selected" in result.stdout
+        assert repair in result.stdout
+    report = json.loads(guest_commands("status", "--json").stdout)
+    assert report["local_model"]["service"] == "unhealthy"
+    assert report["local_model"]["selected"] is True
+    assert report["openclaw"]["gateway"] == "healthy"
+    assert report["readiness"] == "ready" and report["setup_step"] == "ready"
+
+
+def test_docker_starter_model_diagnostics(tmp_path, docker_model):
+    from model_checks import check_model_diagnostics
+
+    check_model_diagnostics(Inventory(tmp_path).records()[0], docker_model)
+
+
+def test_absent_openclaw_does_not_hide_unverified_local_files(tmp_path, guest_commands):
+    local = tmp_path / ".local/share/asb/openclaw/local-model"
+    local.mkdir(parents=True)
+    (local / "owner.json").write_text("guest-local-secret")
+    result = guest_commands("status", "--json")
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    assert report["openclaw"]["installed"] is False
+    assert report["local_model"]["installation"] == "unknown"
+    assert "guest-local-secret" not in result.output
+    assert "local-model remove" not in guest_commands("doctor").output

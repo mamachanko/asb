@@ -1,11 +1,18 @@
 """Prepare the starter model on the verified gateway machine."""
 
+import json
 import re
 import shlex
+from dataclasses import dataclass
 from importlib.resources import files
 
 from asb.machine import Inventory, MachineError, MachineRecord
-from asb.openclaw import InstallProgress, _stage_result, openclaw_session
+from asb.openclaw import (
+    InstallProgress,
+    OpenClawStatus,
+    _stage_result,
+    openclaw_session,
+)
 
 
 def guest_program() -> str:
@@ -96,3 +103,59 @@ def remove_model(record: MachineRecord) -> bool:
     if "asb:model-absent" in output:
         return False
     raise MachineError("Could not verify removal of the starter model.")
+
+
+@dataclass(frozen=True)
+class LocalModelStatus:
+    installation: str = "unknown"
+    service: str = "unknown"
+    selected: bool | None = None
+    detail: str = ""
+    id: str = "asb-local/lfm1200"
+
+    @property
+    def outcome(self) -> str:
+        if self.detail:
+            return "FAIL"
+        if self.installation == "absent" and self.selected is False:
+            return "SKIP"
+        if self.service == "healthy" and self.installation == "installed":
+            return "PASS"
+        return "FAIL" if self.selected else "WARN"
+
+
+def model_status(record: MachineRecord, runtime: OpenClawStatus) -> LocalModelStatus:
+    if runtime.installed is None:
+        return LocalModelStatus(
+            detail="Skipped because the gateway installation is unverified."
+        )
+    try:
+        session = openclaw_session(record)
+        if session is None:
+            raise MachineError("Guest unavailable.")
+        command = shlex.join(
+            ("/usr/bin/python3", "-c", guest_program(), "model-status", record.backend)
+        )
+        result = session.run("agent", command, timeout=15)
+        if result.returncode:
+            raise ValueError
+        data = json.loads(result.stdout)
+        installation, service, selected = (
+            data["installation"],
+            data["service"],
+            data["selected"],
+        )
+        if (
+            installation not in ("installed", "absent", "partial", "unknown")
+            or service not in ("healthy", "absent", "unhealthy", "unknown")
+            or (selected is not None and type(selected) is not bool)
+        ):
+            raise ValueError
+        detail = ""
+        if selected is None:
+            detail = "Could not verify the default agent's model selection."
+        elif installation == "unknown" or service == "unknown":
+            detail = "Could not verify the local model files or service ownership."
+        return LocalModelStatus(installation, service, selected, detail)
+    except (MachineError, KeyError, TypeError, ValueError):
+        return LocalModelStatus(detail="Could not verify the local model on the guest.")

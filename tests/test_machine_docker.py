@@ -202,6 +202,13 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
             "setup_detail": None,
             "readiness": "ready",
             "checked_at": record["checked_at"],
+            "local_model": {
+                "id": "asb-local/lfm1200",
+                "installation": "absent",
+                "service": "absent",
+                "selected": False,
+                "detail": "",
+            },
             "openclaw": {
                 "installed": False,
                 "version": None,
@@ -982,6 +989,10 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
             return pid
 
         pid = check_starter_model()
+        report = json.loads(cli("machine", "status", name, "--json").stdout)
+        assert report["local_model"]["installation"] == "installed"
+        assert report["local_model"]["service"] == "healthy"
+        assert report["local_model"]["selected"] is True
         gateway_before = shell(snapshot)
         cli("oc", "local-model", "install", target, timeout=360)
         assert check_starter_model() == pid
@@ -993,6 +1004,10 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
             else "systemctl --user stop asb-local-model.service"
         )
         assert not shell("ss -H -ltn 'sport = :8081'")
+        failed = cli("machine", "doctor", name, expected=1)
+        assert "PASS  OpenClaw gateway" in failed.stdout
+        assert "FAIL  Local model" in failed.stdout
+        assert f"local-model install {target}" in failed.stderr
         cli("oc", "local-model", "install", target, timeout=360)
         assert check_starter_model() != pid
         assert shell(snapshot) == gateway_before

@@ -71,7 +71,7 @@ def verified_machine(tmp_path, monkeypatch):
                 ipv4_enabled=True,
                 ipv6_enabled=False,
                 ssh_public_key_path=str(key_path),
-                ssh_key_fingerprint="fixture",
+                ssh_key_fingerprint="SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA",
                 firewall_id="7111",
                 address="192.0.2.19",
                 purchase_state="allocated",
@@ -166,6 +166,9 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
                     command, 1, "", "Gateway service failed to start."
                 )
             active = True
+        elif operation == "model-status":
+            response = dict(installation="absent", service="absent", selected=False)
+            return CompletedProcess(command, 0, json.dumps(response), "")
         elif operation in ("observe", "status"):
             assert user == "agent"
             detail = "OpenClaw 2026.11.12 · Node v24.22.1 · agent · loopback"
@@ -229,6 +232,17 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
     from asb.hetzner_guest import GuestSSH
 
     def guest(ssh, user, command, *, timeout=30, output=None):
+        if "$(hostname)" in command or command.startswith("/bin/bash --login"):
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if command.endswith("observe /var/lib/asb/first-boot"):
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                json.dumps(
+                    dict(state="completed", detail="Ready", reboot_pending=False)
+                ),
+                "",
+            )
         if user == "admin":
             assert command.endswith("loginctl enable-linger agent")
             if (tmp_path / "interrupt-boot").exists():
@@ -238,7 +252,7 @@ def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
                 (tmp_path / ".openclaw/.asb-managed").write_text("requested 2026.1.1")
             return subprocess.CompletedProcess(command, 0, "", "")
         assert user == "agent"
-        if command == "true" or "$(hostname)" in command:
+        if command == "true":
             return subprocess.CompletedProcess(command, 0, "", "")
         return openclaw_guest(command, output)
 
@@ -1808,3 +1822,12 @@ def test_model_download_reports_curl_error_without_urls(model_target, simulated_
     assert (
         "guest-local-secret" not in failure.output and "https://" not in failure.output
     )
+
+
+def test_hetzner_starter_model_diagnostics(
+    ready_machine, model_target, simulated_agent
+):
+    from model_checks import check_model_diagnostics
+
+    record, _ = ready_machine
+    check_model_diagnostics(record, lambda: runner.invoke(app, model_target))

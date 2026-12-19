@@ -234,6 +234,16 @@ Use `asb machine ls --ids` for names and stable IDs without contacting either pr
 
 Status suggests a machine check or recovery before optional OpenClaw work. If the machine is stopped or unreachable, status explains why gateway health is unknown. If machine checks pass but the installed gateway fails, `doctor` still exits with `1`. The machine keeps its successful readiness result.
 
+After switching providers, use `asb machine status sandbox` to see whether the starter model is still running. For example, a healthy local service can remain available while the default agent uses another model.
+
+```text
+   Local model   asb-local/lfm1200 · installed · service healthy · not selected
+```
+
+Status and doctor check the owned listener, the service health endpoint and the loaded model. They never start the machine or send a prompt. Installation checks the gateway route with a short inference request. Only an actual conversation exercises the agent’s workspace and tools.
+
+After machine and gateway checks pass, `asb machine doctor sandbox` skips an absent, unselected model and passes a healthy installation. It exits with `1` for a selected model that is missing or broken, or if it cannot verify model state. An incomplete or broken installation that the default agent no longer selects produces a warning and exit `0`. Use the printed command to repair it or remove an unused installation. The model check never changes saved setup or the last machine readiness result.
+
 A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
 If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
@@ -271,6 +281,11 @@ asb machine --project /path/to/project status sandbox --json
 | `setup_detail` | Recorded setup progress or the last issue. Docker returns `null` at both `baseline` and `ready`. Use `setup_step` to distinguish them. |
 | `readiness` | Last check result: `ready`, `failed`, or `unknown`. Independent of live provider state and later setup errors. |
 | `openclaw` | `installed` is true, false for confirmed absence, or null if unknown. `version` is the installed release or null. `gateway` is `healthy`, `unhealthy`, or `unknown`. `detail` explains the result. |
+| `local_model.id` | The managed OpenClaw model ID, `asb-local/lfm1200`, even when absent. |
+| `local_model.installation` | `installed`, `partial` for incomplete files or activation, `absent` or `unknown`. |
+| `local_model.service` | `healthy`, `unhealthy`, `absent` or `unknown`. |
+| `local_model.selected` | Whether the default agent selects this model, including an agent override. Boolean or `null` if unknown. |
+| `local_model.detail` | Explains an unverified check. Empty for known states. |
 | `checked_at` | ISO timestamp of the last readiness check. `null` means no check has run and `readiness` is `unknown`. |
 
 Status exits with `0` on success, including stopped containers, incomplete setup, and failed last checks. Unknown or unmanaged selectors, missing containers, ownership mismatches, and other machine errors exit with `1`. Errors go to stderr and leave stdout empty, including with `--json`. Command usage errors exit with `2`.
