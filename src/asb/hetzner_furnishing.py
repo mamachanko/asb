@@ -17,13 +17,13 @@ ReleaseAsset = tuple[str, str, str, tuple[str, str], tuple[str, str]]
 _ASSETS = {
     "nvim": (
         # renovate: datasource=github-releases depName=neovim/neovim
-        "0.12.6",
-        "neovim/neovim/releases/download/v0.12.6/nvim-linux-{arch}.tar.gz",
+        "0.13.0",
+        "neovim/neovim/releases/download/v0.13.0/nvim-linux-{arch}.tar.gz",
         "bin/nvim",
         ("x86_64", "arm64"),
         (
-            "474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87",
-            "8f1f64a0bdb97247034038c3823c6cbad5bdf9ecd5751b85494b71c3ee04c815",
+            "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0",
+            "2b7008f7f7dbf794b5d9e9a21422d629b4e46df98954b67eca1e0700c21f98b8",
         ),
     ),
     "tree-sitter": (
