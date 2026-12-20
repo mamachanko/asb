@@ -14,7 +14,7 @@ The Bash aliases, direnv and Worktrunk hooks, and tmux defaults are maintained i
 
 | Release | Version |
 | --- | --- |
-| [Neovim](https://github.com/neovim/neovim/releases/tag/v0.12.6) | 0.12.6 |
+| [Neovim](https://github.com/neovim/neovim/releases/tag/v0.13.0) | 0.13.0 |
 | [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.26.9) | 0.26.9 |
 | [Mike Farah's yq](https://github.com/mikefarah/yq/releases/tag/v4.52.2) | 4.52.2 |
 | [Worktrunk](https://github.com/max-sixty/worktrunk/releases/tag/v0.83.0) | 0.83.0 |
