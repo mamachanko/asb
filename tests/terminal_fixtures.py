@@ -299,7 +299,8 @@ def status_inventory(tmp_path, subprocess_cloud):
         record.path.write_text(json.dumps(persisted))
     docker_bin = tmp_path / "docker"
     fixture = Path(__file__).parent / "fixtures" / "docker_status.py"
-    docker_bin.write_text(f"#!{sys.executable}\n" + fixture.read_text())
+    # The Docker stub doesn't need the Hetzner sitecustomize hooks on every call.
+    docker_bin.write_text(f"#!{sys.executable} -S\n" + fixture.read_text())
     docker_bin.chmod(0o700)
     docker_state = {
         "Id": docker.provider_id,
