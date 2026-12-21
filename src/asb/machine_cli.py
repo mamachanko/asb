@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import sys
 from collections.abc import Callable, Iterator
@@ -1010,6 +1011,12 @@ def _choose_access(
     return record
 
 
+def _confirm_text_deletion(question: str) -> bool:
+    if os.name == "posix" and sys.stdin.isatty():
+        clear_screen_input(sys.stdin.fileno())
+    return typer.confirm(question, default=False)
+
+
 def _delete_hetzner(
     inventory: Inventory,
     deletion: HetznerDeletionPlan,
@@ -1042,9 +1049,8 @@ def _delete_hetzner(
         typer.echo(f"To delete, run {recovery_command(deletion, 'delete', '--yes')}")
         return
     action = "Permanently delete" if deletion.requires_destroy else "Finish cleanup for"
-    if not yes and not typer.confirm(
-        f"{action} {deletion.name} ({deletion.machine_id}) on Hetzner Cloud?",
-        default=False,
+    if not yes and not _confirm_text_deletion(
+        f"{action} {deletion.name} ({deletion.machine_id}) on Hetzner Cloud?"
     ):
         return "Cancelled."
     return _apply_deletion(inventory, deletion)
@@ -1381,10 +1387,9 @@ def _review_deletion(
         command = recovery_command(deletion, "delete", "--yes")
         typer.echo(f"To delete, run {command}")
         return
-    if not yes and not typer.confirm(
+    if not yes and not _confirm_text_deletion(
         f"{action} {deletion.name} ({deletion.machine_id}), "
-        f"Docker container {deletion.native_id} on {deletion.target.context}?",
-        default=False,
+        f"Docker container {deletion.native_id} on {deletion.target.context}?"
     ):
         return "Cancelled."
     return _apply_deletion(inventory, deletion)
