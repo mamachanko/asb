@@ -94,13 +94,12 @@ def _click(fd: int, x: int, y: int) -> Click | None:
     return None
 
 
+def has_posix_terminal() -> bool:
+    return os.name == "posix" and sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def supports_interactive_screen() -> bool:
-    return (
-        os.name == "posix"
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-        and os.environ.get("TERM") != "dumb"
-    )
+    return has_posix_terminal() and os.environ.get("TERM") != "dumb"
 
 
 def _read_paste(fd: int) -> TypedText | None:
