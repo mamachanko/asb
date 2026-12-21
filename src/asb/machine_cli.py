@@ -1314,19 +1314,15 @@ def _delete(
                 f"ASB machine {selector} is already absent from {inventory_path}."
             )
             return
-        try:
-            result = _review_deletion(
-                inventory,
-                screen,
-                fd,
-                deletion,
-                plan=plan,
-                yes=yes,
-                can_go_back=chosen is not None,
-            )
-        except BackToMenu:
-            typer.echo("Cancelled.")
-            raise
+        result = _review_deletion(
+            inventory,
+            screen,
+            fd,
+            deletion,
+            plan=plan,
+            yes=yes,
+            can_go_back=chosen is not None,
+        )
         if result:
             typer.echo(result)
 
@@ -1350,6 +1346,7 @@ def _review_deletion(
                 screen.close()
                 if approved is None and can_go_back:
                     raise _BackToMachinePicker
+                typer.echo("Cancelled.")
                 raise BackToMenu
             draw_frame(
                 Console(),
