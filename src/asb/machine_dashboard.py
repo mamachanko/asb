@@ -604,6 +604,9 @@ def show_dashboard(
                 notice = "Cancelled." if not exit.exit_code else None
             if notice is None and not return_to_menu("Dashboard"):
                 raise ExitMenu
+            if action == "delete" and notice and supports_interactive_screen():
+                typer.echo(notice)
+                notice = ""
             dashboard.reload()
             dashboard.notice = notice or ""
         if dashboard.notice:

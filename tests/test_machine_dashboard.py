@@ -103,17 +103,22 @@ def test_dashboard_reviews_every_delete_and_clears_an_obsolete_filter(status_inv
         terminal.click("Review deletion")
         terminal.wait_for("▸ Cancel", "bind-mounted", frame=True)
         terminal.send(b"\r")
-        terminal.wait_for(
-            "Cancelled.", "Filter: stopped", "▸ Open agent shell", frame=True
-        )
+        terminal.wait_for("Cancelled.")
+        terminal.wait_for("Filter: stopped", "▸ Open agent shell", frame=True)
         assert docker.path.exists()
         terminal.click("Review deletion")
         terminal.wait_for("▸ Cancel", "bind-mounted", frame=True)
-        terminal.send(b"\t\r")
-        terminal.wait_for("Deleted stopped.", "Pending allocation", frame=True)
+        terminal.send(b"\t")
+        terminal.wait_for("▸ Delete", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Deleted stopped.")
+        terminal.wait_for("Pending allocation", frame=True)
         assert not docker.path.exists()
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert terminal.scrollback().count("Cancelled.") == 1
+        assert terminal.scrollback().count("Deleted stopped.") == 1
     assert (cloud.parent / "provider-requests").read_text().count("container rm") == 1
 
 
@@ -183,8 +188,11 @@ def test_dashboard_delete_ignores_new_readiness_results(status_inventory):
         terminal.click("Review deletion")
         terminal.wait_for("▸ Cancel", "bind-mounted", frame=True, timeout=3)
         update_readiness(docker, "ready", checked_at="2026-01-01T10:01:00+00:00")
-        terminal.send(b"\t\r")
-        terminal.wait_for("Deleted stopped.", "Pending allocation", frame=True)
+        terminal.send(b"\t")
+        terminal.wait_for("▸ Delete", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Deleted stopped.")
+        terminal.wait_for("Pending allocation", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
     assert not docker.path.exists()
