@@ -27,7 +27,18 @@ From a checkout, run `uv sync --locked` once to install the dependencies. Then r
 
 Try **Create a machine**. Choose Docker or Hetzner, edit the name with Esc, and confirm the review. Offers, SSH keys, location and setup checks are simulated. No charges apply. At the ready screen, press Enter to try `whoami`, `pwd`, `hostname` and `exit` in the simulated shell, or Esc to finish. From Home, choose **Manage machines** to revisit a machine.
 
-The demo uses a temporary inventory and discards it on exit. It ignores your credentials and blocks external commands and network requests. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
+Open **Manage machines** or run `./scripts/demo m` to explore four examples.
+
+| Machine | Try this |
+| --- | --- |
+| `workbench` | Check the status of a ready Docker machine, then install OpenClaw and choose a release. |
+| `sleepy` | Open an agent shell. Decline the start prompt, then try again and approve it. |
+| `unfinished` | Resume Docker setup from the dashboard or run `./scripts/demo resume` in a fresh session. |
+| `lab` | Read the Hetzner machine’s gateway logs, restore the gateway at its installed release and check the logs again. |
+
+You can also review and confirm deletion. Changes affect only the temporary inventory. Exit and restart the demo to reset all four examples.
+
+The demo ignores your credentials. Codex sign-in, external apps, downloads and network requests are disabled. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
 
 ## Create and enter a machine
 
@@ -63,6 +74,8 @@ The interactive guide checks for the Hetzner token and OpenTofu when you choose 
 ASB uses the `IdentityAgent` that OpenSSH resolves for the machine name, including a configured 1Password SSH agent. If OpenSSH leaves `IdentityAgent` unset, ASB uses the current `SSH_AUTH_SOCK`. When the agent offers several keys, use the arrow keys and Enter or click a row to select one by its label and fingerprint. If no agent key is available, ASB uses `~/.ssh/id_ed25519.pub`. Pass `--ssh-key PATH` to use a specific public key file with its matching private key beside it or loaded in your default SSH agent.
 
 In a terminal, choose Hetzner in the create guide or run `asb machine create --backend hetzner --name sandbox`. Press Enter for the recommended offer, or browse with the arrow keys. Press **A** for all offers, **S** to cycle the sort and **R** to refresh. Capacity bars use a logarithmic scale across visible offers. The review shows the name, Ubuntu image, capacity, SSH key fingerprint, and monthly estimate with applicable VAT. Public IPv4 and IPv6 are enabled by default. Use `--no-public-ipv4` or `--no-public-ipv6` to omit one family. The firewall opens TCP port 22 on the selected families.
+
+The runtime and name stay above the offer list. Choosing an offer for review adds the server type and location. **Esc** removes the choice you’re revisiting. After confirmation, setup keeps the accepted choices and verified steps in scrollback. Resuming shows the saved server type and location again.
 
 On **Review machine**, check the estimate and choose **Create machine** to authorize the charge. Press **Esc** to revisit the SSH key picker, or the offer if the key was supplied or there was only one. Choose **Change offer** to go straight to offers. ASB keeps an available offer highlighted and remembers the chosen agent key for the same machine name. Changing backends clears the Hetzner choices. Release Enter and wait for a fresh confirmation after each review or resize. If the offer changes, select and review the current offer. Redirected input or output gives a read-only preview. For a preview, supply `--backend hetzner --name sandbox` and set `HCLOUD_TOKEN`. A read-only token is sufficient.
 

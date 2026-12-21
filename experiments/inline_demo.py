@@ -5,14 +5,16 @@ import os
 import sys
 import time
 from contextlib import chdir
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from asb import machine, theme
-from asb.hetzner import Offer
+from asb.hetzner import Offer, PublicNetwork
 from asb.machine import Inventory, MachineRecord, ReadinessCheck
+from asb.openclaw import OpenClawStatus
 from asb.ssh_identity import OperatorKey
 
 DOCKER = machine.DockerTarget("demo", "demo-engine", "unix:///demo.sock")
@@ -73,6 +75,16 @@ def demo_heading(title):
 class Demo:
     def __init__(self, root):
         self.inventory = Inventory(root)
+        self.gateways = {}
+        self.stopped = set()
+
+        lab = self.create("lab", offer=OFFERS[1], network=PublicNetwork())
+        self.gateways[lab.id] = OpenClawStatus(
+            True, "2026.11.12", "unhealthy", "Gateway stopped"
+        )
+        self.create("workbench")
+        self.stopped.add(self.create("sleepy").id)
+        self.create("unfinished", ready=False)
 
     def create(self, name, progress=None, *, offer=None, network=None, ready=True):
         def make_record(uid, inventory_id):
@@ -161,9 +173,19 @@ class Demo:
         return record
 
     def power(self, record):
-        return "running"
+        return "exited" if record.id in self.stopped else "running"
 
-    def shell(self, record, *, admin, handoff, **kwargs):
+    def start(self, record):
+        self.stopped.discard(record.id)
+
+    def require_running(self, record, start):
+        if start:
+            self.start(record)
+        elif record.id in self.stopped:
+            raise machine.ContainerStopped(record.name)
+
+    def shell(self, record, *, admin, handoff, start, **kwargs):
+        self.require_running(record, start)
         if handoff:
             handoff()
         user = "admin" if admin else "agent"
@@ -185,9 +207,11 @@ class Demo:
                 )
 
     def gateway(self, record, state="running"):
-        from asb.openclaw import OpenClawStatus
-
-        return OpenClawStatus(False, None, "absent", "Not installed")
+        if state != "running" or not record.setup_complete:
+            return OpenClawStatus(None, None, "unknown", "Guest unavailable.")
+        return self.gateways.get(
+            record.id, OpenClawStatus(False, None, "absent", "Not installed")
+        )
 
     def visit(self, record):
         from asb.hetzner_visit import HetznerVisit
@@ -205,6 +229,72 @@ class Demo:
             openclaw=runtime,
         )
 
+    def diagnose(self, _inventory, record, **kwargs):
+        power = self.power(record)
+        ready = record.setup_complete and power == "running"
+        detail = power if record.setup_complete else "Setup unfinished"
+        check = ReadinessCheck("Agent environment", ready, detail)
+        if not ready:
+            return machine.MachineDiagnosis((check,), False)
+        runtime = self.gateway(record)
+        gateway = runtime.check()
+        return machine.MachineDiagnosis(
+            (check, gateway), gateway.passed is not False, openclaw=runtime
+        )
+
+    def install(self, record, state, version, progress, **kwargs):
+        for stage in (
+            "Checking the OpenClaw runtime"
+            if state.version
+            else "Installing the OpenClaw runtime",
+            "Starting the OpenClaw gateway",
+            "Verifying the OpenClaw gateway",
+        ):
+            progress.step(stage)
+            time.sleep(0.35)
+            progress.complete(stage)
+        detail = f"OpenClaw {version} · agent · loopback port 18789 · enabled at boot"
+        self.gateways[record.id] = OpenClawStatus(True, version, "healthy", detail)
+        return self.gateways[record.id].check()
+
+    def logs(self, record, *, connected, start, **kwargs):
+        self.require_running(record, start)
+        if connected:
+            connected()
+        status = self.gateway(record, self.power(record))
+        print(f"Demo logs · {record.name}")
+        print(status.detail)
+        if status.gateway == "healthy":
+            print("Gateway listening on 127.0.0.1:18789\nHealth check passed")
+        return 0
+
+    def plan(self, inventory, record):
+        from asb.hetzner_delete import HetznerDeletionPlan
+
+        args = (inventory.root, record.id, record.name, record.inventory_id)
+        if record.hetzner:
+            return HetznerDeletionPlan(
+                *args,
+                inventory.root / ".asb" / "hetzner" / record.id,
+                record.provider_id,
+                record.hetzner.firewall_id,
+                "running",
+                True,
+                (),
+            )
+        return machine.DeletionPlan(
+            *args, DOCKER, record.provider_id, record.provider_id, self.power(record)
+        )
+
+    def delete(self, _inventory, plan):
+        from asb.deletion_approval import approved_record, verify_impact
+
+        with approved_record(self.inventory, plan) as record:
+            verify_impact(plan, self.plan(self.inventory, record))
+            record.path.unlink()
+            self.gateways.pop(record.id, None)
+            self.stopped.discard(record.id)
+
     def bind(self):
         # Only the standalone demo process imports the CLI with these providers.
         theme.heading = demo_heading
@@ -219,8 +309,10 @@ class Demo:
         )
         from asb.create_runtime import HetznerPreparation
         from asb.ip_location import IpLocation
+        from asb.local_model import LocalModelStatus
 
         machine_cli.preflight_hetzner = lambda **kw: HetznerPreparation("demo", OFFERS)
+        hetzner_cli._BILLING_NOTICE = "Offline simulation · No charges"
         hetzner_cli.load_catalog = lambda token: OFFERS
         hetzner_cli._operator_keys = lambda name, path: [KEY]
         hetzner_picker.lookup_ip_location = lambda: IpLocation(
@@ -235,21 +327,53 @@ class Demo:
         machine_cli.create_machine = lambda inv, name, target, progress: self.create(
             name, progress
         )
+        machine_cli.resume_machine = lambda inv, record, progress, **kw: self.setup(
+            record, progress
+        )
         machine_cli.verify_hetzner_login = lambda *a, **kw: None
         machine_cli.machine_shell = self.shell
+        machine_cli.plan_record_deletion = self.plan
+        machine_cli.plan_deletion = lambda inv, uid, **kw: self.plan(
+            inv, inv.resolve(uid, **kw)
+        )
+        machine_cli.delete_machine = self.delete
         machine_dashboard.observe_hetzner_visit = self.visit
         for module in (machine_dashboard, machine_cli, openclaw_cli, openclaw_picker):
             module.observe_machine = self.power
         for module in (machine_dashboard, status_report, openclaw_picker):
             module.gateway_status = self.gateway
 
-        hetzner_cli._BILLING_NOTICE = "Offline simulation · No charges"
+        status_report.observe_status = lambda r: replace(
+            machine.recorded_status(r), state=self.power(r)
+        )
+        machine_cli.model_status = status_report.model_status = lambda *a: (
+            LocalModelStatus("absent", "absent", False)
+        )
+        machine_cli.doctor_machine = self.diagnose
+
+        openclaw_cli.start_for_install = self.start
+        openclaw_cli.openclaw_session = lambda record: record
+        openclaw_cli.inspect_release = lambda record, **kw: (
+            self.gateway(record).recovery
+        )
+        openclaw_cli.recheck_installation = lambda inv, record, expected: (
+            inv.require_unchanged(record)
+        )
+        openclaw_picker.suggested_releases = lambda: (["2026.11.12", "2026.11.8"], None)
+        openclaw_cli.install_openclaw = self.install
+        openclaw_cli.read_logs = self.logs
+        openclaw_cli.connect_codex = lambda *a: (
+            "Codex sign-in is disabled in this demo."
+        )
+        openclaw_cli.show_ui = openclaw_cli.open_tui = unavailable
+        openclaw_cli.guided_local_model = unavailable
         machine_cli.run_machine_command = unavailable
 
 
 def unavailable(*args, **kwargs):
-    print("External apps, downloads and sign-in are disabled in this demo.")
-    return 1
+    raise machine.MachineError(
+        "External apps, downloads and sign-in are disabled in this demo."
+    )
 
 
 def main():

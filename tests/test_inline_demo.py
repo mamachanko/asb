@@ -28,9 +28,22 @@ def demo(root, *args):
         SSH_AUTH_SOCK=str(root / "never-use-this"),
         DOCKER_HOST="never-use-this",
         HCLOUD_TOKEN="never-use-this",
+        CODEX_HOME=str(root / "never-use-this"),
+        OPENAI_API_KEY="never-use-this",
         NO_COLOR="1",
     )
-    for name in ("docker", "tofu", "ssh", "ssh-add", "ssh-keygen", "curl"):
+    for name in (
+        "docker",
+        "tofu",
+        "ssh",
+        "ssh-add",
+        "ssh-keygen",
+        "curl",
+        "codex",
+        "npm",
+        "open",
+        "openclaw",
+    ):
         provider = root / name
         provider.write_text(f"#!/bin/sh\necho called > '{root}/provider-call'\n")
         provider.chmod(0o700)
@@ -129,3 +142,146 @@ def test_demo_creates_an_isolated_machine_and_uses_a_simulated_shell(tmp_path):
         tty.wait_for("▸ Manage machines", frame=True)
         tty.send(ESC)
     assert (inventory / "existing.json").read_text() == "leave intact"
+
+
+def test_demo_resumes_unfinished_setup(tmp_path):
+    with demo(tmp_path) as tty:
+        tty.wait_for("demo  /  Home", frame=True)
+        tty.send(DOWN * 2 + b"\r")
+        tty.wait_for("Last verified", "unfinished", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("unfinished is ready", "[Esc] Finish", frame=True)
+        tty.send(ESC)
+        tty.wait_for("[Enter] Home")
+        tty.send(b"\r")
+        tty.wait_for("▸ Resume machine setup", frame=True)
+        tty.send(DOWN + b"\r")
+        tty.wait_for("Check again", "unfinished", frame=True)
+        tty.send(b"unfinished")
+        tty.wait_for("Filter: unfinished", "Install OpenClaw", frame=True)
+        tty.send(ESC)
+        tty.wait_for("4 machines", "unfinished", "Completed", frame=True)
+        tty.send(ESC)
+        tty.wait_for("▸ Manage machines", frame=True)
+        tty.send(ESC)
+
+
+def test_demo_installs_openclaw(tmp_path):
+    with demo(tmp_path) as tty:
+        tty.wait_for("demo  /  Home", frame=True)
+        tty.send(DOWN * 4 + b"\r")
+        tty.wait_for("Install OpenClaw", "workbench", frame=True)
+        tty.send(b"workbench\r")
+        tty.wait_for("Latest stable", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Starting the OpenClaw gateway", frame=True)
+        tty.wait_for(
+            "OpenClaw gateway is ready",
+            "Codex sign-in is disabled in this demo.",
+            frame=True,
+        )
+        tty.send(DOWN * 4 + b"\r")
+        tty.wait_for("downloads and sign-in are disabled", "[Enter] Home")
+        tty.send(ESC)
+
+
+def test_demo_recovers_the_installed_release_and_reads_logs(tmp_path):
+    with demo(tmp_path) as tty:
+        tty.wait_for("demo  /  Home", frame=True)
+        tty.send(DOWN * 5 + b"\r")
+        tty.wait_for("lab", "Restore gateway · 2026.11.12", frame=True)
+        tty.send(b"lab\r")
+        tty.wait_for("OpenClaw gateway is ready", "2026.11.12", frame=True)
+        tty.send(ESC)
+        tty.wait_for("[Enter] Home")
+        tty.send(b"\r")
+        tty.wait_for("▸ Recover OpenClaw", frame=True)
+        tty.send(DOWN + b"\r")
+        tty.wait_for("OpenClaw logs", "lab", frame=True)
+        start = len(tty.output)
+        tty.send(b"lab\r")
+        tty.wait_for(
+            "Demo logs · lab", "Health check passed", "[Enter] Home", from_byte=start
+        )
+        tty.send(ESC)
+
+
+def test_demo_starts_only_after_consent_and_reports_the_new_state(tmp_path):
+    with demo(tmp_path, "m") as tty:
+        tty.wait_for("4 machines", "sleepy", frame=True)
+        tty.send(b"sleepy")
+        tty.wait_for("Filter: sleepy", "Stopped", "Start and inspect", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Start sleepy and open a shell?", "▸ Cancel", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Stopped", "▸ Open agent shell", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Start sleepy and open a shell?", "▸ Cancel", frame=True)
+        tty.send(b"\x1b[A\r")
+        tty.wait_for("Simulated shell", "agent@sleepy")
+        tty.send(b"exit\n")
+        tty.wait_for("Disconnected", "Running", "Install OpenClaw", frame=True)
+        tty.send(b"\t" * 6 + b"\r")
+        tty.wait_for("Machine status", "Last readiness check", "[Enter] Dashboard")
+        tty.send(b"\r")
+        tty.wait_for("Filter: sleepy", "Running", "▸ Open agent shell", frame=True)
+        start = len(tty.output)
+        tty.send(b"\t" * 7 + b"\r")
+        tty.wait_for(
+            "Readiness checks for sleepy",
+            "PASS",
+            "sleepy is ready.",
+            "[Enter] Dashboard",
+            from_byte=start,
+        )
+        tty.send(ESC)
+
+
+def test_demo_deletion_resets_on_restart(tmp_path):
+    inventory = tmp_path / ".asb" / "machines"
+    inventory.mkdir(parents=True)
+    (inventory / "existing.json").write_text("leave intact")
+    with demo(tmp_path) as tty:
+        tty.wait_for("demo  /  Home", frame=True)
+        tty.send(DOWN * 8 + b"\r")
+        tty.wait_for("Select a machine to delete", frame=True)
+        tty.send(b"lab\r")
+        tty.wait_for("Review deletion", "▸ Cancel", frame=True)
+        tty.send(b"\t\r")
+        tty.wait_for("Deleted lab.", "[Enter] Home")
+        tty.send(b"\r")
+        tty.wait_for("▸ Review deletion", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Filter: lab", "No matching machines.", frame=True)
+        tty.send(ESC)
+        choices = tty.wait_for("Select a machine to delete", "workbench", frame=True)
+        assert "lab" not in choices
+        tty.send(b"workbench\r")
+        tty.wait_for("Review deletion", "▸ Cancel", "bind-mounted", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("▸ Review deletion", frame=True)
+        tty.send(ESC)
+    with demo(tmp_path, "m") as tty:
+        tty.wait_for("lab", "Restore gateway", frame=True)
+        tty.send(ESC)
+    assert (inventory / "existing.json").read_text() == "leave intact"
+
+
+def test_demo_blocks_sign_in_and_external_apps(tmp_path):
+    with demo(tmp_path, "m") as tty:
+        for index, label in enumerate(
+            ("Sign in to Codex", "Open terminal UI", "Open web UI"), start=2
+        ):
+            tty.wait_for("▸ Open agent shell", label, frame=True)
+            tty.send(b"\t" * index)
+            tty.wait_for(f"▸ {label}", frame=True)
+            start = len(tty.output)
+            tty.send(b"\r")
+            tty.wait_for(
+                "External apps, downloads and sign-in are disabled",
+                "[Enter] Dashboard",
+                from_byte=start,
+            )
+            tty.send(b"\r")
+        tty.wait_for("▸ Open agent shell", frame=True)
+        tty.send(ESC)

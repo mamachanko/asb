@@ -145,6 +145,56 @@ def test_back_from_docker_review_keeps_the_name_and_runtime(tmp_path, create_ter
     assert not (tmp_path / ".asb").exists()
 
 
+def test_switch_from_hetzner_to_docker_keeps_only_the_name(tmp_path, subprocess_cloud):
+    asb, cloud = subprocess_cloud
+    before = cloud.read_bytes()
+    _docker(tmp_path)
+    asb.environment.pop("DOCKER_HOST")
+    with asb.dashboard(
+        "create", width=80, height=18, prior_output=b"previous command\n"
+    ) as terminal:
+        terminal.wait_for("Where should this machine run?", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"workbench\r")
+        offers = terminal.wait_for("Choose an offer", "11.80 USD", frame=True)
+        trail = "\u203a  Hetzner Cloud  \u203a  workbench"
+        assert trail in offers
+        terminal.send(b"\r")
+        review = terminal.wait_for("Review machine", "11.80 USD/month", frame=True)
+        assert f"{trail}  \u203a  cx33 · Falkenstein (fsn1)" in review
+        terminal.send(b"\x1b")
+        terminal.wait_for("Choose an offer", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Machine name", "workbench", frame=True)
+        terminal.send(b"revised\r")
+        terminal.wait_for("Choose an offer", "revised", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Machine name", "revised", frame=True)
+        terminal.send(b"\x1b")
+        runtimes = terminal.wait_for("Where should this machine run?", frame=True)
+        assert "\u203a" not in runtimes
+        terminal.click("Docker · container")
+        terminal.wait_for("Machine name", "revised", frame=True)
+        terminal.send(b"\r")
+        docker = terminal.wait_for("Review Docker machine", frame=True)
+        assert (
+            "\u203a  Runtime   Docker" in docker
+            and "\u203a  Name      revised" in docker
+        )
+        assert "Hetzner" not in docker and "cx33" not in docker
+        terminal.click("Cancel")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert terminal.scrollback().strip().splitlines() == [
+            "previous command",
+            "Cancelled.",
+        ]
+    assert cloud.read_bytes() == before
+    assert not (tmp_path / ".asb").exists()
+
+
 def test_resize_preserves_docker_review_before_choices(create_terminal, tmp_path):
     create, binaries = create_terminal
     _docker(binaries)
