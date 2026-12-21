@@ -603,6 +603,7 @@ def show_dashboard(
                 notice = None
             except BackToMenu:
                 # The command already reported the cancellation.
+                dashboard.reload()
                 dashboard.notice = ""
                 continue
             except typer.Exit as exit:
