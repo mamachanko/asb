@@ -23,6 +23,10 @@ class BackToMenu(typer.Exit):
     """Return to a calling menu, or exit a direct command successfully."""
 
 
+class ExitMenu(typer.Exit):
+    """Leave all calling menus after choosing Exit on a report."""
+
+
 def _choose(title: str, tasks: tuple[Task, ...], selected: int) -> int | None:
     if supports_interactive_screen():
         return choose_menu(
@@ -58,6 +62,8 @@ def run_tasks(title: str, tasks: tuple[Task, ...]) -> None:
             tasks[choice].run()
         except BackToMenu:
             continue
+        except ExitMenu:
+            raise
         except typer.Exit as exit:
             if exit.exit_code == 130:
                 raise

@@ -233,9 +233,11 @@ inside the selected container. Its access is scoped to the container.
 
 ## Inspect a machine
 
-Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓, or click its row. Use Tab and Enter or click an action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
+Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓ and use Tab and Enter to run an action. With `ASB_MOUSE=1`, you can also click a row or action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
 
-For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, or **Sign in to Codex** on a furnished machine. After an inline report, press Enter to return or Esc to exit. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
+For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, or **Sign in to Codex** on a furnished machine.
+
+Status, readiness reports and requested gateway logs stay in terminal scrollback. Press Enter to return to the same machine and filter, or Esc to exit to the shell even when you started from Home. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
 
 ASB rechecks the selected machine before acting. Starting a stopped machine needs separate consent. **Review deletion** always opens the ordinary review with Cancel selected. After deletion ASB refreshes the list, clears a filter with no remaining matches and exits when the inventory is empty.
 
