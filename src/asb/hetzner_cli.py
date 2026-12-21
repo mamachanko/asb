@@ -30,6 +30,7 @@ from asb.hetzner_provision import (
 )
 from asb.machine import (
     HETZNER_IMAGE,
+    HetznerAllocation,
     Inventory,
     MachineError,
     MachineRecord,
@@ -51,6 +52,7 @@ from asb.terminal_ui import (
     output_size,
     read_event,
     read_frame_event,
+    set_choices,
     supports_interactive_screen,
 )
 from asb.theme import (
@@ -71,9 +73,13 @@ _REVIEW_QUIET_SECONDS = 1.0
 _BILLING_NOTICE = "Hetzner bills the project that issued HCLOUD_TOKEN."
 
 
-def _location(offer: Offer) -> str:
+def _location(offer: Offer | HetznerAllocation) -> str:
     city = location_name(offer.location)
     return f"{city} ({offer.location})" if city != offer.location else city
+
+
+def offer_label(offer: Offer | HetznerAllocation) -> str:
+    return f"{offer.server_type} · {_location(offer)}"
 
 
 def _select_text_offer(
@@ -409,7 +415,7 @@ def _review_frame(
     machine = Text.assemble(
         (name, f"bold {INK}"),
         (" · ", EDGE),
-        (f"{offer.server_type} · {_location(offer)}", f"bold {INFO}"),
+        (offer_label(offer), f"bold {INFO}"),
     )
     capacity = Text(
         f"{offer.architecture} · {offer.cores} vCPU · {offer.memory_gb:g} GB RAM"
@@ -497,6 +503,8 @@ def _review_frame(
             ]
         )
         return lines[: max(1, height - 1)], [], False
+    # Give a compact choice list priority over decorative blank rows.
+    spare -= 1
     for index, group in enumerate(groups):
         if spare >= (3, 1, 2)[index]:
             lines.append(Text())
@@ -696,6 +704,7 @@ def create_hetzner(
             can_go_back=can_go_back,
         )
     while True:
+        set_choices(runtime="Hetzner Cloud", name=name)
         offer = (
             picker.pick()
             if picker is not None
@@ -704,6 +713,11 @@ def create_hetzner(
         if offer is None:
             return None
         notice = ""
+        set_choices(
+            runtime="Hetzner Cloud",
+            name=name,
+            offer=offer_label(offer),
+        )
         key = _review_with_key(inventory, name, offer, network, ssh_key, choices)
         if key is None:
             selected = offer

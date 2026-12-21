@@ -182,17 +182,30 @@ def terminal(tmp_path, request):
         assert not (tmp_path / ".asb").exists()
 
 
-@pytest.mark.parametrize("terminal", [{"prompt_name": True}], indirect=True)
+@pytest.mark.parametrize(
+    "terminal", [{"prompt_name": True, "size": (118, 30)}], indirect=True
+)
 def test_back_skips_supplied_key_and_keeps_eligible_offer(terminal):
     terminal.wait_for("Machine name", frame=True)
     terminal.send(b"workbench\r")
-    terminal.wait_for("Monthly incl. public IPs", frame=True)
-    terminal.send(b"\x1b[A\r")
-    terminal.wait_for("Review machine", "ccx13", "10.00 EUR/month", frame=True)
+    picker = terminal.wait_for("Monthly incl. public IPs", frame=True)
+    assert (
+        "\u203a  Runtime   Hetzner Cloud" in picker
+        and "\u203a  Name      workbench" in picker
+    )
+    terminal.click("Name      workbench")
+    terminal.send(b"\x1b[A")
+    browsing = terminal.wait_for("▸ ccx13", frame=True)
+    assert "\u203a  Offer" not in browsing
+    terminal.send(b"\r")
+    review = terminal.wait_for("Review machine", "10.00 EUR/month", frame=True)
+    assert "\u203a  Offer     ccx13 · Falkenstein (fsn1)" in review
     terminal.send(b"\x1b")
-    terminal.wait_for("▸ ccx13", "[Esc] Back", frame=True)
+    returned = terminal.wait_for("▸ ccx13", "[Esc] Back", frame=True)
+    assert "\u203a  Name      workbench" in returned and "\u203a  Offer" not in returned
     terminal.click("[Esc] Back")
-    terminal.wait_for("Machine name", "workbench", frame=True)
+    editing = terminal.wait_for("Machine name", "workbench", frame=True)
+    assert "\u203a  Name" not in editing and "\u203a  Offer" not in editing
     terminal.send(b"\r")
     terminal.wait_for("▸ ccx13", frame=True)
     terminal.click("Review")
@@ -336,7 +349,9 @@ def test_mouse_browses_the_full_catalog_and_carries_offer_into_review(terminal):
 
 
 @pytest.mark.parametrize(
-    "terminal", [{"ip_overlay": "success", "size": (118, 16)}], indirect=True
+    "terminal",
+    [{"ip_overlay": "success", "size": (118, height)} for height in (16, 30)],
+    indirect=True,
 )
 def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
     terminal.wait_for("Your location is off", frame=True)
@@ -422,6 +437,9 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
         frame=True,
     )
     assert "▸ ccx13" in repriced.splitlines()[selected_row]
+    assert "\u203a  Offer" not in repriced
+    if os.get_terminal_size(terminal.master).lines == 30:
+        assert "\u203a  Name      sandbox" in repriced
 
     start = len(terminal.output)
     terminal.send(b"\r")
@@ -433,6 +451,7 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
         from_byte=start,
         frame=True,
     )
+    assert not (tmp_path / ".asb").exists()
     mode.write_text("ccx13-sold-out")
     start = len(terminal.output)
     terminal.click("▸ Create machine")
@@ -717,7 +736,7 @@ def test_price_city_arch_and_availability_share_columns(size):
 
 
 @pytest.mark.parametrize("terminal", [{"size": (152, 44)}], indirect=True)
-def test_tall_catalog_retains_map_spacing_and_click_targets(terminal):
+def test_tall_catalog_stays_inline_and_retains_map_and_click_targets(terminal):
     terminal.wait_for("Show all offers", "Sold out", frame=True)
     start = len(terminal.output)
     terminal.send(b"a")
@@ -730,7 +749,10 @@ def test_tall_catalog_retains_map_spacing_and_click_targets(terminal):
     )
     locations = [i for i, line in enumerate(frame.splitlines()) if "EUR/mo" in line]
     assert len(locations) == 9
-    assert locations[-1] - locations[0] >= 24
+    trail, catalog = frame.split("asb  /  Choose an offer")
+    assert "Runtime   Hetzner Cloud" in trail and "Name      sandbox" in trail
+    assert len(trail.splitlines()) <= 3
+    assert len(catalog.splitlines()) <= 24
     start = len(terminal.output)
     terminal.click("ccx63")
     terminal.wait_for("▸ ccx63", "◆ Ashburn · ash", from_byte=start, frame=True)
