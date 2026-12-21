@@ -26,7 +26,7 @@ from asb.create_runtime import (
 )
 from asb.deletion_approval import DeletionImpactChanged, recheck_deletion_target
 from asb.hetzner import PublicNetwork
-from asb.hetzner_cli import HetznerChoices, create_hetzner, show_allocation
+from asb.hetzner_cli import HetznerChoices, create_hetzner, offer_label, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
 from asb.hetzner_guest import (
     SSH_IDENTITY_RECOVERY,
@@ -438,6 +438,17 @@ def _setup_docker(
         return create_machine(inventory, name, target, progress)
 
 
+def _set_resume_choices(record: MachineRecord) -> None:
+    if record.hetzner:
+        set_choices(
+            runtime="Hetzner Cloud",
+            resume=record.name,
+            offer=offer_label(record.hetzner),
+        )
+    else:
+        set_choices(runtime="Docker", resume=record.name)
+
+
 def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
     clear_screen_input(fd)
     console = Console(force_terminal=True)
@@ -446,16 +457,15 @@ def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
     finish = button("[Esc] Finish", False)
     while True:
         size = output_size()
-        lines = [
-            heading(f"{record.name} is ready"),
-            Text(),
-            Text.assemble(
-                ("✓ ", GOOD),
-                "Host ready" if record.backend == "hetzner" else "Container ready",
-            ),
-            Text.assemble(("✓ ", GOOD), "Agent environment ready"),
-            Text(),
-        ]
+        lines = [Text(), heading(f"{record.name} is ready"), Text()]
+        if record.backend == "docker":
+            lines.extend(
+                [
+                    Text.assemble(("✓ ", GOOD), "Container ready"),
+                    Text.assemble(("✓ ", GOOD), "Agent environment ready"),
+                    Text(),
+                ]
+            )
         if size.lines < 9:
             lines = [line for line in lines if line]
         if size.lines < 6:
@@ -752,7 +762,8 @@ def create(
                     typer.echo(f"Resuming setup for {resume}.", err=True)
                 name_to_show = selected.name if selected is not None else resume
                 provider = selected.backend.capitalize() if selected else "Hetzner"
-                set_choices(runtime=provider, resume=name_to_show)
+                if selected is not None:
+                    _set_resume_choices(selected)
                 title = f"Setting up {provider} machine · {name_to_show}"
                 with setup_display(verbose, screen_title=title) as progress:
                     record = resume_machine(
@@ -1911,7 +1922,7 @@ def _dashboard_action(
                 interactive_screen() if visual else nullcontext(),
                 setup_display(False, screen_title=title) as progress,
             ):
-                set_choices(runtime=record.backend.capitalize(), resume=record.name)
+                _set_resume_choices(record)
                 resumed = resume_machine(inventory, record, progress, allow_start=start)
                 if not resumed.setup_complete or assess(resumed).readiness != "ready":
                     raise ProvisionError(

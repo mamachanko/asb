@@ -836,10 +836,10 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         (tmp_path / "allow-apply").touch()
         terminal.wait_for(
             "sandbox is ready",
-            "Agent environment ready",
             "Open agent shell",
             frame=True,
         )
+        assert "✓  Agent environment ready" in terminal.scrollback()
         terminal.send(b"\x1b")
         terminal.wait_for("Host and agent environment verified.")
         assert terminal.process.wait(timeout=5) == 0
@@ -913,12 +913,27 @@ def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
         )
         assert json.loads(cloud_file.read_text())["applies"] == 0
         terminal.click("▸ Create machine")
-        terminal.wait_for(
-            "Host ready", "Agent environment ready", "[Esc] Finish", frame=True
-        )
+        terminal.wait_for("[Enter] Open agent shell", "[Esc] Finish", frame=True)
+        assert terminal.scrollback().count("Agent environment ready") == 1
         terminal.send(b"\x1b")
         terminal.wait_for(f"{name} is ready. Host and agent environment verified.")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        for item in (
+            "\u203a  Runtime   Hetzner Cloud",
+            "\u203a  Name      review-box",
+            "\u203a  Offer     cx33 · Falkenstein (fsn1)",
+            "✓  Creation plan checked",
+            "✓  Server verified on Hetzner",
+            "✓  SSH identity verified",
+            "✓  Host ready",
+            "✓  Agent environment ready",
+            f"{name} is ready.",
+        ):
+            assert history.count(item) == 1, history
+        for transient in ("SHA256:", "id_ed25519", "Ctrl+C", "Finish", "review box"):
+            assert transient not in history
 
     code, stdout, stderr = asb("status", name, "--json")
     assert code == 0, stdout + stderr
@@ -972,12 +987,11 @@ def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
         terminal.send(b"\x1b[A\r")
         frame = terminal.wait_for(
             "sandbox",
-            "Host ready",
-            "Agent environment ready",
             "[Enter] Open agent shell",
             "[Esc] Finish",
             frame=True,
         )
+        assert "✓  Agent environment ready" in terminal.scrollback()
         assert frame.lower().count("finish") == 1
         assert "move" not in frame
         assert b"Server ID" not in terminal.output
@@ -1220,6 +1234,10 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
         terminal.wait_for("Ready for agent shell", "Open agent shell", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        assert "\u203a  Resume    sandbox" in history
+        assert "\u203a  Offer     cx33 · Falkenstein (fsn1)" in history
     assert json.loads(guest.read_text())["commands"].count("keyscan") == 1
     assert json.loads(asb("status", machine_id, "--json")[1])["setup_step"] == "ready"
 
@@ -1416,8 +1434,10 @@ def test_review_single_agent_key_and_resize_do_not_authorize_creation(
         fcntl.ioctl(
             terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 9, 60, 0, 0)
         )
-        terminal.wait_for("Enlarge terminal", frame=True)
+        hidden = terminal.wait_for("Enlarge terminal", frame=True)
+        assert "Create machine" not in hidden
         sleep(1.1)
+        terminal.send(b"\r")
         fcntl.ioctl(
             terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 120, 0, 0)
         )
@@ -1428,6 +1448,8 @@ def test_review_single_agent_key_and_resize_do_not_authorize_creation(
             "Release Enter",
             frame=True,
         )
+        terminal.wait_for("[Enter] Select", frame=True)
+        terminal.click("Offer     cx33")
         terminal.send(b"\t")
         terminal.wait_for("▸ Change offer", frame=True)
         terminal.send(b"\t\r")
@@ -2654,6 +2676,16 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         assert terminal.output.count(b"\r\x1b[?25h") == 1
         assert terminal.process.wait(timeout=5) == 1
 
+        terminal.drain()
+        history = terminal.scrollback()
+        assert "\u203a  Offer     cx33 · Falkenstein (fsn1)" in history
+        assert "✓  Server verified on Hetzner" in history
+        assert "SSH identity verified" not in history
+        assert "Billing: Hetzner allocation is billable" in history
+        assert "Last verified: Hetzner allocation" in history
+        assert f"create --resume {recovery_id(tmp_path)}" in history
+        assert "selected.pub" not in history and "SHA256:" not in history
+
     allocated = cloud_file.read_bytes()
     cloud = json.loads(allocated)
     [server] = cloud["servers"]
@@ -2685,12 +2717,16 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         )
         assert json.loads(guest.read_text())["commands"] == interrupted_commands
         terminal.send(b"\r")
-        terminal.wait_for(
+        setup = terminal.wait_for(
             "Setting up Hetzner machine · sandbox",
             "Server verified on Hetzner",
             "SSH identity verified",
             "Applying Ubuntu security updates",
+            frame=True,
         )
+        assert "\u203a  Runtime   Hetzner Cloud" in setup
+        assert "\u203a  Resume    sandbox" in setup
+        assert "\u203a  Offer     cx33 · Falkenstein (fsn1)" in setup
         assert b"Ubuntu security updates verified" not in terminal.output
         terminal.process.send_signal(signal.SIGINT)
         terminal.wait_for(
@@ -2798,12 +2834,11 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
     with asb.dashboard("create", "--resume", machine_id) as terminal:
         terminal.wait_for(
             "sandbox is ready",
-            "Host ready",
-            "Agent environment ready",
             "Open agent shell",
             "Finish",
             frame=True,
         )
+        assert "✓  Agent environment ready" in terminal.scrollback()
         assert b"Ubuntu security updates verified" in terminal.output
         assert b"Server ID" not in terminal.output
         assert b"\r\x1b[?25h" not in terminal.output
