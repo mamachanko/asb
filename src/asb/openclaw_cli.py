@@ -61,6 +61,7 @@ from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     clear_picker,
     current_screen_fd,
+    has_posix_terminal,
     input_hint,
     interactive_screen,
     preserve_terminal,
@@ -885,7 +886,7 @@ def show_logs(
                 follow=follow,
                 start=start,
                 connected=partial(machine_cli._prepare_terminal_handoff, stop)
-                if stop or machine_cli._terminal()
+                if stop or has_posix_terminal()
                 else None,
                 model=model,
             )
