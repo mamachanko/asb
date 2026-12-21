@@ -160,7 +160,7 @@ def test_demo_resumes_unfinished_setup(tmp_path):
         tty.send(b"unfinished")
         tty.wait_for("Filter: unfinished", "Install OpenClaw", frame=True)
         tty.send(ESC)
-        tty.wait_for("workbench", frame=True)
+        tty.wait_for("4 machines", "unfinished", "Completed", frame=True)
         tty.send(ESC)
         tty.wait_for("▸ Manage machines", frame=True)
         tty.send(ESC)
@@ -208,7 +208,7 @@ def test_demo_recovers_the_installed_release_and_reads_logs(tmp_path):
 
 def test_demo_starts_only_after_consent_and_reports_the_new_state(tmp_path):
     with demo(tmp_path, "m") as tty:
-        tty.wait_for("lab", "sleepy", "unfinished", "workbench", frame=True)
+        tty.wait_for("4 machines", "sleepy", frame=True)
         tty.send(b"sleepy")
         tty.wait_for("Filter: sleepy", "Stopped", "Start and inspect", frame=True)
         tty.send(b"\r")
