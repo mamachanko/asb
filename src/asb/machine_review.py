@@ -13,6 +13,7 @@ from asb.terminal_ui import (
     TypedText,
     clear_screen_input,
     draw_frame,
+    mouse_enabled,
     output_size,
     read_frame_event,
 )
@@ -196,7 +197,12 @@ def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
             rows.extend(
                 [
                     Text(),
-                    Text("Press Enter or click again to confirm.", DANGER)
+                    Text(
+                        "Press Enter or click again to confirm."
+                        if mouse_enabled()
+                        else "Press Enter to confirm.",
+                        DANGER,
+                    )
                     if destructive
                     else Text(
                         "This cannot be undone. Cancel is the safe default.", MUTED

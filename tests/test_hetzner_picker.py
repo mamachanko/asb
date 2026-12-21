@@ -142,6 +142,7 @@ def terminal(tmp_path, request):
         "HCLOUD_TOKEN": "simulated",
         "HCLOUD_PROJECT": "test Hetzner project",
         "TERM": "xterm-256color",
+        "ASB_MOUSE": "1",
         "COLUMNS": str(width),
         "LINES": str(height),
         "NO_COLOR": "1",

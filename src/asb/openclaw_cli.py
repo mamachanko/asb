@@ -59,6 +59,7 @@ from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
 from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
+    clear_picker,
     current_screen_fd,
     interactive_screen,
     preserve_terminal,
@@ -479,6 +480,7 @@ def _install_on(
             label += f" · {record.id}"
     else:
         label = f"{record.name} ({record.backend.capitalize()}, {record.id})"
+    clear_picker()
     typer.echo(f"Target: {label}", err=True)
     progress = None
 

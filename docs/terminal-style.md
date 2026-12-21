@@ -4,6 +4,8 @@ Start with the decision someone can make now. In a picker, show what is selected
 
 ## The frame
 
+Render pickers below the shell prompt in the normal terminal buffer. Nested prompts share one block. Leave the cursor on the line below it, use relative moves for progress updates and erase only the block’s own lines. Keep command shortcuts, reports and outcomes in scrollback. Remove temporary prompts before a handoff or exit.
+
 Use the Rich helpers in [theme.py](../src/asb/theme.py). Keep `asb  /  Task` at the upper left. The title names the task, such as **Choose an offer** or **Review deletion**. Keep the current machine and its location together. Avoid repeating a page title as instructions. Separate sections with a blank row when space permits. Leave the final physical row free to avoid scrolling.
 
 Use terminal cells for alignment and mouse targets. Recompute the visible rows and hit areas on resize. At 80 × 18 the primary action, current selection and cost must fit. Use spare height for more comparisons, a larger map, space between groups or more activity. Keep prices close to names even on a wide terminal. At smaller sizes collapse decoration first. When a decision depends on information that cannot fit, show the resize instruction and keep Esc available. Never enable billing while the estimate is hidden.
@@ -29,7 +31,7 @@ Use the same unboxed layout in root help and public subcommand help. Accent `Usa
 ### Navigation
 
 - Arrows move through rows. Typing replaces the highlighted default name. Left and right move the insertion point.
-- Tab and Shift-Tab move between actions. Enter activates the focused choice. A click uses the displayed row or button bounds. Show keys in brackets, with space before the action.
+- Tab and Shift-Tab move between actions. Enter activates the focused choice. Leave scrolling and selection to the terminal by default. With `ASB_MOUSE=1`, show click hints and use the reported cursor position to map clicks to visible rows and buttons. Ignore clicks when the position is uncertain. Show keys in brackets, with space before the action.
 - Esc backs out of the current choice. At the ready screen it means Finish. Show that shortcut once, on the action itself.
 - Keep ordinary flows quick. A charge requires a fresh confirmation after the entire review appears. Discard carried input. Explain the brief guard in place. If the quote changes, return to review.
 - Deletion starts on Cancel. Tab to Delete and press Enter, or click Delete to focus it and click again to confirm. D opens details. Reset destructive focus on resize. Keep erased and retained items visible together.
@@ -71,7 +73,7 @@ Compact offer excerpt, with illustrative monthly estimates including public IPs,
 
 The star marks the recommendation. Use exact values with independent logarithmic bars for CPU, RAM and disk. Each scale uses the visible offers, so changing the viewport can change bar lengths. Never read a capacity from a bar alone. Keep the city text beside the offer even when the map fits. Location lookup is opt-in. Show the login key source and fingerprint again on review, including when there was only one key.
 
-Keep guided creation in one alternate screen until a shell starts, the user leaves or setup stops. Show verified steps above the active operation. Indent its output and clear that output when the step changes. After an interruption leave the machine name and resume command in scrollback, plus any billing warning. A successful exit leaves a short result. Restore terminal input and cursor state on every exit.
+Keep guided creation in one inline block until a shell starts, the user leaves or setup stops. Show verified steps above the active operation. Indent its output and clear that output when the step changes. After an interruption leave the machine name and resume command in scrollback, plus any billing warning. A successful exit leaves a short result. Restore terminal input and cursor state on every exit.
 
 On return distinguish live provider state, SSH access and the last successful check. An unreachable machine can still be running. Give Retry SSH priority when access fails. Example excerpt from a failed check on a wide dashboard, with the map omitted.
 
@@ -89,4 +91,4 @@ On return distinguish live provider state, SSH access and the last successful ch
 
 ## Verification
 
-Run `./scripts/verify`. For visual review use the simulated provider tests in [test_hetzner_cli.py](../tests/test_hetzner_cli.py) and the offer fixture at 80 × 18 and 152 × 44. Compare preferred and all offers, Tab focus, a withdrawn offer, a long key label, resizing during confirmation, a reboot, unreachable SSH and a cancelled deletion. Exercise both click and keyboard paths. Check redirected output separately. Help, scripts, IDs and JSON must work without entering the alternate screen.
+Run `./scripts/verify`. For visual review use the simulated provider tests in [test_hetzner_cli.py](../tests/test_hetzner_cli.py) and the offer fixture at 80 × 18 and 152 × 44. Compare preferred and all offers, Tab focus, a withdrawn offer, a long key label, resizing during confirmation, a reboot, unreachable SSH and a cancelled deletion. Exercise both click and keyboard paths. Check redirected output separately. Keep help, scripted output, IDs and JSON free of interactive controls.

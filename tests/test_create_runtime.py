@@ -63,6 +63,7 @@ def create_terminal(tmp_path):
             "PATH": str(binaries),
             "PYTHONPATH": str(tmp_path),
             "TERM": "xterm-256color",
+            "ASB_MOUSE": "1",
         }
         for key in ("DOCKER_CONTEXT", "DOCKER_HOST", "HCLOUD_TOKEN", "HCLOUD_PROJECT"):
             env.pop(key, None)
@@ -211,8 +212,8 @@ def test_default_hetzner_blocks_before_name_and_back_can_choose_docker(
         terminal.click("Cancel")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
-        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
     assert not (tmp_path / "cloud-reads.txt").exists()
     assert not (tmp_path / ".asb").exists()
 
@@ -250,7 +251,7 @@ def test_missing_token_exits_to_shell_before_recheck_or_install(
             "HCLOUD_TOKEN", "Security → API Tokens", "--no-public-ipv4"
         )
         assert terminal.process.wait(timeout=2) == 1
-        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+        assert terminal.output.index(b"\r\x1b[?25h") < terminal.output.index(
             b"HCLOUD_TOKEN"
         )
         assert "Recheck prerequisites" not in output

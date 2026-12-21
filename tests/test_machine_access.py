@@ -83,7 +83,7 @@ def test_access_keeps_verified_target_when_other_checks_fail(
         terminal.wait_for("Filter: sandbox", frame=True)
         terminal.send(b"\r")
         terminal.wait_for(expected)
-        assert b"\x1b[?1049l" in terminal.output.split(expected.encode())[0]
+        assert b"\r\x1b[?25h" in terminal.output.split(expected.encode())[0]
         if args[0] != "codex-login":
             terminal.send(b"exit 7\n")
             assert terminal.process.wait(timeout=5) == 7
