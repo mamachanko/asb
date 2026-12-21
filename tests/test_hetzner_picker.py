@@ -473,6 +473,7 @@ def test_review_and_quote_changes_preserve_picker_session(terminal, tmp_path):
         "Review machine",
         "cx33 · Falkenstein (fsn1)",
         "Local file · test.pub",
+        "Cancel",
         from_byte=start,
         frame=True,
     )
