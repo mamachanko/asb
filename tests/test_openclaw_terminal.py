@@ -1695,9 +1695,13 @@ def test_dashboard_rechecks_requested_release_before_resuming(interrupted_instal
         assert not (runtime / "bin").exists()
         terminal.send(b"\r")
         terminal.wait_for("Interrupted", "2026.12.1", "Resume installation", frame=True)
+        start = len(terminal.output)
         terminal.click("Resume installation")
         terminal.wait_for(
-            "OpenClaw gateway is ready.", "2026.12.1", "[Enter] Dashboard"
+            "OpenClaw gateway is ready.",
+            "2026.12.1",
+            "[Enter] Dashboard",
+            from_byte=start,
         )
         terminal.send(b"\r")
         terminal.wait_for("Healthy", "2026.12.1", frame=True)

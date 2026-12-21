@@ -583,7 +583,8 @@ def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tm
             frame=True,
         )
         tty.send(b"\x1b")
-        tty.wait_for("Filter: stop", "Cancelled.", "Stopped", frame=True)
+        tty.wait_for("Cancelled.")
+        tty.wait_for("Filter: stop", "Stopped", "Open web UI", frame=True)
         assert not (tmp_path / "attempted").exists()
         tty.click("Open web UI")
         tty.wait_for("Start and connect", frame=True)
@@ -596,6 +597,10 @@ def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tm
         tty.wait_for("[Esc] Close", "Open web UI", frame=True)
         tty.send(b"\x1b")
         assert tty.process.wait(timeout=5) == 0
+        tty.drain()
+        history = tty.scrollback()
+        assert history.count("Cancelled.") == 1
+        assert history.count("Forwarding stopped.") == 1
 
 
 def test_retry_browser_after_failed_launch(web_ui, tmp_path):
