@@ -171,6 +171,8 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
     gate.touch()
     with docker_install(width=152, height=44) as terminal:
         terminal.wait_for(
+            "\u203a  Target    stopped · Docker · recorded",
+            "\u203a  Release   OpenClaw 2026.11.12",
             "✓  Checking OpenClaw ownership",
             "Waiting for gateway health",
             "Ctrl+C",
@@ -179,7 +181,12 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
         position = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (18, 80))
         terminal.wait_for(
-            "✓  Checking OpenClaw ownership", "Ctrl+C", from_byte=position, frame=True
+            "Target    stopped · Docker · recorded",
+            "Release   OpenClaw 2026.11.12",
+            "✓  Checking OpenClaw ownership",
+            "Ctrl+C",
+            from_byte=position,
+            frame=True,
         )
         terminal.wait_for("0:01")
         assert not re.search(rb"\x1b\[\d+;\d+H", terminal.output)
@@ -192,6 +199,14 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
         assert b"private-credential" not in terminal.output
         gate.unlink()
         assert terminal.process.wait(timeout=5) == 130
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.count("Target    stopped · Docker · recorded") == 1
+        assert history.count("Release   OpenClaw 2026.11.12") == 1
+        assert history.count("✓  Checking the OpenClaw runtime") == 1
+        assert history.count("Retry:") == 1
+        assert "Waiting for gateway health" not in history
+        assert "Ctrl+C" not in history
         assert b"gateway is ready" not in terminal.output
         assert b"\x1b[?25h" in terminal.output
         assert b"\r\x1b[?25h" in terminal.output
@@ -219,6 +234,8 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
         width=80,
         height=18,
     ) as terminal:
+        frame = terminal.wait_for("Checking OpenClaw ownership", frame=True)
+        assert "Release   OpenClaw 2026.11.12" in frame
         terminal.wait_for(
             "Verified install-cli.sh checksum",
             "Installing runtime with npm",
@@ -254,6 +271,12 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
         terminal.send(b"exit 7\n")
         assert terminal.process.wait(timeout=5) == 7
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.count("✓  Checked Codex setup") == 1
+        assert history.count("sandbox OpenClaw gateway is ready.") == 1
+        assert "Installing runtime with npm" not in history
+        assert "Open terminal UI" not in history
         assert b"private-credential" not in terminal.output
     assert asb("shell", "sandbox", input="exit\n")[0] == 0
 
@@ -272,13 +295,24 @@ def test_finish_after_initial_install_failure_leaves_exact_retry_in_scrollback(
         "install", "--version", "2026.11.12", group="openclaw"
     ) as terminal:
         terminal.wait_for("installer exited with 8", "[Esc] Finish", frame=True)
+        terminal.click("Choose another release")
+        frame = terminal.wait_for("Enter an exact version", "[Esc] Back", frame=True)
+        assert "\u203a  Release" not in frame
+        terminal.send(b"\x1b")
+        terminal.wait_for("installer exited with 8", "[Esc] Finish", frame=True)
         position = len(terminal.output)
         terminal.click("[Esc] Finish")
         terminal.wait_for(retry, from_byte=position)
         assert terminal.process.wait(timeout=5) == 1
-        scrollback = terminal.output.rsplit(b"\r\x1b[?25h", 1)[-1]
-        assert b"installer exited with 8" in scrollback
-        assert scrollback.count(retry.encode()) == 1
+        terminal.drain()
+        scrollback = terminal.scrollback()
+        assert scrollback.count("Target    sandbox · Hetzner") == 1
+        assert scrollback.count("Release   OpenClaw 2026.11.12") == 1
+        assert scrollback.count("✓  Checking OpenClaw ownership") == 1
+        assert "✓  Installing the OpenClaw runtime" not in scrollback
+        assert scrollback.count("installer exited with 8") == 1
+        assert scrollback.count(retry) == 1
+        assert "Choose another release" not in scrollback
 
 
 def test_slow_boot_setup_failure_preserves_verified_access_and_redacts_credentials(
@@ -433,9 +467,12 @@ def test_guided_docker_logs_return_after_the_snapshot(
         terminal.wait_for("recent entry [redacted]", timeout=5)
         assert terminal.process.wait(timeout=5) == 0
         assert b"guest-only-secret" not in terminal.output
-        assert terminal.output.index(b"\r\x1b[?25h") < terminal.output.index(
-            b"recent entry"
-        )
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.count("stopped OpenClaw gateway is ready.") == 1
+        assert history.count("recent entry [redacted]") == 1
+        assert "Fetching gateway logs" not in history
+        assert "View logs" not in history
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
     with docker_install("--version", "2026.11.12") as retry:
         retry.wait_for("gateway is ready.")
@@ -838,11 +875,19 @@ def test_recovery_explicitly_chooses_a_release_before_runtime_verification(
                 "Resume installation", "Change release", frame=True, timeout=3
             )
             terminal.send(b"\t\r")
-            terminal.wait_for("2026.11.12", "Latest stable", frame=True)
+            frame = terminal.wait_for("2026.11.12", "Latest stable", frame=True)
+            assert "Target    sandbox · Hetzner" in frame
+            assert "\u203a  Release" not in frame
             terminal.send(b"\r")
             terminal.wait_for("OpenClaw gateway is ready", "2026.11.12", frame=True)
             terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        if not legacy:
+            terminal.drain()
+            history = terminal.scrollback()
+            assert "2026.11.3-beta.1" not in history
+            assert history.count("Release   OpenClaw 2026.11.12") == 1
+            assert history.count("sandbox OpenClaw gateway is ready.") == 1
     assert (runtime / "bin/openclaw").read_text() == "2026.11.12"
 
 
@@ -1348,9 +1393,15 @@ def test_openclaw_menu_returns_through_filtered_install_choices(
         terminal.send(b"\r")
         terminal.wait_for("Filter:", "stopped", frame=True, timeout=3)
         terminal.send(b"stop\r")
-        terminal.wait_for("Enter an exact version", "[Esc] Back", frame=True)
+        terminal.wait_for(
+            "Target    stopped · Docker",
+            "Enter an exact version",
+            "[Esc] Back",
+            frame=True,
+        )
         terminal.send(b"\x1b")
-        terminal.wait_for("Filter: stop", "▸ stopped", frame=True)
+        frame = terminal.wait_for("Filter: stop", "▸ stopped", frame=True)
+        assert "\u203a  Target" not in frame
         terminal.send(b"\x1b")
         terminal.wait_for("[Esc] Cancel", "▸ stopped", frame=True)
         terminal.send(b"\x1b")
@@ -1358,6 +1409,8 @@ def test_openclaw_menu_returns_through_filtered_install_choices(
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
         assert b"Recording the requested" not in terminal.output
+        terminal.drain()
+        assert "\u203a  Target" not in terminal.scrollback()
 
 
 def test_openclaw_menu_recovers_saved_version_then_refreshes(interrupted_install):
@@ -1380,6 +1433,11 @@ def test_openclaw_menu_recovers_saved_version_then_refreshes(interrupted_install
         terminal.wait_for("▸ Recover OpenClaw", "[Esc] Exit", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.count("Release   OpenClaw 2026.11.3-beta.1") == 1
+        assert history.count("sandbox OpenClaw gateway is ready.") == 1
+        assert "No recoverable work" not in history
     assert (runtime / "bin/openclaw").read_text() == "2026.11.3-beta.1"
 
 

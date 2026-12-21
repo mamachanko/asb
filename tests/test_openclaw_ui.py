@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import select
 import shlex
 import signal
 import socket
@@ -169,9 +170,13 @@ def test_ui_installs_then_opens_the_browser_without_a_second_choice(
             timeout=4,
         )
         tty.click("Install and connect")
-        tty.wait_for("Latest stable", frame=True)
+        tty.wait_for("Latest stable", "Target    stopped · Docker", frame=True)
         tty.send(b"\r")
-        tty.wait_for("http://127.0.0.1:", "Ctrl+C")
+        tty.wait_for("✓  Checked Codex setup")
+        tty.wait_for("http://127.0.0.1:", "[Ctrl+C] stop forwarding")
+        history = tty.scrollback()
+        assert history.count("stopped OpenClaw gateway is ready.") == 1
+        assert history.count("Release   OpenClaw 2026.11.12") == 1
         assert (tmp_path / "opened").exists()
         assert b"[Esc] Finish" not in tty.output
         assert not (tmp_path / "downloads").exists()
@@ -514,6 +519,8 @@ def test_replaced_inventory_during_handoff_blocks_browser(
     )
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
         assert tty.process.wait(timeout=8) == 1
+        tty.drain()
+        assert "secret" not in tty.scrollback()
         assert not (tmp_path / "attempted").exists()
 
 
@@ -593,10 +600,16 @@ def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tm
 
 def test_retry_browser_after_failed_launch(web_ui, tmp_path):
     asb, docker = web_ui
+    asb.environment.pop("CI", None)
+    gate = tmp_path / "hold-inspect"
+    gate.touch()
     fail = tmp_path / "fail-launch"
     fail.touch()
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
         mode = termios.tcgetattr(tty.master)
+        tty.wait_for("Checking power for stopped")
+        tty.send(b"o")
+        gate.unlink()
         offset = 0
         for attempt in range(2):
             output = tty.wait_for(
@@ -606,7 +619,9 @@ def test_retry_browser_after_failed_launch(web_ui, tmp_path):
             assert not (tmp_path / "opened").exists()
             base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
             offset = len(tty.output)
-            if attempt == 1:
+            if attempt == 0:
+                assert not select.select([tty.master], [], [], 0.6)[0]
+            else:
                 fail.unlink()
             tty.send(b"o")
         output = tty.wait_for("[o] reopen", "Ctrl+C", from_byte=len(tty.output))
