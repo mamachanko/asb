@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+unset CDPATH
+cd "${0%/*}/.."
+python=${UV_PROJECT_ENVIRONMENT:-.venv}/bin/python
+if [ ! -x "$python" ]; then
+    echo "Run uv sync --locked in $PWD to set up this checkout first." >&2
+    exit 1
+fi
+exec "$python" -IB experiments/inline_demo.py "$@"

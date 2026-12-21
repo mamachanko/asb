@@ -19,6 +19,14 @@ Home uses the nearest inventory. Opening or leaving Home creates no files. Delet
 
 With `asb rm -y`, choosing a machine authorizes permanent deletion. See [interactive controls](docs/interactive-cli.md) and [command shortcuts](#command-shortcuts) for more options.
 
+## Try ASB offline
+
+From a checkout, run `uv sync --locked` once to install the dependencies. Then run `./scripts/demo` in a terminal to open Home, or `./scripts/demo create` to go straight to setup.
+
+Try **Create a machine**. Choose Docker or Hetzner, edit the name with Esc, and confirm the review. Offers, SSH keys, location and setup checks are simulated. No charges apply. At the ready screen, press Enter to try `whoami`, `pwd`, `hostname` and `exit` in the simulated shell, or Esc to finish. From Home, choose **Manage machines** to revisit a machine.
+
+The demo uses a temporary inventory and discards it on exit. It ignores your credentials and blocks external commands and network requests. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
+
 ## Create and enter a machine
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the checkout. The examples use a machine named `sandbox`. For Docker, start a Linux Docker engine first.
