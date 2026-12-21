@@ -27,7 +27,18 @@ From a checkout, run `uv sync --locked` once to install the dependencies. Then r
 
 Try **Create a machine**. Choose Docker or Hetzner, edit the name with Esc, and confirm the review. Offers, SSH keys, location and setup checks are simulated. No charges apply. At the ready screen, press Enter to try `whoami`, `pwd`, `hostname` and `exit` in the simulated shell, or Esc to finish. From Home, choose **Manage machines** to revisit a machine.
 
-The demo uses a temporary inventory and discards it on exit. It ignores your credentials and blocks external commands and network requests. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
+Open **Manage machines** or run `./scripts/demo m` to explore four examples.
+
+| Machine | Try this |
+| --- | --- |
+| `workbench` | Check the status of a ready Docker machine, then install OpenClaw and choose a release. |
+| `sleepy` | Open an agent shell. Decline the start prompt, then try again and approve it. |
+| `unfinished` | Resume Docker setup from the dashboard or run `./scripts/demo resume` in a fresh session. |
+| `lab` | Read the Hetzner machine’s gateway logs, restore the gateway at its installed release and check the logs again. |
+
+You can also review and confirm deletion. Changes affect only the temporary inventory. Exit and restart the demo to reset all four examples.
+
+The demo ignores your credentials. Codex sign-in, external apps, downloads and network requests are disabled. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
 
 ## Create and enter a machine
 
@@ -243,9 +254,11 @@ inside the selected container. Its access is scoped to the container.
 
 ## Inspect a machine
 
-Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓, or click its row. Use Tab and Enter or click an action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
+Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓ and use Tab and Enter to run an action. With `ASB_MOUSE=1`, you can also click a row or action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
 
-For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, or **Sign in to Codex** on a furnished machine. After an inline report, press Enter to return or Esc to exit. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
+For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, or **Sign in to Codex** on a furnished machine.
+
+Status, readiness reports and requested gateway logs stay in terminal scrollback. Press Enter to return to the same machine and filter, or Esc to exit to the shell even when you started from Home. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
 
 ASB rechecks the selected machine before acting. Starting a stopped machine needs separate consent. **Review deletion** always opens the ordinary review with Cancel selected. After deletion ASB refreshes the list, clears a filter with no remaining matches and exits when the inventory is empty.
 

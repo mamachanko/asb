@@ -296,9 +296,10 @@ def test_dashboard_offers_inline_action_and_copyable_docker_recovery(
         terminal.wait_for(target, "[Enter] Dashboard")
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
-        _, closed, output = terminal.output.partition(b"\r\x1b[?25h")
-        assert closed
-        command = next(line for line in output.decode().splitlines() if target in line)
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.count(target) == 1
+        command = next(line for line in history.splitlines() if target in line)
         args = shlex.split(command)
         expected = [*action, target]
         if action[0] == "shell":
@@ -3904,6 +3905,8 @@ def test_slow_shell_connection_hands_input_and_exit_status_to_shell(ready_hetzne
     asb.environment.pop("CI", None)
     cloud.write_text(json.dumps({**json.loads(cloud.read_text()), "delay": 0.4}))
     with asb.dashboard("shell", machine_id, width=80, height=18) as terminal:
+        terminal.wait_for("Connecting to sandbox")
+        terminal.send(b"exit 9\n")
         terminal.wait_for("agent /home/agent sandbox")
         before, _ = terminal.output.split(b"agent /home/agent sandbox")
         assert b"Connecting to sandbox" in before

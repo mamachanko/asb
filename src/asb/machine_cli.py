@@ -1552,13 +1552,24 @@ def _check_reboot(record: MachineRecord) -> None:
         raise MachineError(_setup_action(record))
 
 
+def _prepare_terminal_handoff(stop: Callable[[], None] | None) -> None:
+    if stop:
+        stop()
+    if supports_interactive_screen():
+        clear_screen_input(sys.stdin.fileno())
+
+
 def _open_machine_shell(
     record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
 ) -> int:
     try:
         with waiting(f"Connecting to {record.name}…") as stop:
             return machine_shell(
-                record, start=start, terminal=terminal, admin=admin, handoff=stop
+                record,
+                start=start,
+                terminal=terminal,
+                admin=admin,
+                handoff=partial(_prepare_terminal_handoff, stop),
             )
     except GuestSSHIdentityError as error:
         raise MachineError(f"{error}\n{SSH_IDENTITY_RECOVERY}") from error
@@ -1756,7 +1767,7 @@ def _access(
                 (codex, "login", "--device-auth"),
                 start=start,
                 terminal=_terminal(),
-                run=terminal_runner(stop),
+                run=terminal_runner(partial(_prepare_terminal_handoff, stop)),
             )
         if code == 0 and record.openclaw_interface_allowed:
             _connect_codex(record)
