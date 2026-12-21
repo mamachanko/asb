@@ -196,7 +196,9 @@ def test_inline_block_keeps_progress_during_slow_ssh_and_resize(capsys, monkeypa
     monkeypatch.setattr(setup_display, "output_size", lambda: size)
     monkeypatch.setenv("HCLOUD_TOKEN", "guest-private-value")
     console = Console(force_terminal=True, get_time=lambda: now)
-    display = setup_display._SetupScreen(console, "Setting up sandbox", False)
+    display = setup_display._SetupScreen(
+        console, "Setting up sandbox", False, retain_on=ProvisionError
+    )
 
     display.step("Checking cloud-init", polling=True)
     display.verified("SSH identity verified")
