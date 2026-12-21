@@ -13,6 +13,10 @@ from dataclasses import dataclass
 from rich.console import Console
 from rich.text import Text
 
+from asb.theme import INFO, INK, MUTED
+
+_CHOICE = "  \u203a  "
+
 
 @dataclass
 class _InlineBlock:
@@ -20,6 +24,19 @@ class _InlineBlock:
     mouse: bool
     rows: int = 0
     size: os.terminal_size | None = None
+    choices: tuple[tuple[str, str], ...] = ()
+    prefix_rows: int = 0
+
+    def trail(self, room: int) -> list[Text]:
+        if not self.choices or room < 1:
+            return []
+        if room < len(self.choices):
+            values = _CHOICE.join(value for _, value in self.choices)
+            return [Text(_CHOICE + values, INFO)]
+        return [
+            Text.assemble((_CHOICE, INFO), (f"{label:<10}", MUTED), (value, INK))
+            for label, value in self.choices
+        ]
 
     def erase(self) -> str:
         # The cursor rests one line below the picker. Never go to the
@@ -66,7 +83,7 @@ def _click(fd: int, x: int, y: int) -> Click | None:
                 and output_size() == size
                 and block.rows < int(cursor[1]) <= size.lines
             ):
-                body = block.rows
+                body = block.rows - block.prefix_rows
                 row = y - int(cursor[1]) + body + 1
                 if 1 <= row <= body:
                     return Click(x, row)
@@ -288,9 +305,31 @@ def clear_picker() -> None:
         sys.stdout.flush()
 
 
+def set_choices(**choices: str) -> None:
+    """Replace the current path when the guide moves forward or back."""
+    if block := _block.get():
+        block.choices = tuple((k.capitalize(), v) for k, v in choices.items())
+
+
+def keep_progress(console: Console, completed: list[Text]) -> None:
+    """Leave only accepted choices and verified work above the next prompt."""
+    if block := _block.get():
+        clear_picker()
+        for line in [*block.trail(len(block.choices)), *completed]:
+            console.print(line, highlight=False)
+        block.choices = ()
+
+
 def draw_frame(console: Console, lines: list[Text], size: os.terminal_size) -> None:
     console.size = size
     block = _block.get()
+    if block:
+        room = size.lines - 1 - len(lines)
+        prefix = block.trail(room)
+        if prefix and room > len(prefix):
+            prefix.append(Text())
+        block.prefix_rows = len(prefix)
+        lines = [*prefix, *lines]
     with console.capture() as capture:
         for line in lines:
             console.print(line, overflow="ellipsis", no_wrap=True)

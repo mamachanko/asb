@@ -19,7 +19,7 @@ from rich.text import Text
 
 from asb.machine import ProvisionError
 from asb.setup_output import scrub_setup_detail
-from asb.terminal_ui import current_screen_fd, draw_frame, output_size
+from asb.terminal_ui import current_screen_fd, draw_frame, keep_progress, output_size
 from asb.theme import GOOD, INFO, INK, MUTED, heading, hints
 
 _Outcome = Literal["completed", "failed", "paused"]
@@ -204,9 +204,11 @@ class _SetupScreen:
         self.thread.start()
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(self, kind: object, error: object, traceback: object) -> None:
         self.stopped.set()
         self.thread.join()
+        if error is None or isinstance(error, (ProvisionError, KeyboardInterrupt)):
+            keep_progress(self.console, self._verified_rows())
 
 
 class _Display:

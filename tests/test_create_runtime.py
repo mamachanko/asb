@@ -8,10 +8,12 @@ import subprocess
 import sys
 import termios
 from contextlib import contextmanager
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
 from pty_terminal import Terminal
+from terminal_fixtures import recovery_id
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -110,24 +112,187 @@ def test_back_from_docker_review_keeps_the_name_and_runtime(tmp_path, create_ter
     create, binaries = create_terminal
     _docker(binaries)
     with create() as terminal:
-        terminal.wait_for("Where should this machine run?", frame=True)
+        runtimes = terminal.wait_for("Where should this machine run?", frame=True)
+        assert "\u203a" not in runtimes
         terminal.click("Docker · container")
-        terminal.wait_for("Machine name", frame=True)
+        runtime = "\u203a  Runtime   Docker"
+        name = "\u203a  Name      workbench"
+        first = terminal.wait_for("Machine name", frame=True)
+        assert runtime in first and "\u203a  Name" not in first
         terminal.send(b"workbench\r")
-        terminal.wait_for("Review Docker machine", "workbench", frame=True)
+        review = terminal.wait_for("Review Docker machine", frame=True)
+        assert review.index(runtime) < review.index(name) < review.index("Review")
         terminal.send(b"\x1b")
-        terminal.wait_for("Machine name", "workbench", frame=True)
+        editing = terminal.wait_for("Machine name", "workbench", frame=True)
+        assert runtime in editing and name not in editing
+        terminal.send(b"BAD\r")
+        invalid = terminal.wait_for("Name must start", frame=True)
+        assert runtime in invalid and "\u203a  Name" not in invalid
         terminal.send(b"\x1b")
-        terminal.wait_for("▸ Docker · container", frame=True)
+        runtimes = terminal.wait_for("▸ Docker · container", frame=True)
+        assert "\u203a" not in runtimes
         terminal.send(b"\r")
         terminal.wait_for("Machine name", "workbench", frame=True)
-        terminal.send(b"\r")
-        terminal.wait_for("Review Docker machine", "workbench", frame=True)
+        terminal.send(b"revised\r")
+        updated = terminal.wait_for("Review Docker machine", frame=True)
+        assert "\u203a  Name      revised" in updated and "workbench" not in updated
         terminal.click("Cancel")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=2) == 0
+        terminal.drain()
+        assert terminal.scrollback().strip() == "Cancelled."
         assert terminal.output.count(b"\x1b[?25h") == 1
     assert not (tmp_path / ".asb").exists()
+
+
+def test_resize_preserves_docker_review_before_choices(create_terminal, tmp_path):
+    create, binaries = create_terminal
+    _docker(binaries)
+    with create("--backend", "docker") as terminal:
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"workbench\r")
+        review = terminal.wait_for("Review Docker machine", "Cancel", frame=True)
+        body_height = len(review.split("asb  /  Review")[1].splitlines())
+
+        termios.tcsetwinsize(terminal.master, (body_height + 2, 88))
+        terminal.wait_for(
+            "Docker  \u203a  workbench", "Inventory", "▸ Create machine", frame=True
+        )
+        termios.tcsetwinsize(terminal.master, (body_height + 1, 88))
+        short = terminal.wait_for(
+            "Inventory", "▸ Create machine", frame=True, from_byte=len(terminal.output)
+        )
+        assert "\u203a" not in short
+        termios.tcsetwinsize(terminal.master, (8, 50))
+        terminal.wait_for("Resize the terminal", "[Esc] Back", frame=True, timeout=1)
+        terminal.send(b"\r")
+        terminal.wait_for("Resize the terminal", from_byte=len(terminal.output))
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for(
+            "\u203a  Name      workbench", "Inventory", "Cancel", frame=True
+        )
+        terminal.click("\u203a  Runtime")
+        terminal.wait_for(
+            "Review Docker machine", frame=True, from_byte=len(terminal.output)
+        )
+        terminal.click("Cancel")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=2) == 0
+    assert not (tmp_path / ".asb").exists()
+
+
+def _setup_provider(binaries):
+    docker = binaries / "docker"
+    script = Path(__file__).parent / "fixtures" / "docker_setup.py"
+    docker.write_text(f"#!{sys.executable}\n" + script.read_text())
+    docker.chmod(0o700)
+
+
+def test_docker_finish_keeps_choices_and_verified_steps_once(create_terminal):
+    create, binaries = create_terminal
+    _setup_provider(binaries)
+    with create("--backend", "docker") as terminal:
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"example\r")
+        terminal.wait_for("Review Docker machine", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("example is ready", "[Esc] Finish", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("example is ready.")
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        for item in (
+            "\u203a  Runtime   Docker",
+            "\u203a  Name      example",
+            "✓  Creating the Ubuntu container",
+            "✓  Installing and verifying Codex",
+            "✓  Checking machine readiness",
+            "example is ready.",
+        ):
+            assert history.count(item) == 1, history
+        assert "Review Docker machine" not in history and "[Esc]" not in history
+
+
+def test_docker_interrupt_resume_and_open_shell(tmp_path, create_terminal):
+    create, binaries = create_terminal
+    _setup_provider(binaries)
+    with create("--backend", "docker", SLOW_SETUP="1") as terminal:
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"example\r")
+        terminal.wait_for("Review Docker machine", frame=True)
+        terminal.send(b"\r")
+        frame = terminal.wait_for(
+            "\u203a  Name      example",
+            "✓  Refreshing Ubuntu package lists",
+            "Upgrading Ubuntu packages",
+            "Updating packages",
+            frame=True,
+        )
+        assert frame.index("Upgrading Ubuntu packages") < frame.index(
+            "Updating packages"
+        )
+        terminal.wait_for("Upgrading Ubuntu packages  0:01")
+        termios.tcsetwinsize(terminal.master, (28, 96))
+        terminal.wait_for(
+            "\u203a  Runtime   Docker",
+            "Upgrading Ubuntu packages",
+            "Updating packages",
+            frame=True,
+            from_byte=len(terminal.output),
+        )
+        target = recovery_id(tmp_path)
+        terminal.process.send_signal(signal.SIGINT)
+        terminal.wait_for("Setup paused for example", f"create --resume {target}")
+        assert terminal.process.wait(timeout=5) == 1
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.count("\u203a  Name      example") == 1
+        assert history.count("✓  Refreshing Ubuntu package lists") == 1
+        assert "✓  Upgrading" not in history and "Updating packages" not in history
+        assert "[Ctrl+C]" not in history
+        assert b"hidden-value" not in terminal.output
+        assert f"create --resume {target}" in history
+
+    with create("--resume") as terminal:
+        terminal.wait_for("Resume machine setup", "example", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for(
+            "\u203a  Resume    example", "Setting up Docker machine", frame=True
+        )
+        terminal.wait_for("example is ready", "[Enter] Open agent shell", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Agent shell connected")
+        assert termios.tcgetattr(terminal.master)[3] & termios.ICANON
+        terminal.send(b"exit\n")
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        assert "\u203a  Resume    example" in history, history
+        assert "✓  Creating" not in history
+        assert history.count("✓  Checking machine readiness") == 1
+        assert history.count("example is ready.") == 1
+        assert "[Esc]" not in history
+        assert recovery_id(tmp_path) == target
+
+
+def test_failed_docker_step_is_redacted_and_unverified(tmp_path, create_terminal):
+    create, binaries = create_terminal
+    _setup_provider(binaries)
+    with create("--backend", "docker", FAIL_SETUP="1") as terminal:
+        terminal.wait_for("Machine name", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Review Docker machine", frame=True)
+        terminal.send(b"\r")
+        terminal.wait_for("Setup failed for sandbox", "Resume with:")
+        assert terminal.process.wait(timeout=5) == 1
+        terminal.drain()
+        history = terminal.scrollback()
+        assert "\u203a  Name      sandbox" in history
+        assert history.count("✓  Starting the container") == 1
+        assert "✓  Refreshing" not in history
+        assert f"create --resume {recovery_id(tmp_path)}" in history
+        assert b"hidden-value" not in terminal.output
 
 
 def test_text_review_skips_a_supplied_name_on_back(tmp_path, create_terminal):
