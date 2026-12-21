@@ -17,7 +17,7 @@ from rich.live import Live
 from rich.spinner import Spinner
 from rich.text import Text
 
-from asb.machine import ProvisionError
+from asb.machine import MachineError, ProvisionError, SelectionChanged
 from asb.setup_output import scrub_setup_detail
 from asb.terminal_ui import current_screen_fd, draw_frame, keep_progress, output_size
 from asb.theme import GOOD, INFO, INK, MUTED, heading, hints
@@ -72,7 +72,10 @@ class _Operation:
 class _SetupScreen:
     """Animate in the existing picker screen, without clearing it between ticks."""
 
-    def __init__(self, console: Console, title: str, verbose: bool):
+    def __init__(
+        self, console: Console, title: str, verbose: bool, retain_on: type[MachineError]
+    ):
+        self.retain_on = retain_on
         self.console = console
         self.title = title
         self.verbose = verbose
@@ -207,7 +210,9 @@ class _SetupScreen:
     def __exit__(self, kind: object, error: object, traceback: object) -> None:
         self.stopped.set()
         self.thread.join()
-        if error is None or isinstance(error, (ProvisionError, KeyboardInterrupt)):
+        if isinstance(error, SelectionChanged):
+            return
+        if error is None or isinstance(error, (self.retain_on, KeyboardInterrupt)):
             keep_progress(self.console, self._verified_rows())
 
 
@@ -295,10 +300,13 @@ class _Display:
 
 @contextmanager
 def setup_display(
-    verbose: bool, *, screen_title: str = "Setting up Hetzner machine"
+    verbose: bool,
+    *,
+    screen_title: str = "Setting up Hetzner machine",
+    retain_on: type[MachineError] = ProvisionError,
 ) -> Iterator[_Display | _SetupScreen]:
     if current_screen_fd() is not None:
-        with _SetupScreen(Console(), screen_title, verbose) as screen:
+        with _SetupScreen(Console(), screen_title, verbose, retain_on) as screen:
             yield screen
         return
     display = _Display(Console(stderr=True), verbose)

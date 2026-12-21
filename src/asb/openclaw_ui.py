@@ -202,7 +202,6 @@ async def _forward(
         try:
             with tempfile.TemporaryDirectory(prefix="asb-ui-") as directory:
                 while not failed:
-                    wake.clear()
                     await asyncio.to_thread(_check_ready, port)
                     # asyncio defers SIGINT until the next await. Interrupt the
                     # synchronous guest command immediately.
@@ -217,6 +216,10 @@ async def _forward(
                         break
                     inventory.require_unchanged(record)
                     opened = await _open_browser(base + "#" + fragment, directory)
+                    if failed:
+                        break
+                    # Discard reopen requests from the connection attempt.
+                    wake.clear()
                     connected(base, opened)
                     await wake.wait()
                     if not failed:

@@ -33,6 +33,26 @@ def test_docker_tui_opens_as_agent_in_the_calling_terminal(docker_tui):
         assert termios.tcgetattr(terminal.master) == mode
 
 
+def test_slow_chat_handoff_discards_input_from_the_gateway_check(
+    docker_tui, status_inventory, tmp_path
+):
+    asb, *_ = status_inventory
+    asb.environment.pop("CI", None)
+    tui, docker, _ = docker_tui
+    gate = tmp_path / "hold-inspect"
+    gate.touch()
+    with tui(docker.name) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("Checking power for stopped")
+        terminal.send(b"stale\r")
+        gate.unlink()
+        terminal.wait_for("OpenClaw chat as agent")
+        terminal.send(b"fresh\r")
+        terminal.wait_for("Guest received fresh")
+        assert terminal.process.wait(timeout=5) == 0
+        assert termios.tcgetattr(terminal.master) == mode
+
+
 def test_tui_log_inspection_does_not_authorize_recovery(
     docker_tui, docker_log_launcher
 ):

@@ -38,7 +38,7 @@ def run_tui():
     import tty
 
     assert sys.stdin.isatty() and sys.stdout.isatty()
-    tty.setcbreak(sys.stdin.fileno())
+    tty.setcbreak(sys.stdin.fileno(), tty.TCSANOW)
     print("OpenClaw chat as agent", flush=True)
     message = sys.stdin.readline().strip()
     print(f"Guest received {message}")

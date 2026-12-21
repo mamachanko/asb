@@ -45,6 +45,10 @@ Open the OpenClaw picker immediately and check running machines in parallel. Upd
 
 Distinguish **Resume installation** from **Restore gateway** and follow the [release selection decision](adr/0002-openclaw-release-selection.md). Enter retries the displayed saved release directly. Offer **Change release** separately while the runtime is unverified. Recovery must never silently begin a fresh installation.
 
+During guided OpenClaw setup, **› Target** identifies the machine and **› Release** shows the exact version, including the release selected by a tag. Back removes the choice you’re editing. A **✓** marks a completed check or step. The gateway result is separate from machine readiness and the Codex sign-in check.
+
+After installation, scroll back to compare the requested release with the verified gateway. If setup stops, use the displayed retry command to target the same inventory and machine. Wait for any remote work to finish first. Requested logs remain in scrollback with credentials redacted.
+
 Both commands accept a bare `-r` or `--resume` in a terminal. Scripts must specify a target for resume. For machine setup, keep `--resume NAME_OR_ID` and `--resume-id ID`. Use `-r -v` for verbose guided resume and reject ambiguous `-rv`. For OpenClaw, `install -r sandbox` and `install sandbox -r` both request recovery on the named machine.
 
 An explicit machine resume can recheck a completed setup. Reject creation-only options such as name, backend, SSH key and public networking flags during resume. Keep verbose output and Hetzner host key evidence available.
@@ -88,7 +92,7 @@ Run either command in an interactive terminal on your computer. Both work with D
 
 Both commands follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
 
-After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs**, **Set up a local model** or **Finish**. Press Esc to finish. Scripted installs and text-only terminals end with a summary.
+After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs**, **Set up a local model** or **Finish**. Press Esc to finish. Wait for chat, the shell or the browser controls before typing. ASB discards pending input during the handoff. Scripted installs and text-only terminals end with a summary.
 
 If you requested an interface directly, ASB checks the selected machine and its gateway before connecting.
 

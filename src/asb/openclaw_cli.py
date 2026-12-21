@@ -64,6 +64,7 @@ from asb.terminal_ui import (
     interactive_screen,
     preserve_terminal,
     return_to_menu,
+    set_choices,
     supports_interactive_screen,
 )
 from asb.waiting import waiting
@@ -302,6 +303,7 @@ def _install(
                 recovery = RecoveryPicker(inventory, picker)
             changed = False
             while True:
+                set_choices()
                 expected = None
                 if recovery:
                     selected, expected = recovery.pick(
@@ -321,6 +323,7 @@ def _install(
                 if selected is None:
                     raise typer.Exit()
                 inventory = Inventory(selected.root)
+                set_choices(target=MachineChoice(selected).label)
                 try:
                     choice = (
                         recovery.choose_version(selected)
@@ -369,6 +372,7 @@ def _install(
         if exit.exit_code:
             raise
         raise BackToMenu from exit
+    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
     with _report_error():
         if action == "shell":
             raise typer.Exit(
@@ -388,7 +392,6 @@ def _install(
             if code is None:
                 raise BackToMenu
             raise typer.Exit(code)
-    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
 
 
 def dashboard_gateway(
@@ -415,16 +418,15 @@ def dashboard_gateway(
                         return "Cancelled."
                 return f"Started {record.name}."
             assert runtime is not None
-            detail = _install_selected(record, action, runtime)
+            _install_selected(record, action, runtime)
     except _Interrupted as error:
         raise MachineError(str(error)) from error
-    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
     return None
 
 
 def _install_selected(
     record: MachineRecord, action: str, runtime: OpenClawStatus
-) -> str:
+) -> None:
     inventory = Inventory(record.root)
     expected = runtime.recovery
     resume = action != "install"
@@ -434,9 +436,10 @@ def _install_selected(
         raise SelectionChanged("OpenClaw installation changed.")
     version = None
     if action == "change" or expected.installation == InstallState():
+        set_choices(target=MachineChoice(record).label)
         version = choose_release(record.name, back=True)
     with inventory.locked_record(record, INSTALL_OPERATION) as current:
-        return _install_on(
+        detail = _install_on(
             inventory,
             current,
             version,
@@ -446,6 +449,7 @@ def _install_selected(
             resume=resume,
             expected=expected,
         )
+    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
 
 
 def _start_for_inspection(
@@ -480,8 +484,18 @@ def _install_on(
             label += f" · {record.id}"
     else:
         label = f"{record.name} ({record.backend.capitalize()}, {record.id})"
+
+    def show_request() -> None:
+        if version and exact_release(version):
+            set_choices(target=label, release=f"OpenClaw {version}")
+        else:
+            set_choices(target=label)
+
     clear_picker()
-    typer.echo(f"Target: {label}", err=True)
+    if visual:
+        show_request()
+    else:
+        typer.echo(f"Target: {label}", err=True)
     progress = None
 
     def retry() -> str:
@@ -500,6 +514,7 @@ def _install_on(
             ) from error
 
     def recheck(evidence: InstallState | RecoveryAssessment):
+        show_request()
         with waiting("Rechecking the machine and OpenClaw release…"):
             return recheck_installation(inventory, record, evidence)
 
@@ -518,7 +533,9 @@ def _install_on(
                 raise typer.Exit()
             start = True
         with setup_display(
-            verbose, screen_title=f"Install OpenClaw on {record.name}"
+            verbose,
+            screen_title=f"Install OpenClaw on {record.name}",
+            retain_on=MachineError,
         ) as progress:
             if stopped:
                 stage = f"Starting {record.name}"
@@ -608,6 +625,7 @@ def _install_on(
                         "For a fresh install, pass --version with latest, beta or "
                         "an exact release such as 2026.11.12."
                     )
+            show_request()
             while True:
                 inventory.recheck(record, require_unchanged=True)
                 try:
@@ -631,11 +649,15 @@ def _install_on(
                         ) from error
                     if not guided or installation.requested != version:
                         raise MachineError(f"{error}\nRetry: {retry()}") from error
-                    version = retry_release(
-                        record.name,
-                        version,
-                        failure=f"{error}\nRetry: {retry()}",
-                    )
+                    set_choices(target=label)
+                    try:
+                        version = retry_release(
+                            record.name,
+                            version,
+                            failure=f"{error}\nRetry: {retry()}",
+                        )
+                    finally:
+                        show_request()
                     session = recheck(installation)
             if not resume or installation.version is None:
                 progress.step("Checking for a Codex sign-in")
@@ -766,9 +788,8 @@ def _launch_tui(record: MachineRecord) -> int:
     with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
 
         def handoff() -> None:
-            if stop:
-                stop()
             Inventory(record.root).recheck(record, require_unchanged=True)
+            machine_cli._prepare_terminal_handoff(stop)
             typer.echo(f"Opening OpenClaw on {MachineChoice(record).label}", err=True)
 
         return run_tui(record, handoff=handoff)
@@ -915,6 +936,7 @@ def _launch_ui(record: MachineRecord) -> int:
 
     def connected(address: str, opened: bool) -> None:
         pending.close()
+        tty.tcflush(fd, tty.TCIFLUSH)
         if not opened:
             typer.echo("Could not open the default browser.", err=True)
         typer.echo(f"{target} · Control UI · {address}")
