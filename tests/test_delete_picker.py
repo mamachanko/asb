@@ -117,6 +117,11 @@ def test_delete_yes_requires_navigation_even_for_one_machine(ready_hetzner):
     with asb.dashboard("-y", group="rm") as terminal:
         frame = terminal.wait_for("Delete permanently", "sandbox", frame=True)
         assert "▸ sandbox" not in frame
+        terminal.send(b"\x1b[<65;4;1M")
+        after_wheel = terminal.wait_for(
+            "sandbox", frame=True, from_byte=len(terminal.output)
+        )
+        assert "▸ sandbox" not in after_wheel
         terminal.send(b"\r")
         terminal.wait_for("sandbox", frame=True, from_byte=len(terminal.output))
         assert record.exists()

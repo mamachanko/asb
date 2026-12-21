@@ -73,7 +73,7 @@ def test_demo_cancels_without_reserving_the_name_then_revises_docker(tmp_path):
         tty.wait_for("Where should this machine run?", frame=True)
         tty.send(DOWN + b"\r")
         tty.wait_for("Machine name", frame=True)
-        tty.send(b"studio\r")
+        tty.send(b"studio\r\r")
         tty.wait_for("Review Docker machine", "studio", frame=True)
         tty.send(DOWN + b"\r")
         tty.wait_for("Cancelled.")
@@ -166,6 +166,27 @@ def test_demo_resumes_unfinished_setup(tmp_path):
         tty.send(ESC)
 
 
+def test_dashboard_offers_shell_after_resuming_and_retains_both_results(tmp_path):
+    with demo(tmp_path, "m") as tty:
+        tty.wait_for("4 machines", frame=True)
+        tty.send(b"unfinished")
+        tty.wait_for("Filter: unfinished", "▸ Resume setup", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("unfinished is ready", "[Esc] Finish", frame=True, timeout=3)
+        tty.send(b"\r")
+        tty.wait_for("agent@unfinished")
+        tty.send(b"exit\n")
+        tty.wait_for("Filter: unfinished", "▸ Open agent shell", frame=True)
+        tty.send(ESC)
+        tty.wait_for("4 machines", frame=True)
+        tty.send(ESC)
+        assert tty.process.wait(timeout=4) == 0
+        tty.drain()
+        history = tty.scrollback()
+        assert history.count("unfinished is ready.") == 1
+        assert history.count("Disconnected from agent shell.") == 1
+
+
 def test_demo_installs_openclaw(tmp_path):
     with demo(tmp_path) as tty:
         tty.wait_for("demo  /  Home", frame=True)
@@ -215,12 +236,14 @@ def test_demo_starts_only_after_consent_and_reports_the_new_state(tmp_path):
         tty.wait_for("Start sleepy and open a shell?", "▸ Cancel", frame=True)
         tty.send(b"\r")
         tty.wait_for("Stopped", "▸ Open agent shell", frame=True)
+        assert tty.scrollback().count("Cancelled.") == 1
         tty.send(b"\r")
         tty.wait_for("Start sleepy and open a shell?", "▸ Cancel", frame=True)
         tty.send(b"\x1b[A\r")
         tty.wait_for("Simulated shell", "agent@sleepy")
         tty.send(b"exit\n")
-        tty.wait_for("Disconnected", "Running", "Install OpenClaw", frame=True)
+        tty.wait_for("Disconnected")
+        tty.wait_for("Running", "Install OpenClaw", frame=True)
         tty.send(b"\t" * 6 + b"\r")
         tty.wait_for("Machine status", "Last readiness check", "[Enter] Dashboard")
         tty.send(b"\r")

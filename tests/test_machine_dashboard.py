@@ -70,9 +70,8 @@ def test_dashboard_admin_shell_and_codex_on_same_guest(ready_hetzner):
             final = b"h" if control == b"?25" else b"l"
             assert terminal.output.rsplit(control, 1)[1].startswith(final)
         terminal.send(b"exit 7\n")
-        terminal.wait_for(
-            "Disconnected from admin shell", "status 7", "Open agent shell", frame=True
-        )
+        terminal.wait_for("Disconnected from admin shell", "status 7")
+        terminal.wait_for("Open agent shell", frame=True)
         terminal.click("Sign in to Codex")
         terminal.wait_for(
             "Sign in to Codex as agent on sandbox",

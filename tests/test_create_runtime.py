@@ -238,7 +238,10 @@ def _setup_provider(binaries):
     docker.chmod(0o700)
 
 
-def test_docker_finish_keeps_choices_and_verified_steps_once(create_terminal):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_docker_finish_keeps_choices_and_verified_steps_once(
+    create_terminal, interrupt
+):
     create, binaries = create_terminal
     _setup_provider(binaries)
     with create("--backend", "docker") as terminal:
@@ -247,7 +250,10 @@ def test_docker_finish_keeps_choices_and_verified_steps_once(create_terminal):
         terminal.wait_for("Review Docker machine", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("example is ready", "[Esc] Finish", frame=True)
-        terminal.send(b"\x1b")
+        if interrupt:
+            terminal.process.send_signal(signal.SIGINT)
+        else:
+            terminal.send(b"\x1b")
         terminal.wait_for("example is ready.")
         assert terminal.process.wait(timeout=5) == 0
         terminal.drain()

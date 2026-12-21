@@ -17,6 +17,7 @@ from asb.terminal_ui import (
     Click,
     TypedText,
     bracketed_paste,
+    clear_screen_input,
     current_screen_fd,
     draw_frame,
     interactive_screen,
@@ -64,7 +65,7 @@ def choose_menu(
     cancel_label: str = "Back",
     require_detail: bool = False,
     cancel_on_row: bool = False,
-    shortcuts: Sequence[str] = (),
+    shortcuts: Sequence[tuple[str, str]] = (),
 ) -> int | None:
     console = Console(force_terminal=True)
     if cancel_on_row:
@@ -73,6 +74,7 @@ def choose_menu(
         ]
     try:
         with interactive_screen() as fd:
+            fresh = True
             while True:
                 size = output_size()
                 minimum_choices = min(len(choices), 3)
@@ -88,6 +90,7 @@ def choose_menu(
                     size.lines < 6 or label_width + 4 > size.columns
                 )
                 if details_hidden or tasks_hidden:
+                    fresh = True
                     prompt = [
                         Text("Resize the terminal to continue."),
                         hints(("Esc", cancel_label)),
@@ -105,12 +108,14 @@ def choose_menu(
                 rows = choices[first : first + visible]
                 if shortcuts:
                     width = label_width + 3
-                    rows = [
-                        label + " " * (width - cell_len(label)) + shortcuts[index]
-                        if width + cell_len(shortcuts[index]) + 4 <= size.columns
-                        else label
-                        for index, label in enumerate(rows, first)
-                    ]
+                    labeled = []
+                    for index, label in enumerate(rows, first):
+                        for command in shortcuts[index]:
+                            if width + cell_len(command) + 4 <= size.columns:
+                                label += " " * (width - cell_len(label)) + command
+                                break
+                        labeled.append(label)
+                    rows = labeled
                 row_width = min(
                     size.columns, max(Text(label).cell_len for label in rows) + 6
                 )
@@ -125,6 +130,9 @@ def choose_menu(
                 footer = hints(("↑↓", "Move"), ("Enter", "Select"), *cancel)
                 if footer.cell_len > size.columns:
                     footer = hints(("Enter", "Select"), *cancel)
+                if fresh:
+                    clear_screen_input(fd)
+                    fresh = False
                 draw_frame(console, [*lines, Text(), footer], size)
                 event = read_frame_event(fd, size)
                 if event == "cancel":

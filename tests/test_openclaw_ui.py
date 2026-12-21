@@ -617,19 +617,23 @@ def test_retry_browser_after_failed_launch(web_ui, tmp_path):
             )
             assert "secret" not in output and "bootstrap" not in output
             assert not (tmp_path / "opened").exists()
-            base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
             offset = len(tty.output)
             if attempt == 0:
+                base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
                 assert not select.select([tty.master], [], [], 0.6)[0]
             else:
                 fail.unlink()
             tty.send(b"o")
         output = tty.wait_for("[o] reopen", "Ctrl+C", from_byte=len(tty.output))
-        assert base in output and "secret" not in output and "bootstrap" not in output
+        assert "secret" not in output and "bootstrap" not in output
         assert (tmp_path / "opened").read_text().startswith(base + "#")
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
         assert termios.tcgetattr(tty.master) == mode
+        tty.drain()
+        history = tty.scrollback()
+        assert "[o]" not in history and "[Ctrl+C]" not in history
+        assert history.count(base) == 1
 
 
 def test_control_c_interrupts_a_stalled_retry(web_ui, tmp_path):

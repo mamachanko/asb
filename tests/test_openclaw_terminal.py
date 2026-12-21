@@ -5,6 +5,7 @@ import os
 import re
 import select
 import signal
+import sys
 import termios
 from time import monotonic
 
@@ -37,6 +38,27 @@ def terminal_logs(status_inventory, docker_log_launcher):
         )
 
     return logs, docker_log_launcher
+
+
+def test_log_handoff_discards_input_before_returning_to_the_shell(terminal_logs):
+    logs, launcher = terminal_logs
+    launcher.write_text("#!/bin/sh\necho 'first line'\n")
+    shell = (
+        "/bin/sh",
+        "-c",
+        '"$@"; read line; echo "received $line"',
+        "sh",
+        sys.executable,
+        "-m",
+        "asb",
+    )
+    with logs(entry_point=shell) as terminal:
+        terminal.wait_for("Fetching gateway logs")
+        terminal.send(b"stale\n")
+        terminal.wait_for("first line")
+        terminal.send(b"fresh\n")
+        terminal.wait_for("received fresh")
+        assert terminal.process.wait(timeout=5) == 0
 
 
 def test_slow_log_snapshot_clears_the_wait_before_the_first_line(terminal_logs):
@@ -363,6 +385,15 @@ def test_redirected_install_result_is_separate_from_plain_progress(docker_instal
         assert b"gateway is ready" in stdout
         assert b"gateway is ready" not in terminal.output
         assert b"\x1b" not in terminal.output + stdout
+
+
+def test_interrupt_on_ready_keeps_the_gateway_result(docker_install):
+    with docker_install() as terminal:
+        terminal.wait_for("OpenClaw gateway is ready", "[Esc] Finish", frame=True)
+        terminal.process.send_signal(signal.SIGINT)
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert terminal.scrollback().count("stopped OpenClaw gateway is ready.") == 1
 
 
 def test_short_ready_menu_waits_for_visible_target_before_handoff(docker_install):
@@ -832,7 +863,7 @@ def test_recovery_starts_only_after_consent_then_waits_for_another_choice(
     state.write_text(json.dumps(data))
     with asb.dashboard("-p", str(docker.root), "install", "-r", group="oc") as terminal:
         terminal.wait_for("Stopped", "Start and inspect", frame=True, timeout=3)
-        terminal.send(b"\r")
+        terminal.send(b"\r\x1b[B\r")
         terminal.wait_for("leaves it running", "▸ Cancel", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("Start and inspect", frame=True)
@@ -1938,4 +1969,6 @@ def test_dashboard_opens_chat_on_filtered_machine_and_refreshes(two_guests, tmp_
         terminal.wait_for("[Esc] Close", "Restore gateway", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert terminal.scrollback().count("Chat closed.") == 1
     assert other.read_text() == initial

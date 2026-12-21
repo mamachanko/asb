@@ -19,7 +19,13 @@ from rich.text import Text
 
 from asb.machine import MachineError, ProvisionError, SelectionChanged
 from asb.setup_output import scrub_setup_detail
-from asb.terminal_ui import current_screen_fd, draw_frame, keep_progress, output_size
+from asb.terminal_ui import (
+    current_screen_fd,
+    draw_frame,
+    inline_height,
+    keep_progress,
+    output_size,
+)
 from asb.theme import GOOD, INFO, INK, MUTED, heading, hints
 
 _Outcome = Literal["completed", "failed", "paused"]
@@ -105,13 +111,13 @@ class _SetupScreen:
         if self.pending:
             self.activity.append(self.pending.popleft())
             changed = True
-        if changed or size != self.last_size:
-            draw_frame(self.console, self._rows(min(size.lines, 14)), size)
+        if changed or size != self.last_size or size.lines == 1:
+            draw_frame(self.console, self._rows(inline_height(size.lines)), size)
             self.last_size = size
         else:
             # During slow SSH calls only the active row needs a repaint.
             row = self._active_line()
-            row.truncate(size.columns, overflow="ellipsis", pad=True)
+            row.truncate(size.columns, overflow="ellipsis")
             with self.console:
                 self.console.control(Control.move(y=-self.active_distance))
                 self.console.print(row, end="", no_wrap=True)
@@ -201,7 +207,7 @@ class _SetupScreen:
         self.pending.clear()
         self.activity.clear()
         size = output_size()
-        draw_frame(self.console, self._rows(min(size.lines, 14)), size)
+        draw_frame(self.console, self._rows(inline_height(size.lines)), size)
 
     def __enter__(self) -> "_SetupScreen":
         self.thread.start()

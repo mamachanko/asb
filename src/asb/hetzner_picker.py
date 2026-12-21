@@ -20,6 +20,7 @@ from asb.machine import MachineError
 from asb.terminal_ui import (
     Click,
     draw_frame,
+    inline_height,
     interactive_screen,
     output_size,
     read_event,
@@ -505,7 +506,7 @@ class OfferPicker:
                 size = output_size()
                 # Keep the comparison rows in short terminals. Reserve one
                 # line for a compact trail once the column headers fit.
-                height = min(24, size.lines - 1) if size.lines >= 18 else size.lines
+                height = inline_height(size.lines - int(size.lines >= 18))
                 draw_frame(console, self.frame(size.columns, height), size)
                 while size == output_size() and not self.overlay.update():
                     timeout = 0.1 if self.overlay.pending else 0.25

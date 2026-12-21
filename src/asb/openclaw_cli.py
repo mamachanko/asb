@@ -4,7 +4,7 @@ import os
 import shlex
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from typing import Annotated
@@ -61,6 +61,7 @@ from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     clear_picker,
     current_screen_fd,
+    input_hint,
     interactive_screen,
     preserve_terminal,
     return_to_menu,
@@ -360,11 +361,13 @@ def _install(
                         raise
                     changed = False
                     start = False
-            action = (
-                gateway_ready(fd, MachineChoice(record).label, detail, resume=resume)
-                if fd is not None
-                else "finish"
-            )
+            action = "finish"
+            if fd is not None:
+                # Only the optional handoff can still be interrupted.
+                with suppress(KeyboardInterrupt):
+                    action = gateway_ready(
+                        MachineChoice(record).label, detail, resume=resume
+                    )
     except _Interrupted as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(130) from error
@@ -372,7 +375,7 @@ def _install(
         if exit.exit_code:
             raise
         raise BackToMenu from exit
-    typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
+    _gateway_result(record, detail)
     with _report_error():
         if action == "shell":
             raise typer.Exit(
@@ -449,6 +452,10 @@ def _install_selected(
             resume=resume,
             expected=expected,
         )
+    _gateway_result(record, detail)
+
+
+def _gateway_result(record: MachineRecord, detail: str) -> None:
     typer.echo(f"{record.name} OpenClaw gateway is ready. {detail}")
 
 
@@ -874,7 +881,13 @@ def show_logs(
     def stream(start: bool) -> int:
         with waiting(f"Fetching {service} logs from {record.name}…") as stop:
             return read_logs(
-                record, follow=follow, start=start, connected=stop, model=model
+                record,
+                follow=follow,
+                start=start,
+                connected=partial(machine_cli._prepare_terminal_handoff, stop)
+                if stop or machine_cli._terminal()
+                else None,
+                model=model,
             )
 
     try:
@@ -930,18 +943,23 @@ def _launch_ui(record: MachineRecord) -> int:
     from asb.openclaw_ui import open_ui
 
     target = MachineChoice(record).label
+    displayed = None
 
     def connecting() -> None:
+        pending.close()
         pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
 
     def connected(address: str, opened: bool) -> None:
+        nonlocal displayed
         pending.close()
         tty.tcflush(fd, tty.TCIFLUSH)
         if not opened:
             typer.echo("Could not open the default browser.", err=True)
-        typer.echo(f"{target} · Control UI · {address}")
+        if displayed != address:
+            typer.echo(f"{target} · Control UI · {address}")
+            displayed = address
         action = "reopen the browser" if opened else "retry"
-        typer.echo(f"[o] {action}   [Ctrl+C] stop forwarding")
+        pending.enter_context(input_hint(f"[o] {action}   [Ctrl+C] stop forwarding"))
 
     fd = sys.stdin.fileno()
     saved = tty.tcgetattr(fd)
