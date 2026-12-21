@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from asb.command_stream import stream_command
 from asb.machine_assessment import assess, docker_state_issue
-from asb.setup_output import ssh_identity_conflict
+from asb.setup_output import scrub_setup_detail, ssh_identity_conflict
 
 if TYPE_CHECKING:
     from asb.hetzner_delete import HetznerDeletionPlan
@@ -1258,6 +1258,8 @@ def _complete_provision(
 
     try:
         _provision(record, step, progress, allow_start=allow_start)
+        if progress:
+            progress.verified(active_step)
     except SelectionChanged:
         raise
     except KeyboardInterrupt as exc:
@@ -1265,7 +1267,7 @@ def _complete_provision(
             record, f"Interrupted during setup · {active_step}", interrupted=True
         ) from exc
     except MachineError as exc:
-        message = f"{active_step}: {exc}"
+        message = f"{active_step}: {scrub_setup_detail(str(exc))}"
         record.error = message
         record.readiness = "failed"
         try:
