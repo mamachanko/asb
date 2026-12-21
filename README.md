@@ -27,7 +27,18 @@ From a checkout, run `uv sync --locked` once to install the dependencies. Then r
 
 Try **Create a machine**. Choose Docker or Hetzner, edit the name with Esc, and confirm the review. Offers, SSH keys, location and setup checks are simulated. No charges apply. At the ready screen, press Enter to try `whoami`, `pwd`, `hostname` and `exit` in the simulated shell, or Esc to finish. From Home, choose **Manage machines** to revisit a machine.
 
-The demo uses a temporary inventory and discards it on exit. It ignores your credentials and blocks external commands and network requests. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
+Open **Manage machines** or run `./scripts/demo m` to explore four examples.
+
+| Machine | Try this |
+| --- | --- |
+| `workbench` | Check the status of a ready Docker machine, then install OpenClaw and choose a release. |
+| `sleepy` | Open an agent shell. Decline the start prompt, then try again and approve it. |
+| `unfinished` | Resume Docker setup from the dashboard or run `./scripts/demo resume` in a fresh session. |
+| `lab` | Read the Hetzner machine’s gateway logs, restore the gateway at its installed release and check the logs again. |
+
+You can also review and confirm deletion. Changes affect only the temporary inventory. Exit and restart the demo to reset all four examples.
+
+The demo ignores your credentials. Codex sign-in, external apps, downloads and network requests are disabled. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
 
 ## Create and enter a machine
 
