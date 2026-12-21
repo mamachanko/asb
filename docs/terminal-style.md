@@ -36,6 +36,14 @@ Use the same unboxed layout in root help and public subcommand help. Accent `Usa
 - Keep ordinary flows quick. A charge requires a fresh confirmation after the entire review appears. Discard carried input. Explain the brief guard in place. If the quote changes, return to review.
 - Deletion starts on Cancel. Tab to Delete and press Enter, or click Delete to focus it and click again to confirm. D opens details. Reset destructive focus on resize. Keep erased and retained items visible together.
 
+## Choices and setup
+
+Show accepted choices above the current question with **›**. While editing a name, keep the runtime visible and restore the last accepted name as an editable default. Leave out the pending name and anything that depends on it. Highlighting an option, entering invalid input and cancelling leave no new history.
+
+On short terminals, collapse choices onto one line, then hide them before removing review details. If the Docker review still does not fit, keep Esc available and require a resize before creation. Clicks on the choices never activate a control below them.
+
+During setup, mark verified steps with **✓** and show a spinner and elapsed time beside the active step. Leave the accepted settings, verified steps and outcome in scrollback once the operation ends. Clear temporary activity and controls even when opening a shell. After an interruption use the recovery command to resume the same machine. The resume screen shows which machine was selected and which checks have passed during this attempt.
+
 ## Waiting for a result
 
 Give slow operations a name. If a terminal command is still waiting after about 250 ms, show a transient cyan spinner with a specific label such as “Checking gateway health…” or “Fetching gateway logs…”. Include elapsed time on longer waits. A fast command should leave no trace of the indicator. Use the same convention for provider lookups, diagnostics, release discovery and connection setup.
