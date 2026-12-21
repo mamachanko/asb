@@ -39,7 +39,7 @@ def test_dashboard_admin_shell_and_codex_on_same_guest(ready_hetzner):
         )
         terminal.send(b"\t\r")
         terminal.wait_for("admin /home/admin sandbox")
-        assert b"\x1b[?1049l" in terminal.output
+        assert b"\r\x1b[?25h" in terminal.output
         terminal.send(b"exit 7\n")
         terminal.wait_for(
             "Disconnected from admin shell", "status 7", "Open agent shell", frame=True

@@ -28,7 +28,7 @@ Remember selections only during the interactive session. Destructive pickers alw
 
 ## Navigation
 
-Follow the [terminal conventions](terminal-style.md) for arrows, Enter, Tab and mouse selection. In machine pickers, typing lowercase text filters immediately. Backspace edits the filter. Uppercase **A** toggles all machines, including unavailable ones with a reason. Uppercase **R** refreshes.
+Follow the [terminal conventions](terminal-style.md) for arrows, Enter, Tab and optional mouse selection (`ASB_MOUSE=1`). In machine pickers, typing lowercase text filters immediately. Backspace edits the filter. Uppercase **A** toggles all machines, including unavailable ones with a reason. Uppercase **R** refreshes.
 
 Esc clears an active filter first. Otherwise, go back one choice, preserving previous selections and filters. Skip choices supplied by flags. Esc at the entry point exits. Ctrl+C cancels the operation, preserving the existing interruption and recovery behavior during setup and installation.
 

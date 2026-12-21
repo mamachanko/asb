@@ -45,7 +45,7 @@ restart before continuing. If the server never restarts, inspect it in
 Hetzner Console before restarting it manually and resuming.
 
 Once the host and agent checks pass, press Enter to open the agent shell or
-Esc to finish. You can also click either action.
+Esc to finish. With `ASB_MOUSE=1` you can also click either action.
 
 ## Use the admin login
 

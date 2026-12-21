@@ -22,6 +22,7 @@ from asb.terminal_ui import (
     clear_screen_input,
     draw_frame,
     interactive_screen,
+    mouse_enabled,
     output_size,
     read_frame_event,
     supports_interactive_screen,
@@ -213,11 +214,13 @@ class MachinePicker:
         if changed:
             lines.append(Text("Selection changed. Choose a machine again.", WARN))
         if self.destructive:
-            hint = (
-                "To delete, click again."
-                if clicked
-                else "Move then Enter, or click twice."
-            )
+            hint = "Move then Enter to delete."
+            if mouse_enabled():
+                hint = (
+                    "To delete, click again."
+                    if clicked
+                    else "Move then Enter, or click twice."
+                )
             lines.append(Text(hint, WARN))
         if pending:
             activity = self.activity.render() if self.activity else None

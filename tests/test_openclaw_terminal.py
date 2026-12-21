@@ -182,6 +182,7 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
             "✓  Checking OpenClaw ownership", "Ctrl+C", from_byte=position, frame=True
         )
         terminal.wait_for("0:01")
+        assert not re.search(rb"\x1b\[\d+;\d+H", terminal.output)
         terminal.process.send_signal(signal.SIGINT)
         terminal.wait_for(
             "Last verified: Checking the OpenClaw runtime",
@@ -193,7 +194,7 @@ def test_guided_docker_install_preserves_verified_steps_on_resize_and_interrupt(
         assert terminal.process.wait(timeout=5) == 130
         assert b"gateway is ready" not in terminal.output
         assert b"\x1b[?25h" in terminal.output
-        assert b"\x1b[?1049l" in terminal.output
+        assert b"\r\x1b[?25h" in terminal.output
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
 
 
@@ -247,7 +248,7 @@ def test_guided_verbose_install_clears_activity_and_hands_off_to_the_agent(
         terminal.wait_for("▸ Open terminal UI", frame=True, from_byte=position)
         terminal.click("Open agent shell")
         terminal.wait_for("agent /home/agent sandbox")
-        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+        assert terminal.output.index(b"\r\x1b[?25h") < terminal.output.index(
             b"agent /home/"
         )
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
@@ -275,7 +276,7 @@ def test_finish_after_initial_install_failure_leaves_exact_retry_in_scrollback(
         terminal.click("[Esc] Finish")
         terminal.wait_for(retry, from_byte=position)
         assert terminal.process.wait(timeout=5) == 1
-        scrollback = terminal.output.rsplit(b"\x1b[?1049l", 1)[-1]
+        scrollback = terminal.output.rsplit(b"\r\x1b[?25h", 1)[-1]
         assert b"installer exited with 8" in scrollback
         assert scrollback.count(retry.encode()) == 1
 
@@ -375,7 +376,7 @@ def test_guided_docker_result_waits_for_fresh_enter_to_open_chat(
         terminal.send(b"hello\r")
         terminal.wait_for("Guest received hello")
         assert terminal.process.wait(timeout=5) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
     assert not (tmp_path / "downloads").exists()
 
@@ -432,7 +433,7 @@ def test_guided_docker_logs_return_after_the_snapshot(
         terminal.wait_for("recent entry [redacted]", timeout=5)
         assert terminal.process.wait(timeout=5) == 0
         assert b"guest-only-secret" not in terminal.output
-        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+        assert terminal.output.index(b"\r\x1b[?25h") < terminal.output.index(
             b"recent entry"
         )
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
@@ -474,8 +475,8 @@ def test_approve_start_before_discovery_and_cancel_without_install(
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
         assert b"Recording the requested" not in terminal.output
-        assert terminal.output.count(b"\x1b[?1049h") == 1
-        assert b"\x1b[?1049l" in terminal.output
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
+        assert b"\r\x1b[?25h" in terminal.output
         assert termios.tcgetattr(terminal.master)[3] & termios.ECHO
     assert json.loads(state.read_text())["State"]["Status"] == "running"
 
@@ -544,7 +545,7 @@ def test_offline_picker_accepts_a_pasted_release_after_resize(
         terminal.send(b"\r")
         terminal.wait_for("stopped OpenClaw gateway is ready.")
         assert terminal.process.wait(timeout=5) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
     assert not (tmp_path / "downloads").exists()
 
 

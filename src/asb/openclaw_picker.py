@@ -1,4 +1,4 @@
-"""Guided OpenClaw release choices in full-screen and text terminals."""
+"""Guided OpenClaw release choices in interactive and text terminals."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
