@@ -231,7 +231,7 @@ class MachinePicker:
             )
         if failed:
             lines.append(Text(f"Could not check {failed} · [A] Show reasons", WARN))
-        space = size.lines - len(lines) - 5
+        space = min(size.lines, 16) - len(lines) - 5
         split_reason = (
             self.require_detail
             and space >= 2

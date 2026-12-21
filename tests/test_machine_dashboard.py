@@ -1,12 +1,17 @@
 import json
 import re
+import termios
 
 from terminal_fixtures import update_readiness
 
 
 def test_dashboard_checks_the_filtered_machine_and_holds_results(status_inventory):
     asb, cloud, docker, _ = status_inventory
-    with asb.dashboard("-p", str(docker.root), width=80, height=18) as terminal:
+    with asb.dashboard(
+        group=None, cwd=docker.root, width=80, height=18, prior_output=b"prior result\n"
+    ) as terminal:
+        terminal.wait_for("Manage machines", frame=True)
+        terminal.click("Manage machines")
         terminal.wait_for("2 machines", "Pending allocation", frame=True)
         terminal.send(b"stop")
         terminal.wait_for("Filter: stop", "Stopped", "Status", frame=True, timeout=3)
@@ -24,22 +29,46 @@ def test_dashboard_checks_the_filtered_machine_and_holds_results(status_inventor
         )
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        assert "prior result" in history
+        assert history.count("Machine status") == 1
+        assert history.count("Readiness checks for stopped") == 1
+        assert "[Enter] Dashboard" not in history
+        assert "Filter:" not in history
     assert "container start" not in (cloud.parent / "provider-requests").read_text()
 
 
 def test_dashboard_admin_shell_and_codex_on_same_guest(ready_hetzner):
     asb, _, _, _ = ready_hetzner
-    with asb.dashboard() as terminal:
-        terminal.wait_for(
+    with asb.dashboard(width=80, height=50) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        tall = terminal.wait_for(
             "Open agent shell",
             "Open admin shell",
             "Sign in to Codex",
             frame=True,
             timeout=3,
         )
+        assert len(tall.splitlines()) < 20
+        terminal.send(b"sand")
+        terminal.wait_for("Filter: sand", frame=True)
+        start = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for(
+            "Filter: sand", "Open agent shell", frame=True, from_byte=start
+        )
+        terminal.send(b"R")
+        frame = terminal.wait_for("Checks refreshed.", frame=True)
+        assert "Saved setup" in frame
+        assert "Last readiness check" in frame
+        assert "Last successful check" in frame
         terminal.send(b"\t\r")
         terminal.wait_for("admin /home/admin sandbox")
-        assert b"\r\x1b[?25h" in terminal.output
+        assert termios.tcgetattr(terminal.master) == mode
+        for control in (b"?25", b"?1000", b"?1006", b"?2004"):
+            final = b"h" if control == b"?25" else b"l"
+            assert terminal.output.rsplit(control, 1)[1].startswith(final)
         terminal.send(b"exit 7\n")
         terminal.wait_for(
             "Disconnected from admin shell", "status 7", "Open agent shell", frame=True
@@ -57,6 +86,8 @@ def test_dashboard_admin_shell_and_codex_on_same_guest(ready_hetzner):
             frame=True,
             from_byte=len(terminal.output),
         )
+        terminal.send(b"\x1b")
+        terminal.wait_for("[Esc] Close", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
 
@@ -190,6 +221,20 @@ def test_dashboard_refuses_a_replacement_and_refreshes_removed_targets(
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
     assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
+def test_clearing_an_empty_filter_restores_the_selected_machine(status_inventory):
+    asb, _, docker, _ = status_inventory
+    with asb.dashboard(cwd=docker.root, width=80, height=18, mouse=False) as terminal:
+        terminal.wait_for("Pending allocation", frame=True)
+        terminal.send(b"\x1b[B")
+        terminal.wait_for("▸  stopped", "Stopped", frame=True)
+        terminal.send(b"qqq")
+        terminal.wait_for("Filter: qqq", "No matching machines", frame=True)
+        terminal.send(b"\x1b")
+        terminal.wait_for("2 machines", "▸  stopped", "Stopped", frame=True, timeout=2)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
 
 
 def test_dashboard_supports_compact_keyboard_navigation(status_inventory):

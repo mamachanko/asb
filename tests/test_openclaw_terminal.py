@@ -1578,6 +1578,8 @@ def test_dashboard_asks_before_start_then_inspects_and_reads_logs(
         terminal.wait_for("[Esc] Close", "View gateway logs", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert terminal.scrollback().count("restored [redacted]") == 1
         assert b"guest-only-secret" not in terminal.output
     assert (tmp_path / "provider-requests").read_text().count("container start") == 1
 

@@ -28,6 +28,7 @@ from asb.openclaw import (
     gateway_availability,
     gateway_status,
 )
+from asb.task_menu import ExitMenu
 from asb.terminal_ui import (
     Click,
     TypedText,
@@ -149,6 +150,7 @@ class _Dashboard:
         self.records = self.all_records.copy()
         self.query = ""
         self.selected = 0
+        self.last_visible_id: str | None = None
         self.choose_machine = True
         self.focus = 0
         self.view: HetznerVisit | _DockerVisit | None = None
@@ -167,15 +169,17 @@ class _Dashboard:
 
     def _filter(self, query: str) -> bool:
         previous = self.record.id if self.records else None
+        target = previous or self.last_visible_id
         self.query = query
         self.records = [
             record
             for record in self.all_records
             if query.casefold() in MachineChoice(record).label.casefold()
         ]
+        self.last_visible_id = None if self.records else target
         self.focus = 0
         self.selected = next(
-            (i for i, record in enumerate(self.records) if record.id == previous), 0
+            (i for i, record in enumerate(self.records) if record.id == target), 0
         )
         if not self.records or self.record.id != previous:
             self.notice = ""
@@ -309,7 +313,7 @@ class _Dashboard:
             self.notice = str(error)
 
     def _machine_rows(self, width: int, height: int, lines: list[Text]) -> None:
-        count = max(1, min(6, height - 19 - self._ssh_unreachable))
+        count = max(1, min(3, height - 17 - self._ssh_unreachable))
         first = max(0, self.selected - count + 1)
         for index in range(first, min(first + count, len(self.records))):
             record = self.records[index]
@@ -344,21 +348,26 @@ class _Dashboard:
             else:
                 title, color = "Agent shell unavailable", WARN
             rows.append(Text(f"  ●  {title}", f"bold {color}"))
+        allocation = self.record.hetzner
+        show_map = (
+            allocation and width >= 96 and height >= 22 and not self._ssh_unreachable
+        )
         if height >= 16:
-            rows.append(Text(f"     Checked {view.checked_at}", MUTED))
-        if height > 20:
-            rows.append(Text())
+            checked = Text(f"     Checked {view.checked_at}", MUTED)
+            if rows and not show_map and rows[-1].cell_len + checked.cell_len <= width:
+                rows[-1].append_text(checked)
+            else:
+                rows.append(checked)
         rows.append(_check_line(view.provider, provider=True))
         if isinstance(view, HetznerVisit):
             rows.extend(
                 _check_line(check) for check in (view.ssh, view.host, view.agent)
             )
         rows.append(_gateway_line(view, self.availability))
-        if height > 20:
+        if show_map:
             rows.append(Text())
         assessment = assess(self.record)
-        if isinstance(view, _DockerVisit):
-            rows.append(Text(f"  Last readiness check    {assessment.last_check}", INK))
+        rows.append(Text(f"  Last readiness check    {assessment.last_check}", INK))
         rows.extend(
             (
                 Text.assemble(
@@ -371,8 +380,7 @@ class _Dashboard:
                 ),
             )
         )
-        allocation = self.record.hetzner
-        if allocation and width >= 96 and height >= 22 and not self._ssh_unreachable:
+        if allocation and show_map:
             panel_width = min(33, width // 3)
             for row, panel in zip(
                 rows, _location_panel(allocation.location, panel_width), strict=False
@@ -426,15 +434,15 @@ class _Dashboard:
         count = len(self.records)
         machine_count = f"{count} {'machine' if count == 1 else 'machines'}"
         lines = [
-            heading("Machines"),
-            Text(f"  {self.inventory.root.name}  ·  {machine_count}", MUTED),
+            Text.assemble(
+                heading("Machines"),
+                (f"  {self.inventory.root.name}  ·  {machine_count}", MUTED),
+            ),
             Text(f"  Filter: {self.query}", MUTED),
         ]
         if not self.records:
             return [*lines, Text("No matching machines."), hints(("Esc", "Clear"))]
         self._machine_rows(width, height, lines)
-        if height > 20:
-            lines.append(Text())
         details = self._readiness_rows(width, height)
         notice = self._notice()
         limit = max(1, height - len(lines) - 2 - bool(notice) - min(2, len(details)))
@@ -595,7 +603,7 @@ def show_dashboard(
             except typer.Exit as exit:
                 notice = "Cancelled." if not exit.exit_code else None
             if notice is None and not return_to_menu("Dashboard"):
-                return dashboard.record.id
+                raise ExitMenu
             dashboard.reload()
             dashboard.notice = notice or ""
         if dashboard.notice:

@@ -1,5 +1,6 @@
 import json
 import signal
+import termios
 
 import pytest
 
@@ -23,11 +24,29 @@ def test_status_filters_and_keeps_selection_when_clearing_search(status_inventor
         assert json.loads(stdout)["id"] == docker.id
 
 
-def test_doctor_retries_and_picks_after_resizing(status_inventory):
-    import fcntl
-    import struct
-    import termios
+def test_tall_picker_keeps_the_selected_machine_visible_on_resize(status_inventory):
+    asb, _, docker, other = status_inventory
+    saved = json.loads(other.path.read_text())
+    for i in range(20):
+        machine = {**saved, "id": f"{i:032x}", "name": f"cloud-{i:02}"}
+        other.path.with_name(f"{machine['id']}.json").write_text(json.dumps(machine))
+    with asb.dashboard(
+        "-p", str(docker.root), "status", "--json", height=60, capture_stdout=True
+    ) as terminal:
+        frame = terminal.wait_for("Inspect a machine", "Filter:", frame=True)
+        assert len(frame.splitlines()) < 16
+        terminal.send(b"\x1b[A")
+        terminal.wait_for("▸ stopped", frame=True)
+        start = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for("▸ stopped", "[Enter] Select", from_byte=start, frame=True)
+        terminal.send(b"\r")
+        stdout, _ = terminal.process.communicate(timeout=5)
+        assert terminal.process.returncode == 0
+        assert json.loads(stdout)["id"] == docker.id
 
+
+def test_doctor_retries_and_picks_after_resizing(status_inventory):
     asb, cloud, docker, _ = status_inventory
     with asb.dashboard(
         "--project", str(docker.root), "doctor", width=80, height=18
@@ -39,9 +58,7 @@ def test_doctor_retries_and_picks_after_resizing(status_inventory):
         docker.path.write_text(json.dumps({**saved, "name": "new-name"}))
         terminal.send(b"\t\r")
         terminal.wait_for("Filter: rec", "new-name", frame=True)
-        fcntl.ioctl(
-            terminal.master, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 48, 0, 0)
-        )
+        termios.tcsetwinsize(terminal.master, (12, 48))
         terminal.wait_for(
             "new-name", "Docker", frame=True, from_byte=len(terminal.output)
         )
