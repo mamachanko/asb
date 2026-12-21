@@ -1,12 +1,15 @@
-"""Choose a task, then leave the alternate screen while the command runs."""
+"""Run tasks below the shell prompt, keeping results in scrollback."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import typer
+from rich.console import Console
+from rich.text import Text
 
 from asb.create_runtime import choose_menu
 from asb.terminal_ui import return_to_menu, supports_interactive_screen
+from asb.theme import INFO
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,8 @@ def run_tasks(title: str, tasks: tuple[Task, ...]) -> None:
         if choice is None:
             return
         selected = choice
+        if supports_interactive_screen():
+            Console().print(Text(f"  ▸ {tasks[choice].command}", INFO))
         try:
             tasks[choice].run()
         except BackToMenu:

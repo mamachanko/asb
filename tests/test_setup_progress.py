@@ -189,7 +189,8 @@ def test_plain_resume_output(monkeypatch, tmp_path, verbose, ci):
     assert "Installing tools" not in result.stdout
 
 
-def test_full_screen_keeps_progress_during_slow_ssh_and_resize(capsys, monkeypatch):
+def test_inline_block_keeps_progress_during_slow_ssh_and_resize(capsys, monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
     size = os.terminal_size((96, 40))
     now = 0
     monkeypatch.setattr(setup_display, "output_size", lambda: size)
@@ -215,7 +216,7 @@ def test_full_screen_keeps_progress_during_slow_ssh_and_resize(capsys, monkeypat
     assert "Installing vim" not in first
     for _ in range(3):
         display._refresh()
-    frame = capsys.readouterr().out.rsplit("\x1b[H", 1)[-1]
+    frame = capsys.readouterr().out.rsplit("\r\x1b[0K", 1)[-1]
     assert frame.count("SSH identity verified") == 1
     assert frame.count("Reading package index") == 1
     assert frame.count("Installing vim") == 1

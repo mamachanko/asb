@@ -77,7 +77,7 @@ def test_home_returns_from_shell_dashboard_and_login(ready_hetzner):
         terminal.wait_for("▸ Open agent shell", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("agent /home/agent sandbox")
-        assert b"\x1b[?1049l" in terminal.output
+        assert b"\r\x1b[?25h" in terminal.output
         terminal.send(b"exit 7\n")
         terminal.wait_for("Shell exited with status 7", "[Enter] Home", timeout=3)
         terminal.send(b"\r")
@@ -209,3 +209,51 @@ def test_home_reopens_dashboard_on_the_same_machine(status_inventory):
         terminal.wait_for("▸ Manage machines", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
+
+
+def test_home_keeps_shell_output_and_selected_shortcut_after_back_and_resize(
+    subprocess_cloud,
+):
+    asb, _ = subprocess_cloud
+    with asb.dashboard(
+        group=None, height=40, mouse=False, prior_output=b"previous result\n$ asb\n"
+    ) as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.wait_for("▸ Open agent shell", "[Esc] Exit")
+        assert b"\x1b[?1049" not in terminal.output
+        assert b"\x1b[?1000h" not in terminal.output
+        terminal.send(b"\t\r")
+        terminal.wait_for("▸ Hetzner Cloud", frame=True)
+        start = len(terminal.output)
+        termios.tcsetwinsize(terminal.master, (18, 80))
+        terminal.wait_for("▸ Hetzner Cloud", from_byte=start, frame=True)
+        assert terminal.scrollback().startswith(
+            "previous result\n$ asb\n  ▸ asb create\n"
+        )
+        terminal.send(b"\x1b")
+        terminal.wait_for("▸ Create a machine", "[Esc] Exit", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert (
+            terminal.scrollback().rstrip()
+            == "previous result\n$ asb\n  ▸ asb create\nCancelled."
+        )
+        assert terminal.output.endswith(b"\x1b[?25h")
+        assert termios.tcgetattr(terminal.master) == mode
+
+
+def test_deletion_hints_only_advertise_available_controls(status_inventory):
+    asb, _, docker, _ = status_inventory
+    with asb.dashboard(group=None, cwd=docker.root, mouse=False) as terminal:
+        terminal.wait_for("▸ Open agent shell", frame=True)
+        terminal.send(b"\x1b[B" * 8 + b"\r")
+        terminal.wait_for("Select a machine to delete", "stopped", frame=True)
+        terminal.send(b"stop\r")
+        terminal.wait_for("▸ Cancel", "bind-mounted", frame=True)
+        terminal.send(b"\t")
+        review = terminal.wait_for("Press Enter", frame=True)
+        assert "click" not in review
+        terminal.send(b"\x1b")
+        terminal.wait_for("Filter: stop", frame=True)
+        assert docker.path.exists()

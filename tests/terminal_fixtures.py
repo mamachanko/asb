@@ -220,15 +220,19 @@ def subprocess_cloud(tmp_path, catalog):
         width=118,
         height=25,
         term="xterm-256color",
+        mouse=True,
+        prior_output=b"",
         capture_stdout=False,
         capture_stderr=False,
     ):
         master, child = pty.openpty()
         fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+        if prior_output:
+            os.write(child, prior_output)
         with subprocess.Popen(
             [*entry_point, *([group] if group else []), *args],
             cwd=cwd,
-            env={**env, "TERM": term},
+            env={**env, "TERM": term, "ASB_MOUSE": "1" if mouse else "0"},
             stdin=child,
             stdout=subprocess.PIPE if capture_stdout else child,
             stderr=subprocess.PIPE if capture_stderr else child,

@@ -296,7 +296,7 @@ def test_dashboard_offers_inline_action_and_copyable_docker_recovery(
         terminal.wait_for(target, "[Enter] Dashboard")
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
-        _, closed, output = terminal.output.partition(b"\x1b[?1049l")
+        _, closed, output = terminal.output.partition(b"\r\x1b[?25h")
         assert closed
         command = next(line for line in output.decode().splitlines() if target in line)
         args = shlex.split(command)
@@ -832,7 +832,7 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         terminal.wait_for(
             "Setting up Hetzner machine", "Creating Hetzner SSH firewall."
         )
-        assert b"\x1b[?1049l" not in terminal.output
+        assert b"\r\x1b[?25h" not in terminal.output
         (tmp_path / "allow-apply").touch()
         terminal.wait_for(
             "sandbox is ready",
@@ -843,8 +843,8 @@ def test_hetzner_agent_key_is_chosen_and_reused_across_processes(
         terminal.send(b"\x1b")
         terminal.wait_for("Host and agent environment verified.")
         assert terminal.process.wait(timeout=5) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
-        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
         assert b"fixture-token" not in terminal.output
 
     [record] = (tmp_path / ".asb" / "machines").glob("*.json")
@@ -987,8 +987,8 @@ def test_confirmed_hetzner_creation_pins_the_host_and_logs_in_automatically(
         terminal.click("Finish")
         terminal.wait_for("Host and agent environment verified.")
         assert terminal.process.wait(timeout=5) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
-        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
 
     cloud = json.loads(cloud_file.read_text())
     [server] = cloud["servers"]
@@ -1572,8 +1572,8 @@ def test_review_changes_offer_and_cancels_with_one_compact_screen(
             terminal.click(action)
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
-        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
     assert not (tmp_path / ".asb").exists()
     assert json.loads(cloud_file.read_text())["applies"] == 0
 
@@ -2651,7 +2651,7 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         assert "Setup failed" not in output
         assert "Hetzner server:" not in output and "Record:" not in output
         assert f"create --resume {recovery_id(tmp_path)}" in output
-        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
         assert terminal.process.wait(timeout=5) == 1
 
     allocated = cloud_file.read_bytes()
@@ -2730,7 +2730,7 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
             "Resume with:",
         )
         assert terminal.process.wait(timeout=5) == 1
-        assert terminal.output.count(b"\x1b[?1049l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
         assert "Open agent shell" not in output
         assert "Create machine?" not in output
     assert json.loads(guest.read_text())["commands"] == [
@@ -2806,12 +2806,12 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
         )
         assert b"Ubuntu security updates verified" in terminal.output
         assert b"Server ID" not in terminal.output
-        assert b"\x1b[?1049l" not in terminal.output
+        assert b"\r\x1b[?25h" not in terminal.output
         terminal.send(b"\rexit 79\r")
         terminal.wait_for("agent /home/agent sandbox")
-        assert terminal.output.count(b"\x1b[?1049h") == 1
-        assert terminal.output.count(b"\x1b[?1049l") == 1
-        assert terminal.output.index(b"\x1b[?1049l") < terminal.output.index(
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
+        assert terminal.output.count(b"\r\x1b[?25h") == 1
+        assert terminal.output.index(b"\r\x1b[?25h") < terminal.output.index(
             b"agent /home/agent sandbox"
         )
         assert termios.tcgetattr(terminal.master)[3] & termios.ICANON
@@ -3197,7 +3197,7 @@ def test_machine_listing_and_docker_review_are_compact_and_cancellable(
         terminal.send(b"\r\r")
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
-        assert terminal.output.count(b"\x1b[?1049h") == 1
+        assert terminal.output.count(b"\r\x1b[?25l") == 1
     assert docker.path.read_bytes() == before
     assert "container rm" not in trace.read_text()
 

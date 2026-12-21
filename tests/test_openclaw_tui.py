@@ -167,7 +167,7 @@ def test_tui_requires_a_choice_after_a_failed_check(docker_tui, status_inventory
         terminal.send(b"\r")
         terminal.wait_for("OpenClaw chat as agent")
         assert (
-            b"Opening OpenClaw on stopped" in terminal.output.split(b"\x1b[?1049l")[-1]
+            b"Opening OpenClaw on stopped" in terminal.output.split(b"\r\x1b[?25h")[-1]
         )
         terminal.send(b"hello\r")
         terminal.wait_for("Guest received hello")

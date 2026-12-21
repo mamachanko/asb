@@ -1,4 +1,4 @@
-"""Native terminal input and an alternate screen for Rich pickers."""
+"""Native terminal input and inline Rich pickers."""
 
 import os
 import re
@@ -13,9 +13,22 @@ from dataclasses import dataclass
 from rich.console import Console
 from rich.text import Text
 
-_OPEN_SCREEN = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
-_CLOSE_SCREEN = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
-_screen_fd: ContextVar[int | None] = ContextVar("screen_fd", default=None)
+
+@dataclass
+class _InlineBlock:
+    fd: int
+    mouse: bool
+    rows: int = 0
+    size: os.terminal_size | None = None
+
+    def erase(self) -> str:
+        # The cursor rests one line below the picker. Never go to the
+        # terminal origin or erase output above our first row.
+        rows, self.rows = self.rows, 0
+        return "\r" + "\x1b[1A\x1b[2K" * rows
+
+
+_block: ContextVar[_InlineBlock | None] = ContextVar("block", default=None)
 
 
 @dataclass(frozen=True)
@@ -27,6 +40,38 @@ class Click:
 @dataclass(frozen=True)
 class TypedText:
     value: str
+
+
+def _click(fd: int, x: int, y: int) -> Click | None:
+    block = _block.get()
+    if not block or not block.mouse or not block.rows or not block.size:
+        return None
+    size = block.size
+    if not (1 <= x <= size.columns and 1 <= y <= size.lines):
+        return None
+    # Mouse reports use physical rows. Ask for the cursor below the inline
+    # block, since printing and scrolling can both shift its origin.
+    sys.stdout.write("\x1b[6n")
+    sys.stdout.flush()
+    data = bytearray()
+    while len(data) < 64 and select.select([fd], [], [], 0.1)[0]:
+        byte = os.read(fd, 1)
+        if not byte:
+            break
+        data.extend(byte)
+        if byte == b"R":
+            cursor = re.search(rb"\x1b\[(\d+);1R$", data)
+            if (
+                cursor
+                and output_size() == size
+                and block.rows < int(cursor[1]) <= size.lines
+            ):
+                body = block.rows
+                row = y - int(cursor[1]) + body + 1
+                if 1 <= row <= body:
+                    return Click(x, row)
+            break
+    return None
 
 
 def supports_interactive_screen() -> bool:
@@ -67,9 +112,11 @@ def read_event(fd: int, *, text: bool = False) -> str | Click | TypedText | None
                 break
     mouse = re.fullmatch(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])", data)
     if mouse:
+        if not mouse_enabled():
+            return None
         button, x, y = map(int, mouse.groups()[:3])
         if button == 0 and mouse[4] == b"M":
-            return Click(x, y)
+            return _click(fd, x, y)
         return {64: "up", 65: "down"}.get(button)
     if text:
         if data == b"\x1b[200~":
@@ -146,15 +193,21 @@ def interactive_screen() -> Iterator[int]:
         return
 
     fd = sys.stdin.fileno()
-    token = _screen_fd.set(fd)
+    block = _InlineBlock(fd, mouse=os.getenv("ASB_MOUSE") == "1")
+    token = _block.set(block)
     try:
         with _key_input(fd):
-            sys.stdout.write(_OPEN_SCREEN)
+            sys.stdout.write("\r\x1b[?25l")
+            if block.mouse:
+                sys.stdout.write("\x1b[?1000h\x1b[?1006h")
             sys.stdout.flush()
             yield fd
     finally:
-        _screen_fd.reset(token)
-        sys.stdout.write(_CLOSE_SCREEN)
+        _block.reset(token)
+        sys.stdout.write(block.erase())
+        if block.mouse:
+            sys.stdout.write("\x1b[?1006l\x1b[?1000l")
+        sys.stdout.write("\r\x1b[?25h")
         sys.stdout.flush()
 
 
@@ -190,12 +243,16 @@ def return_to_menu(label: str) -> bool:
             if choice in ("0", "1", ""):
                 return choice != "0"
     fd = sys.stdin.fileno()
-    with _key_input(fd):
-        print(f"[Enter] {label}   [Esc] Exit", flush=True)
-        while True:
-            event = read_event(fd)
-            if event in ("activate", "cancel"):
-                return event == "activate"
+    try:
+        with _key_input(fd):
+            Console().print(Text(f"[Enter] {label}   [Esc] Exit"), end="", no_wrap=True)
+            while True:
+                event = read_event(fd)
+                if event in ("activate", "cancel"):
+                    return event == "activate"
+    finally:
+        sys.stdout.write("\r\x1b[2K")
+        sys.stdout.flush()
 
 
 @contextmanager
@@ -210,7 +267,13 @@ def bracketed_paste() -> Iterator[None]:
 
 
 def current_screen_fd() -> int | None:
-    return _screen_fd.get()
+    block = _block.get()
+    return block.fd if block else None
+
+
+def mouse_enabled() -> bool:
+    block = _block.get()
+    return block is not None and block.mouse
 
 
 def clear_screen_input(fd: int) -> None:
@@ -219,15 +282,24 @@ def clear_screen_input(fd: int) -> None:
     termios.tcflush(fd, termios.TCIFLUSH)
 
 
-def clear_screen() -> None:
-    sys.stdout.write("\x1b[?25l\x1b[H\x1b[J")
-    sys.stdout.flush()
+def clear_picker() -> None:
+    if block := _block.get():
+        sys.stdout.write(block.erase())
+        sys.stdout.flush()
 
 
 def draw_frame(console: Console, lines: list[Text], size: os.terminal_size) -> None:
     console.size = size
+    block = _block.get()
     with console.capture() as capture:
         for line in lines:
             console.print(line, overflow="ellipsis", no_wrap=True)
-    sys.stdout.write("\x1b[H" + capture.get().replace("\n", "\x1b[K\n") + "\x1b[J")
+    rendered = capture.get()
+    erase = block.erase() if block else ""
+    if block:
+        block.size = size
+        block.rows = rendered.count("\n")
+    sys.stdout.write(
+        erase + "\r\x1b[0K" + rendered.replace("\n", "\x1b[K\n") + "\x1b[K"
+    )
     sys.stdout.flush()

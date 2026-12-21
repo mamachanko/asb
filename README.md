@@ -4,7 +4,9 @@
 
 Run `uv run asb` in a terminal to choose a task. **Home** offers shell access, creation, setup resume, machine management, OpenClaw installation and recovery, gateway logs, Codex sign-in and deletion review. To open the dashboard directly, use `uv run asb machine`. For help, run `uv run asb --help`.
 
-Choose a row with the arrow keys and Enter, click it, or enter its number in a text terminal. Where space permits, each row shows the [command shortcut](#command-shortcuts). Esc clears a filter, backs up one choice or exits at Home. After reading a result, press Enter to return to Home or Esc to exit. Direct commands return to the calling terminal.
+ASB opens below the shell prompt. The selected task’s shortcut stays in scrollback alongside reports and results. By default, your terminal handles scrolling and text selection. To use the mouse shortcuts described below, set `ASB_MOUSE=1` in a terminal that supports cursor position reports.
+
+Choose a row with the arrow keys and Enter, or enter its number in a text terminal. Where space permits, each row shows the [command shortcut](#command-shortcuts). Esc clears a filter, backs up one choice or exits at Home. After reading a result, press Enter to return to Home or Esc to exit. Direct commands return to the calling terminal.
 
 Home uses the nearest inventory. Opening or leaving Home creates no files. Deleting a machine through Home always opens a review with Cancel selected. Each Hetzner purchase needs fresh confirmation.
 

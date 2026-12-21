@@ -5,6 +5,7 @@ import sys
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from threading import Event, Lock, Thread
 from typing import Literal
@@ -79,13 +80,15 @@ class _SetupScreen:
         self.active: _Operation | None = None
         self.confirmed: list[str] = []
         self.last_completed: str | None = None
-        self.active_row = 0
+        self.active_distance = 0
         self.last_size: os.terminal_size | None = None
         self.pending: deque[str] = deque(maxlen=32)
         self.activity: deque[str] = deque(maxlen=80)
         self.lock = Lock()
         self.stopped = Event()
-        self.thread = Thread(target=self._animate, daemon=True)
+        self.thread = Thread(
+            target=copy_context().run, args=(self._animate,), daemon=True
+        )
 
     def _animate(self) -> None:
         while not self.stopped.wait(0.1):
@@ -100,15 +103,16 @@ class _SetupScreen:
             self.activity.append(self.pending.popleft())
             changed = True
         if changed or size != self.last_size:
-            draw_frame(self.console, self._rows(size.lines), size)
+            draw_frame(self.console, self._rows(min(size.lines, 14)), size)
             self.last_size = size
         else:
             # During slow SSH calls only the active row needs a repaint.
             row = self._active_line()
             row.truncate(size.columns, overflow="ellipsis", pad=True)
             with self.console:
-                self.console.control(Control.move_to(0, self.active_row))
+                self.console.control(Control.move(y=-self.active_distance))
                 self.console.print(row, end="", no_wrap=True)
+                self.console.control(Control.move_to_column(0, y=self.active_distance))
 
     def _active_line(self) -> Text:
         assert self.active is not None
@@ -121,6 +125,11 @@ class _SetupScreen:
             (f"  {elapsed // 60}:{elapsed % 60:02}", MUTED),
         )
 
+    def _verified_rows(self) -> list[Text]:
+        return [
+            Text.assemble(("  ✓  ", GOOD), (label, INK)) for label in self.confirmed
+        ]
+
     def _rows(self, height: int) -> list[Text]:
         rows = []
         # Leave the bottom row free so a newline never scrolls the screen.
@@ -129,19 +138,18 @@ class _SetupScreen:
             rows.extend([heading(self.title), Text()])
         footer = [hints(("Ctrl+C", "Interrupt"))] if space >= 8 else []
         available = space - len(rows) - len(footer) - 1
-        for label in self.confirmed[max(0, len(self.confirmed) - available) :]:
-            rows.append(Text.assemble(("  ✓  ", GOOD), (label, INK)))
+        if available > 0:
+            rows.extend(self._verified_rows()[-available:])
         if self.active is None:
             return rows
-        self.active_row = len(rows)
+        active_row = len(rows)
         rows.append(self._active_line())
         room = space - len(rows) - len(footer)
         if room and self.activity:
             count = min(room, 80 if self.verbose else 12)
             for detail in list(self.activity)[-count:]:
                 rows.append(Text.assemble(("  │  ", INFO), (detail, MUTED)))
-        if footer:
-            rows.extend(Text() for _ in range(space - len(rows) - len(footer)))
+        self.active_distance = len(rows) + len(footer) - active_row
         return [*rows, *footer]
 
     def step(self, label: str, *, polling: bool = False) -> None:
@@ -190,7 +198,7 @@ class _SetupScreen:
         self.pending.clear()
         self.activity.clear()
         size = output_size()
-        draw_frame(self.console, self._rows(size.lines), size)
+        draw_frame(self.console, self._rows(min(size.lines, 14)), size)
 
     def __enter__(self) -> "_SetupScreen":
         self.thread.start()

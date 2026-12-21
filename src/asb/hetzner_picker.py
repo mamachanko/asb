@@ -499,7 +499,7 @@ class OfferPicker:
         return lines[: max(1, height - 1)]
 
     def pick(self) -> Offer | None:
-        """Choose one available offer or cancel in a mouse-enabled POSIX terminal."""
+        """Choose one available offer or cancel in an interactive POSIX terminal."""
         console = Console(highlight=False, force_terminal=True)
         with interactive_screen() as fd:
             while True:
