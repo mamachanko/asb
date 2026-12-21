@@ -375,8 +375,10 @@ def test_text_name_allows_back_without_reserving_machine_names(
     _docker(binaries)
     with create(TERM="dumb") as terminal:
         terminal.wait_for("Where should this machine run?")
-        terminal.send(b"docker\nback\nb\n")
-        terminal.wait_for("Machine     back", "Name [back]")
+        terminal.send(b"docker\nback\ny\n")
+        terminal.wait_for("Machine     back", "Create this machine?")
+        terminal.send(b"b\n")
+        terminal.wait_for("Name [back]")
         terminal.send(b":back\n")
         terminal.wait_for("[docker]")
         terminal.send(b"\n:cancel\n")
