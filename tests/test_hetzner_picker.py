@@ -752,7 +752,7 @@ def test_tall_catalog_stays_inline_and_retains_map_and_click_targets(terminal):
     trail, catalog = frame.split("asb  /  Choose an offer")
     assert "Runtime   Hetzner Cloud" in trail and "Name      sandbox" in trail
     assert len(trail.splitlines()) <= 3
-    assert len(catalog.splitlines()) <= 24
+    assert 24 < len(catalog.splitlines()) < 32
     start = len(terminal.output)
     terminal.click("ccx63")
     terminal.wait_for("▸ ccx63", "◆ Ashburn · ash", from_byte=start, frame=True)

@@ -21,6 +21,7 @@ from asb.terminal_ui import (
     bracketed_paste,
     clear_screen_input,
     draw_frame,
+    inline_height,
     interactive_screen,
     mouse_enabled,
     output_size,
@@ -231,7 +232,7 @@ class MachinePicker:
             )
         if failed:
             lines.append(Text(f"Could not check {failed} · [A] Show reasons", WARN))
-        space = min(size.lines, 16) - len(lines) - 5
+        space = inline_height(size.lines) - len(lines) - 5
         split_reason = (
             self.require_detail
             and space >= 2

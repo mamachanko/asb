@@ -34,7 +34,8 @@ def test_tall_picker_keeps_the_selected_machine_visible_on_resize(status_invento
         "-p", str(docker.root), "status", "--json", height=60, capture_stdout=True
     ) as terminal:
         frame = terminal.wait_for("Inspect a machine", "Filter:", frame=True)
-        assert len(frame.splitlines()) < 16
+        assert "cloud-11" in frame
+        assert len(frame.splitlines()) < 30
         terminal.send(b"\x1b[A")
         terminal.wait_for("▸ stopped", frame=True)
         start = len(terminal.output)

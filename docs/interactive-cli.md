@@ -30,7 +30,7 @@ Remember selections only during the interactive session. Destructive pickers alw
 
 Follow the [terminal conventions](terminal-style.md) for arrows, Enter, Tab and optional mouse selection (`ASB_MOUSE=1`). In machine pickers, typing lowercase text filters immediately. Backspace edits the filter. Uppercase **A** toggles all machines, including unavailable ones with a reason. Uppercase **R** refreshes.
 
-Esc clears an active filter first. Otherwise, go back one choice, preserving previous selections and filters. Skip choices supplied by flags. Esc at the entry point exits. Ctrl+C cancels the operation, preserving the existing interruption and recovery behavior during setup and installation.
+Esc clears an active filter first. Otherwise, go back one choice, preserving previous selections and filters. Skip choices supplied by flags. Esc at the entry point exits. At a ready screen, Ctrl+C finishes and keeps the verified result. During an operation Ctrl+C cancels it, preserving the existing interruption and recovery behavior during setup and installation.
 
 In text-only terminals, offer numbered choices with explicit cancellation. Keep redirected input and output compatible with existing scripts.
 

@@ -1,5 +1,7 @@
 import json
+import shlex
 import signal
+import sys
 import termios
 
 
@@ -218,10 +220,15 @@ def test_home_keeps_shell_output_and_selected_shortcut_after_back_and_resize(
 ):
     asb, _ = subprocess_cloud
     with asb.dashboard(
-        group=None, height=40, mouse=False, prior_output=b"previous result\n$ asb\n"
+        group=None,
+        width=max(160, len(sys.executable) + 80),
+        height=40,
+        mouse=False,
+        prior_output=b"previous result\n$ asb\n",
     ) as terminal:
         mode = termios.tcgetattr(terminal.master)
-        terminal.wait_for("▸ Open agent shell", "[Esc] Exit")
+        menu = terminal.wait_for("▸ Open agent shell", "[Esc] Exit")
+        assert f"{shlex.quote(sys.executable)} -m asb create" in menu
         assert b"\x1b[?1049" not in terminal.output
         assert b"\x1b[?1000h" not in terminal.output
         terminal.send(b"\t\r")
@@ -229,20 +236,40 @@ def test_home_keeps_shell_output_and_selected_shortcut_after_back_and_resize(
         start = len(terminal.output)
         termios.tcsetwinsize(terminal.master, (18, 80))
         terminal.wait_for("▸ Hetzner Cloud", from_byte=start, frame=True)
-        assert terminal.scrollback().startswith(
-            "previous result\n$ asb\n  ▸ asb create\n"
+        shortcut = (
+            f"previous result\n$ asb\n  ▸ {shlex.quote(sys.executable)} -m asb create\n"
         )
+        assert terminal.scrollback().startswith(shortcut)
         terminal.send(b"\x1b")
         terminal.wait_for("▸ Create a machine", "[Esc] Exit", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
         terminal.drain()
-        assert (
-            terminal.scrollback().rstrip()
-            == "previous result\n$ asb\n  ▸ asb create\nCancelled."
-        )
+        assert terminal.scrollback().rstrip() == shortcut + "Cancelled."
         assert terminal.output.endswith(b"\x1b[?25h")
         assert termios.tcgetattr(terminal.master) == mode
+
+
+def test_home_shrink_preserves_reflowed_shell_history_and_only_draws_visible_rows(
+    subprocess_cloud,
+):
+    asb, _ = subprocess_cloud
+    prior = "long result " * 8 + "preserved"
+    with asb.dashboard(
+        group=None, height=44, width=152, prior_output=f"{prior}\n$ asb\n".encode()
+    ) as terminal:
+        terminal.wait_for("▸ Open agent shell", frame=True)
+        termios.tcsetwinsize(terminal.master, (6, 32))
+        terminal.wait_for("[Esc] Exit", frame=True, from_byte=len(terminal.output))
+        assert "▸ Open agent shell" in terminal.viewport()
+        termios.tcsetwinsize(terminal.master, (1, 32))
+        terminal.wait_for("Resize", from_byte=len(terminal.output))
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        history = terminal.scrollback()
+        assert history.startswith(prior + "\n$ asb\n")
+        assert "Resize" not in history
 
 
 def test_deletion_hints_only_advertise_available_controls(status_inventory):

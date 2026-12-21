@@ -39,10 +39,13 @@ class _InlineBlock:
         ]
 
     def erase(self) -> str:
-        # The cursor rests one line below the picker. Never go to the
-        # terminal origin or erase output above our first row.
         rows, self.rows = self.rows, 0
-        return "\r" + "\x1b[1A\x1b[2K" * rows
+        if rows and self.size and self.size.lines == 1:
+            return "\r\x1b[2K"
+        # Only the visible suffix is reachable. Some terminals reflow on
+        # narrowing, others clip. Guessing extra wraps can erase shell history.
+        reachable = min(rows, output_size().lines - 1) if rows else 0
+        return "\r" + "\x1b[1A\x1b[2K" * reachable
 
 
 _block: ContextVar[_InlineBlock | None] = ContextVar("block", default=None)
@@ -134,7 +137,8 @@ def read_event(fd: int, *, text: bool = False) -> str | Click | TypedText | None
         button, x, y = map(int, mouse.groups()[:3])
         if button == 0 and mouse[4] == b"M":
             return _click(fd, x, y)
-        return {64: "up", 65: "down"}.get(button)
+        # Wheel reports can come from anywhere, including earlier shell output.
+        return None
     if text:
         if data == b"\x1b[200~":
             return _read_paste(fd)
@@ -186,10 +190,16 @@ def read_frame_event(
     """Return control to the renderer when the terminal changes size."""
     while output_size() == size:
         if select.select([fd], [], [], 0.2)[0]:
-            return read_event(fd, text=text)
+            event = read_event(fd, text=text)
+            return event if event == "cancel" or output_size() == size else None
         if poll:
             break
     return None
+
+
+def inline_height(lines: int) -> int:
+    """Budget for expandable content, leaving shell context in tall windows."""
+    return min(lines, max(24, lines * 2 // 3))
 
 
 def output_size() -> os.terminal_size:
@@ -230,7 +240,7 @@ def interactive_screen() -> Iterator[int]:
 
 @contextmanager
 def preserve_terminal() -> Iterator[None]:
-    if os.name != "posix":
+    if os.name != "posix" or not sys.stdin.isatty():
         yield
         return
     import termios
@@ -240,7 +250,8 @@ def preserve_terminal() -> Iterator[None]:
     try:
         yield
     finally:
-        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+        clear_screen_input(fd)
 
 
 @contextmanager
@@ -252,6 +263,20 @@ def _key_input(fd: int) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def input_hint(label: str) -> Iterator[None]:
+    if not supports_interactive_screen():
+        print(label, flush=True)
+        yield
+        return
+    try:
+        Console().print(Text(label), end="", no_wrap=True, overflow="ellipsis")
+        yield
+    finally:
+        sys.stdout.write("\r\x1b[2K")
+        sys.stdout.flush()
+
+
 def return_to_menu(label: str) -> bool:
     """Hold inline results in scrollback until the operator continues or exits."""
     if not supports_interactive_screen():
@@ -260,16 +285,11 @@ def return_to_menu(label: str) -> bool:
             if choice in ("0", "1", ""):
                 return choice != "0"
     fd = sys.stdin.fileno()
-    try:
-        with _key_input(fd):
-            Console().print(Text(f"[Enter] {label}   [Esc] Exit"), end="", no_wrap=True)
-            while True:
-                event = read_event(fd)
-                if event in ("activate", "cancel"):
-                    return event == "activate"
-    finally:
-        sys.stdout.write("\r\x1b[2K")
-        sys.stdout.flush()
+    with _key_input(fd), input_hint(f"[Enter] {label}   [Esc] Exit"):
+        while True:
+            event = read_event(fd)
+            if event in ("activate", "cancel"):
+                return event == "activate"
 
 
 @contextmanager
@@ -291,6 +311,11 @@ def current_screen_fd() -> int | None:
 def mouse_enabled() -> bool:
     block = _block.get()
     return block is not None and block.mouse
+
+
+def discard_terminal_input() -> None:
+    if os.name == "posix" and sys.stdin.isatty():
+        clear_screen_input(sys.stdin.fileno())
 
 
 def clear_screen_input(fd: int) -> None:
@@ -329,7 +354,7 @@ def draw_frame(console: Console, lines: list[Text], size: os.terminal_size) -> N
         if prefix and room > len(prefix):
             prefix.append(Text())
         block.prefix_rows = len(prefix)
-        lines = [*prefix, *lines]
+        lines = [*prefix, *lines][: max(1, size.lines - 1)]
     with console.capture() as capture:
         for line in lines:
             console.print(line, overflow="ellipsis", no_wrap=True)
@@ -338,6 +363,8 @@ def draw_frame(console: Console, lines: list[Text], size: os.terminal_size) -> N
     if block:
         block.size = size
         block.rows = rendered.count("\n")
+        if size.lines == 1:
+            rendered = rendered.removesuffix("\n")
     sys.stdout.write(
         erase + "\r\x1b[0K" + rendered.replace("\n", "\x1b[K\n") + "\x1b[K"
     )

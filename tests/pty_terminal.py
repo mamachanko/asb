@@ -4,8 +4,19 @@ import select
 import time
 
 import pytest
+from rich.cells import cell_len, chop_cells
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _logical_lines(lines, wrapped):
+    result = []
+    for index, line in enumerate(lines):
+        if index in wrapped:
+            result[-1] += line
+        else:
+            result.append(line)
+    return [line.rstrip() for line in result]
 
 
 class Terminal:
@@ -13,6 +24,7 @@ class Terminal:
         self.process = process
         self.master = master
         self.output = bytearray()
+        self.sizes = [(0, os.get_terminal_size(master))]
 
     def send(self, keys):
         os.write(self.master, keys)
@@ -29,30 +41,73 @@ class Terminal:
             self.output.extend(chunk)
 
     def scrollback(self):
-        """Replay line edits in a transcript, including rows above the viewport."""
+        """Keep hard line breaks when copying wrapped output."""
+        lines, wrapped, _ = self._replay()
+        return "\n".join(_logical_lines(lines, wrapped))
+
+    def viewport(self):
+        lines, _, top = self._replay()
+        return "\n".join(lines[top : top + self.sizes[-1][1].lines])
+
+    def _replay(self):
+        """Follow the physical viewport, including soft wraps and resize reflow."""
         lines = [""]
-        row = column = 0
-        for part in re.split(f"({_ANSI.pattern}|\\r|\\n)", self.output.decode()):
-            if part == "\r":
-                column = 0
-            elif part == "\n":
-                row += 1
-                if row == len(lines):
-                    lines.append("")
-            elif part.startswith("\x1b["):
-                if part.endswith("A"):
-                    row = max(0, row - int(part[2:-1] or 1))
-                elif part.endswith("B"):
-                    row += int(part[2:-1] or 1)
-                elif part.endswith("G"):
-                    column = int(part[2:-1] or 1) - 1
-                elif part.endswith("K"):
-                    lines[row] = "" if part == "\x1b[2K" else lines[row][:column]
-            elif part:
-                line = lines[row]
-                lines[row] = line[:column] + part + line[column + len(part) :]
-                column += len(part)
-        return "\n".join(line.rstrip() for line in lines)
+        wrapped = set()
+        row = column = top = 0
+
+        def advance(*, soft=False):
+            nonlocal row, top
+            row += 1
+            top = max(top, row - height + 1)
+            if row == len(lines):
+                lines.append("")
+            if soft:
+                wrapped.add(row)
+            else:
+                wrapped.discard(row)
+
+        for index, (start, (width, height)) in enumerate(self.sizes):
+            if index:
+                # The inline cursor rests on a fresh line after every frame.
+                previous = _logical_lines(lines[:row], wrapped)
+                lines, wrapped = [], set()
+                for line in previous:
+                    pieces = chop_cells(line, width) or [""]
+                    wrapped.update(range(len(lines) + 1, len(lines) + len(pieces)))
+                    lines.extend(pieces)
+                row = len(lines)
+                lines.append("")
+                top = max(0, row - height + 1)
+            end = self.sizes[index + 1][0] if index + 1 < len(self.sizes) else None
+            data = self.output[start:end].decode()
+            for part in re.split(f"({_ANSI.pattern}|\\r|\\n)", data):
+                if part == "\r":
+                    column = 0
+                elif part == "\n":
+                    advance()
+                elif part.startswith("\x1b["):
+                    if part.endswith("A"):
+                        row = max(top, row - int(part[2:-1] or 1))
+                    elif part.endswith("B"):
+                        row = min(top + height - 1, row + int(part[2:-1] or 1))
+                    elif part.endswith("G"):
+                        column = int(part[2:-1] or 1) - 1
+                    elif part.endswith("K"):
+                        if part == "\x1b[2K":
+                            wrapped.discard(row)
+                            lines[row] = ""
+                        else:
+                            lines[row] = lines[row][:column]
+                elif part:
+                    for char in part:
+                        cells = cell_len(char)
+                        if column + cells > width:
+                            advance(soft=True)
+                            column = 0
+                        line = lines[row]
+                        lines[row] = line[:column] + char + line[column + 1 :]
+                        column += cells
+        return lines, wrapped, top
 
     def click(self, label):
         frame = self.output.rsplit(b"\r\x1b[0K", 1)[-1].decode()
@@ -76,6 +131,9 @@ class Terminal:
         pytest.fail(f"{label!r} is missing from:\n{frame}")
 
     def wait_for(self, *expected, from_byte=0, frame=False, timeout=8):
+        size = os.get_terminal_size(self.master)
+        if size != self.sizes[-1][1]:
+            self.sizes.append((len(self.output), size))
         deadline = time.monotonic() + timeout
         while True:
             assert b"\x1b[?1049" not in self.output

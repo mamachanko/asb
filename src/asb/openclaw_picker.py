@@ -26,13 +26,16 @@ from asb.openclaw import (
 from asb.openclaw_recovery import RecoveryAssessment, select_release
 from asb.openclaw_releases import resolve_tag, suggested_releases
 from asb.setup_output import scrub_setup_detail
-from asb.terminal_ui import clear_screen_input, current_screen_fd
+from asb.terminal_ui import (
+    clear_screen_input,
+    current_screen_fd,
+    discard_terminal_input,
+)
 from asb.theme import GOOD
 from asb.waiting import WaitIndicator, waiting
 
 
-def gateway_ready(fd: int, machine: str, detail: str, *, resume: bool) -> str:
-    clear_screen_input(fd)
+def gateway_ready(machine: str, detail: str, *, resume: bool) -> str:
     actions = {
         "tui": "Open terminal UI",
         "ui": "Open web UI",
@@ -74,6 +77,7 @@ def confirm_start(machine: str) -> bool:
             )
             == 1
         )
+    discard_terminal_input()
     typer.echo(detail)
     return typer.confirm(f"Start {machine}?", default=False)
 

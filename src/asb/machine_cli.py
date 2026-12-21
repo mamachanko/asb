@@ -1,5 +1,4 @@
 import json
-import os
 import shlex
 import sys
 from collections.abc import Callable, Iterator
@@ -80,9 +79,11 @@ from asb.terminal_ui import (
     Click,
     clear_screen_input,
     current_screen_fd,
+    discard_terminal_input,
     draw_frame,
     interactive_screen,
     output_size,
+    preserve_terminal,
     read_frame_event,
     set_choices,
     supports_interactive_screen,
@@ -317,6 +318,7 @@ def _confirm_docker(
             raise CancelCreation
         return choice == 0
     typer.echo("\n" + "\n".join(detail) + "\n")
+    discard_terminal_input()
     return confirm_step("Create this machine?")
 
 
@@ -450,7 +452,20 @@ def _set_resume_choices(record: MachineRecord) -> None:
         set_choices(runtime="Docker", resume=record.name)
 
 
+def _setup_result(record: MachineRecord) -> str:
+    host = "Host" if record.backend == "hetzner" else "Container"
+    return f"{record.name} is ready. {host} and agent environment verified."
+
+
 def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
+    # Setup has succeeded. Interrupting the optional handoff means Finish.
+    try:
+        return _choose_shell(record, fd)
+    except KeyboardInterrupt:
+        return False
+
+
+def _choose_shell(record: MachineRecord, fd: int) -> bool:
     clear_screen_input(fd)
     console = Console(force_terminal=True)
     user = "agent" if record.backend == "hetzner" else record.shell_user
@@ -808,10 +823,7 @@ def create(
             raise typer.Exit(1) from error
         screen.close()
         if visual:
-            host = "Host" if record.backend == "hetzner" else "Container"
-            typer.echo(
-                f"{record.name} is ready. {host} and agent environment verified."
-            )
+            typer.echo(_setup_result(record))
             if open_shell:
                 raise typer.Exit(
                     _open_machine_shell(record, start=False, terminal=True)
@@ -1023,8 +1035,7 @@ def _choose_access(
 
 
 def _confirm_text_deletion(question: str) -> bool:
-    if os.name == "posix" and sys.stdin.isatty():
-        clear_screen_input(sys.stdin.fileno())
+    discard_terminal_input()
     return typer.confirm(question, default=False)
 
 
@@ -1560,15 +1571,14 @@ def _check_reboot(record: MachineRecord) -> None:
 def _prepare_terminal_handoff(stop: Callable[[], None] | None) -> None:
     if stop:
         stop()
-    if supports_interactive_screen():
-        clear_screen_input(sys.stdin.fileno())
+    discard_terminal_input()
 
 
 def _open_machine_shell(
     record: MachineRecord, *, start: bool, terminal: bool, admin: bool = False
 ) -> int:
     try:
-        with waiting(f"Connecting to {record.name}…") as stop:
+        with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
             return machine_shell(
                 record,
                 start=start,
@@ -1588,6 +1598,7 @@ def confirm_machine_start(question: str, action: str) -> bool:
             choose_menu(question, (action, "Cancel"), selected=1, cancel_label="Cancel")
             == 0
         )
+    discard_terminal_input()
     return typer.confirm(question, default=False)
 
 
@@ -1766,7 +1777,7 @@ def _access(
     target = MachineChoice(record).label
     typer.echo(f"Sign in to Codex as {record.shell_user} on {target}", err=True)
     try:
-        with waiting(f"Connecting to {record.name}…") as stop:
+        with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
             code = run_machine_command(
                 record,
                 (codex, "login", "--device-auth"),
@@ -1862,6 +1873,12 @@ def _check_readiness(
     typer.echo(f"{record.name} is ready.")
 
 
+def _shell_result(code: int, *, admin: bool = False) -> str:
+    role = "admin" if admin else "agent"
+    status = f" Shell exited with status {code}." if code else ""
+    return f"Disconnected from {role} shell.{status}"
+
+
 def _dashboard_action(
     inventory: Inventory,
     action: str,
@@ -1906,11 +1923,7 @@ def _dashboard_action(
             if code:
                 typer.echo(f"Codex sign-in exited with status {code}.", err=True)
             return None
-        role = "admin" if action == "admin" else "agent"
-        notice = f"Disconnected from {role} shell."
-        if code:
-            notice += f" Shell exited with status {code}."
-        return notice
+        return _shell_result(code, admin=action == "admin")
     if action == "status":
         show_status(
             record,
@@ -1934,21 +1947,26 @@ def _dashboard_action(
         visual = supports_interactive_screen()
         title = f"Setting up {record.backend.capitalize()} machine · {record.name}"
         try:
-            with (
-                interactive_screen() if visual else nullcontext(),
-                setup_display(False, screen_title=title) as progress,
-            ):
+            with interactive_screen() if visual else nullcontext() as fd:
                 _set_resume_choices(record)
-                resumed = resume_machine(inventory, record, progress, allow_start=start)
-                if not resumed.setup_complete or assess(resumed).readiness != "ready":
-                    raise ProvisionError(
-                        resumed, "Guest readiness could not be verified."
+                with setup_display(False, screen_title=title) as progress:
+                    resumed = resume_machine(
+                        inventory, record, progress, allow_start=start
                     )
+                    if (
+                        not resumed.setup_complete
+                        or assess(resumed).readiness != "ready"
+                    ):
+                        raise ProvisionError(
+                            resumed, "Guest readiness could not be verified."
+                        )
+                open_shell = fd is not None and _show_setup_ready(resumed, fd)
         except ProvisionError as error:
             _show_setup_error(error, None, visual=visual)
             return None
-        outcome = f"{record.name} is ready."
-        if visual:
-            typer.echo(outcome)
-            return ""
-        return outcome
+        if not visual:
+            return f"{resumed.name} is ready."
+        if not open_shell:
+            return _setup_result(resumed)
+        typer.echo(_setup_result(resumed))
+        return _shell_result(_open_machine_shell(resumed, start=False, terminal=True))

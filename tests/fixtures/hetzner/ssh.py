@@ -1,5 +1,6 @@
 """Simulate SSH and the guest's first-boot record in separate CLI processes."""
 
+import atexit
 import json
 import os
 import shlex
@@ -35,6 +36,13 @@ if binary == "ssh" and sys.argv[1] == "-G":
 state_file = fixture / "guest.json"
 state = json.loads(state_file.read_text())
 commands = state["commands"]
+
+
+def simulate_raw_exit():
+    if os.getenv("ASB_TEST_RAW_EXIT"):
+        import tty
+
+        atexit.register(tty.setraw, sys.stdin.fileno(), tty.TCSANOW)
 
 
 def record(command):
@@ -175,6 +183,8 @@ else:
         assert role == "agent"
         record("agent-install")
         if state.get("progress"):
+            print("Installing nvim 0.12.6.", flush=True)
+            print("nvim 0.12.6 installed.", flush=True)
             print("Installing yq 4.52.2.", flush=True)
             print("Log record with guest-private-secret", file=sys.stderr, flush=True)
             for _ in range(100):
@@ -259,6 +269,7 @@ else:
         run_tui()
     elif command == "exec /home/agent/.local/bin/codex login --device-auth":
         assert role == "agent"
+        simulate_raw_exit()
         print("Follow the device sign-in instructions")
         if state.get("fresh_openclaw") and not state.get("login_exit"):
             (fixture / "codex-login").write_text("Logged in using ChatGPT\n")
@@ -271,6 +282,7 @@ else:
             assert tty in sys.argv
         else:
             assert ("-tt" in sys.argv) == command.endswith("-l")
+        simulate_raw_exit()
         record(f"{role}-shell")
         print(f"{role} /home/{role} sandbox", flush=True)
         for line in sys.stdin:

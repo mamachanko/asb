@@ -28,12 +28,13 @@ from asb.openclaw import (
     gateway_availability,
     gateway_status,
 )
-from asb.task_menu import ExitMenu
+from asb.task_menu import BackToMenu, ExitMenu
 from asb.terminal_ui import (
     Click,
     TypedText,
     bracketed_paste,
     draw_frame,
+    inline_height,
     interactive_screen,
     output_size,
     read_frame_event,
@@ -313,7 +314,7 @@ class _Dashboard:
             self.notice = str(error)
 
     def _machine_rows(self, width: int, height: int, lines: list[Text]) -> None:
-        count = max(1, min(3, height - 17 - self._ssh_unreachable))
+        count = max(1, inline_height(height) - 17 - self._ssh_unreachable)
         first = max(0, self.selected - count + 1)
         for index in range(first, min(first + count, len(self.records))):
             record = self.records[index]
@@ -600,15 +601,24 @@ def show_dashboard(
             except MachineError as error:
                 typer.echo(f"Error: {error}", err=True)
                 notice = None
+            except BackToMenu:
+                # The command already reported the cancellation.
+                dashboard.notice = ""
+                continue
             except typer.Exit as exit:
                 notice = "Cancelled." if not exit.exit_code else None
             if notice is None and not return_to_menu("Dashboard"):
                 raise ExitMenu
-            if action == "delete" and notice and supports_interactive_screen():
-                typer.echo(notice)
-                notice = ""
             dashboard.reload()
             dashboard.notice = notice or ""
+            if (
+                notice
+                and supports_interactive_screen()
+                and action
+                in {"delete", "resume", "admin", "shell", "ui", "tui", "inspect"}
+            ):
+                typer.echo(notice)
+                dashboard.notice = ""
         if dashboard.notice:
             typer.echo(dashboard.notice)
         typer.echo("No machines in this project.")

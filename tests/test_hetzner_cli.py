@@ -892,11 +892,20 @@ def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
     cloud = json.loads(cloud_file.read_text())
     cloud_file.write_text(json.dumps({**cloud, "mode": "success"}))
     (tmp_path / "guest.json").write_text(
-        json.dumps({"mode": "completed", "commands": []})
+        json.dumps(
+            {
+                "mode": "completed",
+                "commands": [],
+                "agent_ready": False,
+                "progress": True,
+            }
+        )
     )
     name = "review-box"
 
-    with asb.dashboard("create", "--backend", "hetzner") as terminal:
+    with asb.dashboard(
+        "create", "--backend", "hetzner", width=152, height=44
+    ) as terminal:
         terminal.wait_for("Machine name", "sandbox", frame=True)
         terminal.send(b"\x1b[200~review\nbox\x1b[201~")
         terminal.wait_for("Machine name", "review box", frame=True)
@@ -914,6 +923,15 @@ def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
         )
         assert json.loads(cloud_file.read_text())["applies"] == 0
         terminal.click("▸ Create machine")
+        terminal.wait_for(
+            "Creation plan checked",
+            "System dependencies installed",
+            "Installing nvim",
+            "Installing yq",
+            frame=True,
+            timeout=15,
+        )
+        (tmp_path / "allow-furnish").touch()
         terminal.wait_for("[Enter] Open agent shell", "[Esc] Finish", frame=True)
         assert terminal.scrollback().count("Agent environment ready") == 1
         terminal.send(b"\x1b")
@@ -1232,6 +1250,8 @@ def test_running_unpinned_legacy_record_shows_pending_and_can_resume(unpinned_he
     with asb.dashboard(width=118, height=28) as terminal:
         terminal.wait_for("First SSH connection pending.", "Resume setup", frame=True)
         terminal.click("Resume setup")
+        terminal.wait_for("sandbox is ready", "[Esc] Finish", frame=True)
+        terminal.send(b"\x1b")
         terminal.wait_for("Ready for agent shell", "Open agent shell", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
@@ -2451,9 +2471,8 @@ def test_dashboard_retries_unreachable_ssh_without_opening_a_shell(
         terminal.wait_for("agent /home/agent sandbox", from_byte=start)
         start = len(terminal.output)
         terminal.send(b"exit\n")
-        terminal.wait_for(
-            "Disconnected from agent shell", "Running", from_byte=start, frame=True
-        )
+        terminal.wait_for("Disconnected from agent shell", from_byte=start)
+        terminal.wait_for("Running", frame=True)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
 

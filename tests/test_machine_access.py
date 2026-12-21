@@ -1,4 +1,5 @@
 import json
+import termios
 
 import pytest
 
@@ -48,12 +49,15 @@ def test_codex_login_identifies_sole_target_before_device_flow(ready_hetzner):
     assert code == 2 and stdout == ""
     assert "name or ID" in stderr
 
+    asb.environment["ASB_TEST_RAW_EXIT"] = "1"
     with asb.dashboard("login") as terminal:
+        mode = termios.tcgetattr(terminal.master)
         terminal.wait_for("Follow the device sign-in instructions", timeout=4)
         before, _ = terminal.output.split(b"Follow the device")
         assert b"Sign in to Codex as agent on sandbox" in before
         assert b"Hetzner" in before
         assert terminal.process.wait(timeout=5) == 7
+        assert termios.tcgetattr(terminal.master) == mode
 
 
 @pytest.mark.parametrize(
@@ -265,6 +269,18 @@ def test_login_clears_slow_start_feedback_before_device_flow(status_inventory):
         assert b"Connecting to stopped" in before
         assert b"\x1b[2K" in before.rsplit(b"Connecting to stopped", 1)[-1]
         assert terminal.process.wait(timeout=5) == 7
+
+
+def test_text_shell_discards_typeahead_and_restores_input_after_exit(ready_hetzner):
+    asb, _, _, machine_id = ready_hetzner
+    asb.environment["ASB_TEST_RAW_EXIT"] = "1"
+    with asb.dashboard("shell", machine_id, term="dumb") as terminal:
+        mode = termios.tcgetattr(terminal.master)
+        terminal.send(b"exit 9\n")
+        terminal.wait_for("agent /home/agent sandbox")
+        terminal.send(b"exit 7\n")
+        assert terminal.process.wait(timeout=5) == 7
+        assert termios.tcgetattr(terminal.master) == mode
 
 
 @pytest.mark.parametrize("command", ["sh", "login", "rm"])
