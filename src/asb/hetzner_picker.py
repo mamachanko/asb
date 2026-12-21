@@ -473,8 +473,6 @@ class OfferPicker:
                 line.append_text(side_rows[index])
             lines.append(line)
         lines.extend(locations)
-        while len(lines) < height - 1 - footer_height:
-            lines.append(Text())
         if reserve:
             label = "All" if self.expanded else "Preferred"
             scope = f"{label} · {offset + 1}-{offset + len(visible)} of {len(choices)}"
@@ -505,7 +503,10 @@ class OfferPicker:
             while True:
                 self.overlay.update()
                 size = output_size()
-                draw_frame(console, self.frame(size.columns, size.lines), size)
+                # Keep the comparison rows in short terminals. Reserve one
+                # line for a compact trail once the column headers fit.
+                height = min(24, size.lines - 1) if size.lines >= 18 else size.lines
+                draw_frame(console, self.frame(size.columns, height), size)
                 while size == output_size() and not self.overlay.update():
                     timeout = 0.1 if self.overlay.pending else 0.25
                     if not select.select([fd], [], [], timeout)[0]:
@@ -518,7 +519,7 @@ class OfferPicker:
                         return result
                     if result == "refresh":
                         self.notice = "Refreshing prices and availability…"
-                        draw_frame(console, self.frame(size.columns, size.lines), size)
+                        draw_frame(console, self.frame(size.columns, height), size)
                         try:
                             self.refresh(self.reload_catalog())
                         except MachineError as error:
