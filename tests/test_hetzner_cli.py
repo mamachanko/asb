@@ -2362,7 +2362,8 @@ def test_fresh_terminal_finds_hetzner_and_returns_from_agent_shell(ready_hetzner
         terminal.wait_for("agent /home/agent sandbox", from_byte=start)
         start = len(terminal.output)
         terminal.send(b"exit\n")
-        terminal.wait_for("Disconnected from agent shell", "Running", from_byte=start)
+        terminal.wait_for("Disconnected from agent shell", from_byte=start)
+        terminal.wait_for("Running", "Open agent shell", frame=True, from_byte=start)
         terminal.send(b"\x1b")
         assert terminal.process.wait(timeout=5) == 0
 
