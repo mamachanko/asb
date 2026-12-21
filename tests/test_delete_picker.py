@@ -51,7 +51,9 @@ def test_delete_does_not_recreate_inventory_moved_during_review(status_inventory
     with asb.dashboard("-p", str(docker.root), "delete", docker.name) as terminal:
         terminal.wait_for("Review deletion", "▸ Cancel", frame=True)
         moved = directory.rename(docker.root / "moved")
-        terminal.send(b"\t\r")
+        terminal.send(b"\t")
+        terminal.wait_for("▸ Delete", frame=True)
+        terminal.send(b"\r")
         terminal.wait_for("Error:")
         assert terminal.process.wait(timeout=5) == 1
     assert not directory.exists()
@@ -295,7 +297,7 @@ def test_delete_yes_can_remove_verified_machine_beside_unreadable_record(
         terminal.send(b"\x1b[B")
         terminal.wait_for("▸ stopped", frame=True)
         terminal.send(b"\r")
-        terminal.wait_for("Deleted stopped", timeout=2)
+        terminal.wait_for("Deleted stopped")
         assert terminal.process.wait(timeout=5) == 0
     assert not docker.path.exists()
     assert other.path.read_text() == "invalid"
@@ -347,4 +349,77 @@ def test_delete_yes_blocks_ambiguous_names_until_resize(status_inventory):
         terminal.send(b"\x1b")
         terminal.wait_for("Cancelled.")
     assert docker.path.exists() and other.path.exists()
+    assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
+def test_delete_review_ignores_enter_buffered_with_tab(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard(
+        "-p",
+        str(docker.root),
+        "delete",
+        docker.name,
+        width=80,
+        height=18,
+        mouse=False,
+        prior_output=b"previous result\n$ asb rm stopped\n",
+    ) as terminal:
+        terminal.wait_for("▸ Cancel", "Container files", "Attached volumes", frame=True)
+        terminal.send(b"\t\r")
+        terminal.wait_for("▸ Delete", "Press Enter to confirm", frame=True)
+        assert b"\x1b[?2004h" in terminal.output
+        start = len(terminal.output)
+        terminal.send(b"\x1b[200~\r\x1b[201~")
+        terminal.wait_for("▸ Delete", frame=True, from_byte=start)
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+        terminal.drain()
+        assert b"\x1b[?2004l" in terminal.output
+        assert (
+            terminal.scrollback().strip()
+            == "previous result\n$ asb rm stopped\nCancelled."
+        )
+    assert docker.path.exists()
+    assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
+def test_short_delete_review_keeps_effects_and_hit_targets_together(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard(
+        "-p",
+        str(docker.root),
+        "delete",
+        docker.name,
+        width=80,
+        height=12,
+        prior_output=b"previous result\n$ asb rm stopped\n",
+    ) as terminal:
+        terminal.wait_for("▸ Cancel", "Container files", "Attached volumes", frame=True)
+        terminal.click("Delete")
+        terminal.wait_for("▸ Delete", "click again", frame=True)
+        start = len(terminal.output)
+        terminal.click("Container files")
+        terminal.wait_for(
+            "Container files", "Attached volumes", frame=True, from_byte=start
+        )
+        assert docker.path.exists()
+        terminal.click("Cancel")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert docker.path.exists()
+    assert "container rm" not in (cloud.parent / "provider-requests").read_text()
+
+
+def test_text_delete_ignores_approval_sent_before_review(status_inventory):
+    asb, cloud, docker, _ = status_inventory
+    with asb.dashboard(
+        "-p", str(docker.root), "delete", docker.name, term="dumb"
+    ) as terminal:
+        terminal.send(b"y\n")
+        terminal.wait_for("Permanently delete stopped", "[y/N]")
+        terminal.send(b"n\n")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert docker.path.exists()
     assert "container rm" not in (cloud.parent / "provider-requests").read_text()

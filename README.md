@@ -377,7 +377,11 @@ ASB keeps the inventory in `.asb/` in the project directory. Later commands find
 
 ## Delete a machine
 
-Run `uv run asb machine delete` in a terminal to choose a machine from the current project. With one machine, ASB goes straight to its deletion preview. Cancel starts selected to protect against accidental deletion. Use **D** for details. Tab to Delete and press Enter, or click Delete twice. Esc cancels. You can also preview or delete a specific machine by name or ID.
+Run `uv run asb machine delete` in a terminal to choose a machine from the current project. With one machine, ASB goes straight to the review. Check the machine name and what ASB will erase or keep. Press **D** to inspect the inventory and provider IDs. Esc returns to the picker if you used one. Otherwise, it cancels.
+
+**Cancel** starts selected. Press Tab, wait for **Delete** to be selected, then press Enter. With `ASB_MOUSE=1`, you can also click Delete twice. ASB discards queued input when Delete gains focus. Resizing or opening Details resets focus to Cancel. If the effects cannot fit, enlarge the terminal or press Esc. The result stays in scrollback.
+
+You can also preview or delete a specific machine by name or ID.
 
 ```sh
 uv run asb machine delete sandbox --plan

@@ -11,6 +11,7 @@ from asb.machine_assessment import MachineAssessment
 from asb.terminal_ui import (
     Click,
     TypedText,
+    bracketed_paste,
     clear_screen_input,
     draw_frame,
     mouse_enabled,
@@ -152,6 +153,7 @@ def _details(plan: Plan) -> list[Text]:
     return [Text.assemble((f"{key:<12}", INFO), (value, INK)) for key, value in fields]
 
 
+@bracketed_paste()
 def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
     escape = "Back" if can_go_back else "Cancel"
     console = Console(force_terminal=True)
@@ -193,6 +195,7 @@ def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
                 ("▸ " if destructive else "  ") + action, destructive, DANGER
             )
             more = button("Details", False)
+            actions = Text.assemble(cancel, "  ", delete, "  ", more)
             rows.extend(content)
             rows.extend(
                 [
@@ -208,7 +211,7 @@ def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
                         "This cannot be undone. Cancel is the safe default.", MUTED
                     ),
                     Text(),
-                    Text.assemble(cancel, "  ", delete, "  ", more),
+                    actions,
                     Text(),
                     hints(
                         ("Tab", "Move"),
@@ -220,6 +223,9 @@ def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
                     else hints(("Tab", "Move"), ("Enter", "Select"), ("Esc", escape)),
                 ]
             )
+            if len(rows) >= size.lines:
+                rows = [line for line in rows if line]
+            button_row = rows.index(actions) + 1
         small = size.columns < 50 or len(rows) >= size.lines
         if small:
             destructive = False
@@ -228,6 +234,8 @@ def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
                 Text("Enlarge window to review.", WARN),
                 hints(("Esc", escape)),
             ]
+        if destructive:
+            clear_screen_input(fd)
         draw_frame(console, rows[: max(1, size.lines - 1)], size)
         event = read_frame_event(fd, size, text=True)
         if event == "cancel":
@@ -249,7 +257,7 @@ def review_deletion(plan: Plan, fd: int, *, can_go_back: bool) -> bool | None:
             destructive = not destructive
         elif event == "activate":
             return destructive
-        elif isinstance(event, Click) and event.y == len(rows) - 2:
+        elif isinstance(event, Click) and event.y == button_row:
             column = event.x
             if column <= cancel.cell_len:
                 return False

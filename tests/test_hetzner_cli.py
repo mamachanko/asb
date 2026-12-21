@@ -3328,11 +3328,12 @@ def test_hetzner_delete_previews_exact_resources_and_bare_delete_defaults_to_no(
         f"delete {recovery_id(cloud_file.parent)} --yes",
     ):
         assert expected in stdout
-    code, transcript, stderr = asb("delete", answers="\n")
-    assert code == 0, transcript + stderr
-    assert "Permanently delete sandbox" in transcript
-    assert legacy_label not in transcript
-    assert "Cancelled." in transcript
+    with asb.dashboard("delete", term="dumb") as terminal:
+        terminal.wait_for("Permanently delete sandbox", "[y/N]")
+        terminal.send(b"\n")
+        transcript = terminal.wait_for("Cancelled.")
+        assert legacy_label not in transcript
+        assert terminal.process.wait(timeout=5) == 0
     assert [path.read_bytes() for path in files] == before
     assert not list(tofu.glob("*destroy*"))
 
@@ -3379,11 +3380,13 @@ def test_hetzner_delete_picker_confirms_the_selected_machine(ready_hetzner):
     another = record.with_name(f"{another_id}.json")
     other = {**json.loads(record.read_text()), "id": another_id, "name": "second"}
     another.write_text(json.dumps(other))
-    code, transcript, stderr = asb("delete", answers="2\ny\n")
-    assert code == 0, transcript + stderr
-    assert "1. second · Hetzner" in transcript
-    assert "2. sandbox · Hetzner" in transcript
-    assert f"Deleted sandbox ({machine_id})" in transcript
+    with asb.dashboard("delete", term="dumb") as terminal:
+        terminal.wait_for("1. second · Hetzner", "2. sandbox · Hetzner", "Machine:")
+        terminal.send(b"2\n")
+        terminal.wait_for("Permanently delete sandbox", "[y/N]")
+        terminal.send(b"y\n")
+        terminal.wait_for(f"Deleted sandbox ({machine_id})")
+        assert terminal.process.wait(timeout=5) == 0
     assert not record.exists()
     assert json.loads(another.read_text()) == other
 
