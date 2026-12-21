@@ -28,7 +28,7 @@ _ASSETS = {
     ),
     "tree-sitter": (
         # renovate: datasource=github-releases depName=tree-sitter/tree-sitter
-        "0.26.9",
+        "0.27.3",
         "tree-sitter/tree-sitter/releases/download/v0.26.9/tree-sitter-linux-{arch}.gz",
         "tree-sitter",
         ("x64", "arm64"),
