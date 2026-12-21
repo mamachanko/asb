@@ -83,6 +83,7 @@ from asb.terminal_ui import (
     interactive_screen,
     output_size,
     read_frame_event,
+    set_choices,
     supports_interactive_screen,
 )
 from asb.theme import GOOD, button, heading
@@ -309,6 +310,7 @@ def _confirm_docker(
             "Review Docker machine",
             ("Create machine", "Cancel"),
             detail=detail,
+            require_detail=True,
         )
         if choice == 1:
             raise CancelCreation
@@ -352,6 +354,7 @@ def _create_new(
         entered = None
     choices = HetznerChoices()
     while True:
+        set_choices()
         if backend is None:
             choice = choose_backend(visual=visual, selected=runtime)
             if choice is None:
@@ -360,6 +363,8 @@ def _create_new(
             if choice != runtime:
                 choices = HetznerChoices()
             runtime = choice
+        provider = "Hetzner Cloud" if runtime == Backend.hetzner else "Docker"
+        set_choices(runtime=provider)
         preparation = None
         if runtime == Backend.hetzner:
             preparation = preflight_hetzner(
@@ -375,6 +380,7 @@ def _create_new(
             catalog = preparation.offers
         while True:
             if name is None:
+                set_choices(runtime=provider)
                 value = _prompt_name(
                     entered or inventory.suggest_name(), runtime, visual=visual
                 )
@@ -384,6 +390,7 @@ def _create_new(
                     choices.key = None
                 entered = value
             assert entered is not None
+            set_choices(runtime=provider, name=entered)
             if preparation is not None:
                 record = create_hetzner(
                     inventory,
@@ -745,6 +752,7 @@ def create(
                     typer.echo(f"Resuming setup for {resume}.", err=True)
                 name_to_show = selected.name if selected is not None else resume
                 provider = selected.backend.capitalize() if selected else "Hetzner"
+                set_choices(runtime=provider, resume=name_to_show)
                 title = f"Setting up {provider} machine · {name_to_show}"
                 with setup_display(verbose, screen_title=title) as progress:
                     record = resume_machine(
@@ -787,23 +795,22 @@ def create(
             _show_setup_error(error, host_key_console, visual=visual)
             raise typer.Exit(1) from error
         screen.close()
-        if open_shell:
-            raise typer.Exit(_open_machine_shell(record, start=False, terminal=True))
-        if record.backend == "hetzner":
-            if visual:
-                typer.echo(
-                    f"{record.name} is ready. Host and agent environment verified."
+        if visual:
+            host = "Host" if record.backend == "hetzner" else "Container"
+            typer.echo(
+                f"{record.name} is ready. {host} and agent environment verified."
+            )
+            if open_shell:
+                raise typer.Exit(
+                    _open_machine_shell(record, start=False, terminal=True)
                 )
-            elif terminal:
+        elif record.backend == "hetzner":
+            if terminal:
                 typer.echo(f"{record.name} · Host ready · Agent environment ready")
                 command = recovery_command(record, "shell")
                 typer.echo(f"Enter it with: {command}")
             else:
                 show_allocation(record)
-        elif visual:
-            typer.echo(
-                f"{record.name} is ready. Container and agent environment verified."
-            )
         else:
             _ready(record)
 
@@ -1904,6 +1911,7 @@ def _dashboard_action(
                 interactive_screen() if visual else nullcontext(),
                 setup_display(False, screen_title=title) as progress,
             ):
+                set_choices(runtime=record.backend.capitalize(), resume=record.name)
                 resumed = resume_machine(inventory, record, progress, allow_start=start)
                 if not resumed.setup_complete or assess(resumed).readiness != "ready":
                     raise ProvisionError(
@@ -1912,4 +1920,8 @@ def _dashboard_action(
         except ProvisionError as error:
             _show_setup_error(error, None, visual=visual)
             return None
-        return f"{record.name} is ready."
+        outcome = f"{record.name} is ready."
+        if visual:
+            typer.echo(outcome)
+            return ""
+        return outcome
