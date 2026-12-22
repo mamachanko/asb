@@ -229,6 +229,40 @@ def _scan_host_key(address: str, port: int, timeout: float) -> str | None:
     return None
 
 
+_SSH_PREFIX = ("ssh", "-F", "/dev/null")
+
+
+class SSHMultiplexer:
+    """Derive a private master and its channels from a pinned GuestSSH stream."""
+
+    def __init__(self, stream: list[str], control: Path):
+        self.control = control
+        self.command = stream[-1]
+        self.tty = stream[len(_SSH_PREFIX)]
+        self.options = [
+            "-S",
+            str(control),
+            "-o",
+            "ControlPersist=no",
+            *stream[len(_SSH_PREFIX) + 1 : -1],
+        ]
+
+    def master(self, command: str | None = None) -> list[str]:
+        if command is None:
+            return self._argv("-M", "-N", "-T")
+        return [*self._argv("-M", "-T"), command]
+
+    def _argv(self, *options: str) -> list[str]:
+        return [*_SSH_PREFIX, *options, *self.options]
+
+    def channel(self, *options: str) -> list[str]:
+        # Never reconnect independently if the control socket disappears.
+        return self._argv("-o", "ProxyCommand=false", *options)
+
+    def stream(self) -> list[str]:
+        return [*self.channel(self.tty), self.command]
+
+
 @dataclass(frozen=True)
 class GuestSSH:
     """The endpoint and previously verified key of a recorded guest."""
@@ -329,9 +363,7 @@ class GuestSSH:
             else:
                 identity_file = identity.expanduser().absolute()
             argv = [
-                "ssh",
-                "-F",
-                "/dev/null",
+                *_SSH_PREFIX,
                 tty,
                 "-p",
                 str(self.port),
