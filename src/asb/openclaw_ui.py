@@ -181,9 +181,11 @@ async def _forward(
 
     loop = asyncio.get_running_loop()
     checking = None
+    listener_check = asyncio.Lock()
+    first_channel = True
 
     async def check_access() -> None:
-        nonlocal checking
+        nonlocal checking, first_channel
         # A Docker context can move between execs. Only share in-flight checks.
         if record.backend == "docker":
             if checking is None or checking.done():
@@ -191,6 +193,17 @@ async def _forward(
                     asyncio.to_thread(_verify_target, record.target)
                 )
             await checking
+        elif master is not None:
+            # The master verified the first channel at login. Recheck the
+            # managed listener before each further direct-tcpip channel.
+            async with listener_check, asyncio.timeout(5):
+                if first_channel:
+                    first_channel = False
+                else:
+                    master.stdin.write(b"check\n")
+                    await master.stdin.drain()
+                    if await master.stdout.readline() != b"asb-web-ready\n":
+                        raise MachineError("The managed gateway listener changed.")
         require_interface_target(record)
 
     async def relay(client: socket.socket) -> None:
@@ -369,9 +382,9 @@ def open_ui(
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
 
-    program = files("asb").joinpath("_guest_ui.py").read_text(encoding="utf-8")
+    program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
     connecting()
-    argv = ("python3", "-c", program, str(_PORT))
+    argv = ("python3", "-c", program, "relay", record.backend, str(_PORT))
     if quick:
         require_interface_target(record)
         if record.backend == "hetzner":
