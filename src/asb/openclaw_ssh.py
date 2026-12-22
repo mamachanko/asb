@@ -57,10 +57,9 @@ async def start_ssh_master(
     interface: Literal["web", "tui"],
 ) -> tuple[SSHMultiplexer, asyncio.subprocess.Process]:
     mux = SSHMultiplexer(args, Path(directory) / "mux")
-    check = agent_login_command(hostname) + _guest_command(interface)
-    command = mux.master(
-        check + "\nexec cat >/dev/null" if interface == "web" else None
-    )
+    action = "web-watch" if interface == "web" else "tui"
+    check = agent_login_command(hostname) + _guest_command(action)
+    command = mux.master(check if interface == "web" else None)
     master = None
     ready = False
     try:

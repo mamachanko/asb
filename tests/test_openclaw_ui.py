@@ -62,6 +62,10 @@ def gateway():
 def browser_opener(subprocess_cloud, docker_log_launcher, tmp_path):
     asb, _ = subprocess_cloud
     asb.environment["XDG_STATE_HOME"] = str(tmp_path / "state")
+    (tmp_path / ".openclaw/.asb-managed").write_text("installed 2026.11.12")
+    (tmp_path / "starts").touch()
+    (tmp_path / "proc/123").mkdir(parents=True)
+    (tmp_path / "proc/123/cgroup").write_text("0::/gateway")
     docker_log_launcher.write_text("""#!/bin/sh
 echo guest-only-secret >&2
 test "$*" = "dashboard --json --browser-only" || exit 1
@@ -89,6 +93,9 @@ def web_ui(status_inventory, browser_opener, gateway):
 def hetzner_ui(ready_hetzner, browser_opener, gateway):
     asb, cloud, guest, machine_id = ready_hetzner
     state = json.loads(guest.read_text())
+    unit = guest.parent / ".config/systemd/user/openclaw-gateway.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.touch()
     guest.write_text(json.dumps({**state, "gateway_port": gateway.server_port}))
     return asb, cloud, guest, machine_id
 
@@ -102,10 +109,7 @@ def test_browser_checks_the_managed_listener_without_running_openclaw(
     state.write_text(
         json.dumps({**json.loads(state.read_text()), "simulate_agent": True})
     )
-    (tmp_path / ".openclaw/.asb-managed").write_text("installed 2026.11.12")
     (tmp_path / ".openclaw/bin/openclaw").write_text("2026.11.12")
-    (tmp_path / "starts").touch()
-    (tmp_path / "proc/123").mkdir(parents=True)
     trace = tmp_path / "trace-cli"
     trace.touch()
     if public:
@@ -325,6 +329,53 @@ def test_first_open_without_token_tries_saved_access_and_leaves_pairing_pending(
         assert not (tmp_path / "state").exists()
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=5) == 130
+
+
+@pytest.fixture(params=["web_ui", "hetzner_ui"])
+def ui_target(request):
+    asb, *details = request.getfixturevalue(request.param)
+    if request.param == "web_ui":
+        [docker] = details
+        return asb, ("-p", str(docker.root), "ui", docker.name)
+    return asb, ("ui", details[-1])
+
+
+def test_pairing_withholds_link_if_gateway_becomes_public(
+    ui_target, docker_log_launcher, tmp_path, gateway
+):
+    asb, args = ui_target
+    with docker_log_launcher.open("a") as launcher:
+        launcher.write('touch "$HOME/public-gateway"\n')
+    with asb.dashboard(*args, "--pair", group="oc") as tty:
+        assert tty.process.wait(timeout=6) == 1
+        assert (tmp_path / "public-gateway").exists()
+        assert gateway.requests == ["/readyz"]
+        assert not (tmp_path / "attempted").exists()
+        assert not (tmp_path / "state").exists()
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_foreign_listener_blocks_new_traffic_and_reopen(
+    ui_target, tmp_path, gateway, reopen
+):
+    asb, args = ui_target
+    with asb.dashboard(*args, "--no-pair", group="oc") as tty:
+        tty.wait_for("[r] reopen")
+        url = urlsplit((tmp_path / "opened").read_text())
+        (tmp_path / "attempted").unlink()
+        (tmp_path / "shared").touch()
+        if reopen:
+            tty.send(b"r")
+        else:
+            with socket.create_connection(
+                (url.hostname, url.port), timeout=3
+            ) as client:
+                client.sendall(b"GET /private HTTP/1.0\r\n\r\n")
+                with suppress(ConnectionResetError):
+                    assert not client.recv(1)
+        assert tty.process.wait(timeout=6) == 1
+        assert gateway.requests == ["/readyz", "/"]
+        assert not (tmp_path / "attempted").exists()
 
 
 def test_browser_refuses_initial_hetzner_host_key_mismatch(hetzner_ui, tmp_path):

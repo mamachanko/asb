@@ -5,9 +5,11 @@ import json
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -814,6 +816,32 @@ def browser_pairing(link: str) -> tuple[str, dict[str, str]]:
     return path, pairing
 
 
+def relay(port: int) -> None:
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as gateway:
+        gateway.settimeout(None)
+        while True:
+            readable, _, _ = select.select([sys.stdin, gateway], [], [])
+            if sys.stdin in readable:
+                try:
+                    data = os.read(sys.stdin.fileno(), 65536)
+                except ConnectionResetError:
+                    return
+                if not data:
+                    return
+                gateway.sendall(data)
+            if gateway in readable:
+                data = gateway.recv(65536)
+                if not data:
+                    return
+                # A browser can abort an in-flight response when it closes a
+                # tab. Avoid a second buffered flush at interpreter shutdown.
+                try:
+                    while data:
+                        data = data[os.write(sys.stdout.fileno(), data) :]
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
+
 def main(action: str) -> int:
     try:
         os.umask(0o077)
@@ -823,6 +851,16 @@ def main(action: str) -> int:
                 return read_logs(workload, *sys.argv[3:])
             except KeyboardInterrupt:
                 return 130
+        if action == "relay":
+            workload.check_managed_listener()
+            relay(int(sys.argv[3]))
+            return 0
+        if action == "web-watch":
+            while True:
+                workload.check_managed_listener()
+                print("asb-web-ready", flush=True)
+                if not sys.stdin.readline():
+                    return 0
         if action in ("web", "tui"):
             workload.check_managed_listener()
             if action == "tui":

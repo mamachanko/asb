@@ -125,20 +125,14 @@ else:
         assert "Unexpected SSH login user" in command
         assert "Agent has unexpected group memberships" in command
         assert "An SSH agent was forwarded" in command
-        trailer = "\nexec cat >/dev/null"
-        if "-M" in sys.argv:
-            assert command.endswith(trailer)
-        probe = command.removesuffix(trailer)
-        action = probe.rsplit(" ", 1)[-1]
-        assert action in {"web", "tui"}
+        program, action = shlex.split(command.split("\n/usr/bin/python3 -c ", 1)[1])
+        assert action in {"web-watch", "tui"}
         record("agent-policy")
         if state.get("gateway") in {"absent", "failed", "inaccessible"}:
             sys.exit(1)
         if action == "tui" and state.get("fresh_openclaw"):
-            program, *args = shlex.split(probe.split("\n/usr/bin/python3 -c ", 1)[1])
-            assert args == ["tui"]
             result = subprocess.run(
-                guest_command(fixture, program, *args),
+                guest_command(fixture, program, action),
                 env={**os.environ, "HOME": str(fixture)},
                 capture_output=True,
                 timeout=10,
@@ -166,11 +160,12 @@ else:
             (fixture / "active-master").write_text(str(os.getpid()))
             (fixture / "ssh-control-path").write_text(str(control))
             if "-N" not in sys.argv:
-                print(f"asb-{action}-ready", flush=True)
+                assert action == "web-watch"
+                exec_guest(fixture, program, action)
             sys.stdin.buffer.read()
         sys.exit(0)
     if direct:
-        from asb._guest_ui import relay
+        from asb._guest_openclaw import relay
 
         assert "-S" in sys.argv and role == "agent" and "-T" in sys.argv
         assert sys.argv[sys.argv.index("-W") + 1] == "127.0.0.1:18789"
@@ -296,14 +291,12 @@ else:
         assert role == "agent"
         if state.get("mux") == "forwarding-denied":
             assert "-S" in sys.argv
-        _, _, _, program, _ = shlex.split(command)
+        _, _, _, program, *args = shlex.split(command)
+        assert args == ["relay", "hetzner", "18789"]
         with (fixture / "ssh-relays").open("a") as log:
             log.write("exec\n")
         (fixture / "active-ssh").write_text(str(os.getpid()))
-        os.execv(
-            sys.executable,
-            [sys.executable, "-c", program, str(state["gateway_port"])],
-        )
+        exec_guest(fixture, program, "relay", "hetzner", str(state["gateway_port"]))
     elif command.endswith(" preflight"):
         assert role == "agent"
         print(json.dumps({"version": "2026.11.12"}))

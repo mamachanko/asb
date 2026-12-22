@@ -134,10 +134,8 @@ else:
             exec_guest(root, program, *args)
         if "gateway_port" in container and "python3" in command:
             program = command[command.index("python3") + 2]
-            os.execv(
-                sys.executable,
-                [sys.executable, "-c", program, str(container["gateway_port"])],
-            )
+            assert command[-3:] == ["relay", "docker", "18789"]
+            exec_guest(root, program, "relay", "docker", str(container["gateway_port"]))
         if "logs" in command:
             program, *args = command[command.index("python3") + 2 :]
             exec_guest(root, program, *args)
