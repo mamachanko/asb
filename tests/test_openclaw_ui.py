@@ -925,6 +925,23 @@ def test_dashboard_web_ui_keeps_filtered_target_after_cancel_and_stop(web_ui, tm
         assert history.count("Forwarding stopped.") == 1
 
 
+def test_immediate_background_browser_failure_leaves_pairing_pending(web_ui, tmp_path):
+    asb, docker = web_ui
+    asb.environment["BROWSER"] = "/usr/bin/false %s &"
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "-v", group="oc"
+    ) as tty:
+        for attempt in range(2):
+            offset = len(tty.output)
+            if attempt:
+                tty.send(b"r")
+            output = tty.wait_for("Ctrl+C", from_byte=offset)
+            assert "Browser pairing link" in output and "[r] retry" in output
+            assert not (tmp_path / "state").exists()
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+
+
 def test_retry_browser_after_failed_launch(web_ui, tmp_path):
     asb, docker = web_ui
     asb.environment.pop("CI", None)

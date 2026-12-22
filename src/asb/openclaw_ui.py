@@ -108,8 +108,7 @@ async def _open_browser(url: str, directory: str) -> bool:
     opener = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
-        "-c",
-        "import sys, webbrowser; sys.exit(not webbrowser.get().open(sys.argv[1]))",
+        str(Path(__file__).with_name("_browser.py")),
         path.as_uri(),
         start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL,
