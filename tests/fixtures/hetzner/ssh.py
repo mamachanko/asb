@@ -85,7 +85,7 @@ else:
         if "identity_path" in state:
             assert sys.argv[sys.argv.index("-i") + 1] == state["identity_path"]
     direct = "-W" in sys.argv
-    address = sys.argv[-1 if direct else -2]
+    address = sys.argv[-1 if direct or "-N" in sys.argv else -2]
     if "address" in state:
         assert address == state["address"]
     host_alias = next(
@@ -103,7 +103,7 @@ else:
         print("Host key verification failed.", file=sys.stderr)
         sys.exit(255)
     role = sys.argv[sys.argv.index("-l") + 1]
-    command = "" if direct else sys.argv[-1]
+    command = "" if direct or "-N" in sys.argv else sys.argv[-1]
     if state["mode"] == "timeout":
         record("ssh-timeout")
         print(
@@ -111,13 +111,23 @@ else:
             file=sys.stderr,
         )
         sys.exit(255)
-    if "-M" in sys.argv:
+    if "-S" in sys.argv and "-M" not in sys.argv:
+        assert "ProxyCommand=false" in sys.argv
+        control = Path(sys.argv[sys.argv.index("-S") + 1])
+        assert control.is_socket()
+        assert str(control) == (fixture / "ssh-control-path").read_text()
+        os.kill(int((fixture / "active-master").read_text()), 0)
+        if state.get("max_sessions") == 1 and (fixture / "active-session").exists():
+            print("Session open refused", file=sys.stderr)
+            sys.exit(255)
+    if "-S" in sys.argv and "Unexpected SSH login user" in command:
         assert role == "agent" and "-T" in sys.argv
         assert "Unexpected SSH login user" in command
         assert "Agent has unexpected group memberships" in command
         assert "An SSH agent was forwarded" in command
         trailer = "\nexec cat >/dev/null"
-        assert command.endswith(trailer)
+        if "-M" in sys.argv:
+            assert command.endswith(trailer)
         probe = command.removesuffix(trailer)
         action = probe.rsplit(" ", 1)[-1]
         assert action in {"web", "tui"}
@@ -136,6 +146,12 @@ else:
             if result.returncode:
                 sys.exit(result.returncode)
             assert result.stdout == b"asb-tui-ready\n"
+        if "-M" not in sys.argv:
+            assert action == "tui"
+            print("asb-tui-ready")
+            sys.exit(0)
+    if "-M" in sys.argv:
+        assert role == "agent" and "-T" in sys.argv
         assert "ControlPersist=no" in sys.argv
         with (fixture / "ssh-relays").open("a") as log:
             log.write("master\n")
@@ -145,22 +161,19 @@ else:
         assert control.parent.stat().st_mode & 0o777 == 0o700
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(control))
+            if "-N" not in sys.argv:
+                (fixture / "active-session").touch()
             (fixture / "active-master").write_text(str(os.getpid()))
             (fixture / "ssh-control-path").write_text(str(control))
-            sys.stdout.write(f"asb-{action}-ready\n")
-            sys.stdout.flush()
+            if "-N" not in sys.argv:
+                print(f"asb-{action}-ready", flush=True)
             sys.stdin.buffer.read()
         sys.exit(0)
     if direct:
         from asb._guest_ui import relay
 
-        assert "ProxyCommand=false" in sys.argv
-
-        assert role == "agent" and "-T" in sys.argv
+        assert "-S" in sys.argv and role == "agent" and "-T" in sys.argv
         assert sys.argv[sys.argv.index("-W") + 1] == "127.0.0.1:18789"
-        control = Path(sys.argv[sys.argv.index("-S") + 1])
-        assert control.is_socket()
-        assert str(control) == (fixture / "ssh-control-path").read_text()
         with (fixture / "ssh-relays").open("a") as log:
             log.write("direct\n")
         if state.get("mux") == "forwarding-denied":
@@ -282,8 +295,7 @@ else:
     elif "gateway_port" in state and command.startswith("exec python3 "):
         assert role == "agent"
         if state.get("mux") == "forwarding-denied":
-            assert "ProxyCommand=false" in sys.argv
-            assert Path(sys.argv[sys.argv.index("-S") + 1]).is_socket()
+            assert "-S" in sys.argv
         _, _, _, program, _ = shlex.split(command)
         with (fixture / "ssh-relays").open("a") as log:
             log.write("exec\n")
@@ -332,12 +344,6 @@ else:
         record("startup")
     elif command == "exec /home/agent/.local/bin/openclaw tui":
         assert role == "agent" and "-tt" in sys.argv
-        if "-S" in sys.argv:
-            assert "ProxyCommand=false" in sys.argv
-            control = Path(sys.argv[sys.argv.index("-S") + 1])
-            assert control.is_socket()
-            assert str(control) == (fixture / "ssh-control-path").read_text()
-            os.kill(int((fixture / "active-master").read_text()), 0)
         with (fixture / "ssh-relays").open("a") as log:
             log.write("tui\n" if "-S" in sys.argv else "tui-exec\n")
         run_tui()

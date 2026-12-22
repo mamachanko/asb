@@ -250,10 +250,10 @@ async def _forward(
         master = accepting = monitoring = None
         try:
             if quick and record.backend == "hetzner":
-                options, master = await start_ssh_master(
+                mux, master = await start_ssh_master(
                     args, env, directory, record.name, "web"
                 )
-                relay_args = [*options[:3], "-W", f"{_HOST}:{_PORT}", *options[3:]]
+                relay_args = mux.channel("-T", "-W", f"{_HOST}:{_PORT}")
                 trying_direct = True
                 mark("SSH login and gateway listener")
             require_interface_target(record)
@@ -272,7 +272,7 @@ async def _forward(
                         raise
                     # Some SSH servers reject direct-tcpip channels. Before
                     # opening any browser, fall back to the guest exec relay.
-                    relay_args = [*options, args[-1]]
+                    relay_args = mux.stream()
                     await stop_streams()
                     trying_direct = False
                     mark("Switching to SSH exec relay")

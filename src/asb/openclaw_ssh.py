@@ -7,7 +7,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
-from asb.hetzner_guest import agent_login_command
+from asb.hetzner_guest import SSHMultiplexer, agent_login_command
 from asb.hetzner_setup import guest_session
 from asb.machine import MachineError, MachineRecord
 from asb.openclaw import NeedsGatewayCheck, _guest_command, require_interface_target
@@ -22,28 +22,45 @@ async def kill_process(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
+async def _check_tui(
+    mux: SSHMultiplexer,
+    master: asyncio.subprocess.Process,
+    env: dict[str, str] | None,
+    command: str,
+) -> bool:
+    # MaxSessions=1 permits sequential probe and terminal channels. The master
+    # itself only holds the connection, so never consumes a session slot.
+    while not mux.control.is_socket():
+        if master.returncode is not None:
+            return False
+        await asyncio.sleep(0.01)
+    probe = await asyncio.create_subprocess_exec(
+        *mux.channel("-T"),
+        command,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        stdout, _ = await probe.communicate()
+        return probe.returncode == 0 and stdout == b"asb-tui-ready\n"
+    finally:
+        await kill_process(probe)
+
+
 async def start_ssh_master(
     args: list[str],
     env: dict[str, str] | None,
     directory: str,
     hostname: str,
     interface: Literal["web", "tui"],
-) -> tuple[list[str], asyncio.subprocess.Process]:
-    # The verified, pinned SSH command supplies the login and every SSH option.
-    # Insert the private control socket before the destination and remote command.
-    control = str(Path(directory) / "mux")
-    options = [*args[:3], "-S", control, "-o", "ControlPersist=no", *args[3:-1]]
-    # The login script sets -e. Only a verified agent and a managed,
-    # loopback-only gateway can produce the success line.
-    check = (
-        agent_login_command(hostname)
-        + _guest_command(interface)
-        + "\nexec cat >/dev/null"
+) -> tuple[SSHMultiplexer, asyncio.subprocess.Process]:
+    mux = SSHMultiplexer(args, Path(directory) / "mux")
+    check = agent_login_command(hostname) + _guest_command(interface)
+    command = mux.master(
+        check + "\nexec cat >/dev/null" if interface == "web" else None
     )
-    command = [*options[:3], "-M", *options[3:], check]
-    if interface == "tui":
-        # Only the second channel should allocate a terminal.
-        command[command.index("-tt")] = "-T"
     master = None
     ready = False
     try:
@@ -55,10 +72,13 @@ async def start_ssh_master(
             stderr=asyncio.subprocess.DEVNULL,
         )
         async with asyncio.timeout(15):
-            ready = (
-                await master.stdout.readline() == f"asb-{interface}-ready\n".encode()
-                and Path(control).is_socket()
-            )
+            if interface == "tui":
+                ready = await _check_tui(mux, master, env, check)
+            else:
+                ready = (
+                    await master.stdout.readline() == b"asb-web-ready\n"
+                    and mux.control.is_socket()
+                )
     except (OSError, TimeoutError):
         pass
     finally:
@@ -66,9 +86,7 @@ async def start_ssh_master(
             await kill_process(master)
     if not ready:
         raise NeedsGatewayCheck
-    # OpenSSH normally retries without multiplexing when the socket disappears.
-    # A channel must never silently open a second connection.
-    return [*options[:3], "-o", "ProxyCommand=false", *options[3:]], master
+    return mux, master
 
 
 def run_pinned_tui(record: MachineRecord, handoff: Callable[[], None]) -> int:
@@ -80,14 +98,12 @@ def run_pinned_tui(record: MachineRecord, handoff: Callable[[], None]) -> int:
 
     async def connect(args: list[str], env: dict[str, str] | None) -> int:
         with tempfile.TemporaryDirectory(prefix="asb-tui-", dir="/tmp") as directory:
-            options, master = await start_ssh_master(
+            mux, master = await start_ssh_master(
                 args, env, directory, record.name, "tui"
             )
             try:
                 handoff()
-                terminal = await asyncio.create_subprocess_exec(
-                    *options, args[-1], env=env
-                )
+                terminal = await asyncio.create_subprocess_exec(*mux.stream(), env=env)
                 try:
                     return await terminal.wait()
                 finally:

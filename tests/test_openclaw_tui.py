@@ -245,6 +245,9 @@ def test_tui_reuses_verified_hetzner_ssh(ready_hetzner, tmp_path, named, cloud_a
     requests.write_text("")
     if not cloud_access:
         asb.environment.pop("HCLOUD_TOKEN")
+        guest.write_text(
+            json.dumps({**json.loads(guest.read_text()), "max_sessions": 1})
+        )
     before = json.loads(guest.read_text())["commands"].count("agent-policy")
     selector = ("sandbox",) if named else ()
     with asb.dashboard("tui", *selector, group="openclaw") as terminal:
