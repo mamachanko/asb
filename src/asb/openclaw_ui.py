@@ -16,29 +16,58 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlencode
 
-from asb._guest_openclaw import _PORT, browser_pairing
-from asb.hetzner_provision import running_guest_session
+from asb._guest_openclaw import _PORT, browser_pairing, dashboard_path
+from asb.hetzner_setup import guest_session
 from asb.hetzner_visit import verify_hetzner_login
 from asb.machine import (
-    Inventory,
     MachineError,
     MachineRecord,
+    _atomic_json,
     _verify_target,
     run_machine_command,
 )
-from asb.openclaw import _guest_command, openclaw_session
+from asb.openclaw import (
+    NeedsGatewayCheck,
+    _guest_command,
+    check_docker_interface,
+    openclaw_session,
+    require_interface_target,
+)
+from asb.openclaw_ssh import kill_process, start_ssh_master
 
 _HOST = "127.0.0.1"
 
 
-def _check_ready(port: int) -> None:
+def _dashboard_file(record: MachineRecord) -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME", ""))
+    if not state.is_absolute():
+        state = Path.home() / ".local" / "state"
+    return state / "asb" / "openclaw" / f"{record.inventory_id}-{record.id}.json"
+
+
+def saved_dashboard_path(record: MachineRecord) -> str | None:
+    # A successful launch is a hint. Only the browser knows whether it paired.
+    try:
+        data = json.loads(_dashboard_file(record).read_text(encoding="utf-8"))
+        return dashboard_path(data["path"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _check_ready(port: int, *, initial: bool = False) -> None:
     connection = http.client.HTTPConnection(_HOST, port, timeout=5)
     try:
         connection.request("GET", "/readyz")
         with connection.getresponse() as response:
-            if response.status == 200 and json.load(response)["ready"] is True:
-                return
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+            if response.status == 200:
+                try:
+                    if json.load(response)["ready"] is True:
+                        return
+                except (ValueError, KeyError, TypeError):
+                    pass
+            if initial:
+                raise NeedsGatewayCheck
+    except (OSError, http.client.HTTPException):
         pass
     finally:
         connection.close()
@@ -46,12 +75,11 @@ def _check_ready(port: int) -> None:
 
 
 def _handoff(record: MachineRecord, port: int) -> tuple[str, str]:
-    session = openclaw_session(
-        Inventory(record.root).recheck(record, require_unchanged=True)
-    )
+    session = openclaw_session(require_interface_target(record))
     if session is None:
         raise MachineError("The selected machine is unavailable.")
     command = _guest_command("dashboard", docker=record.backend == "docker")
+    require_interface_target(record)
     result = session.run("agent", command, timeout=40)
     try:
         if result.returncode:
@@ -61,11 +89,12 @@ def _handoff(record: MachineRecord, port: int) -> tuple[str, str]:
     except (KeyError, ValueError):
         raise MachineError("OpenClaw could not issue a browser pairing link.") from None
 
-    # Pairing can take up to 40 seconds. Recheck the live allocation
-    # and host key before passing the one-time link to the browser.
+    # Pairing can take up to 40 seconds. Recheck the selection before
+    # contacting the guest again or releasing a one-time link.
+    require_interface_target(record)
     if record.backend == "hetzner":
         verify_hetzner_login(record, admin=False)
-    return f"http://{_HOST}:{port}{path}", urlencode(handoff)
+    return path, urlencode(handoff)
 
 
 async def _open_browser(url: str, directory: str) -> bool:
@@ -116,48 +145,50 @@ async def _forward(
     connecting: Callable[[], None],
     connected: Callable[[str, bool], None],
     fd: int,
+    mark: Callable[[str], None],
+    pair: bool,
+    path: str,
+    quick: bool,
 ) -> int:
-    inventory = Inventory(record.root)
     wake = asyncio.Event()
     failed = False
+    relay_args = args
+    trying_direct = False
 
     def stop() -> None:
         nonlocal failed
         failed = True
         wake.set()
 
+    request_link = pair
+    retry_pair = False
+
     def keypress() -> None:
+        nonlocal request_link
         try:
             key = os.read(fd, 1)
         except OSError:
             stop()
             return
-        if key == b"o":
+        if key in (b"o", b"r"):
+            request_link = key == b"o" or retry_pair
             wake.set()
         elif not key:
             stop()
 
     loop = asyncio.get_running_loop()
-    checked_at = loop.time()
     checking = None
 
-    def check_provider() -> None:
-        if record.backend == "docker":
-            _verify_target(record.target)
-        else:
-            running_guest_session(record)
-
     async def check_access() -> None:
-        nonlocal checking, checked_at
-        # SSH pins the verified address and host key. Share its allocation
-        # check during a burst of assets. A Docker context can move between
-        # execs, so only share an in-flight check of its endpoint and daemon.
-        if record.backend == "docker" or loop.time() - checked_at >= 1:
+        nonlocal checking
+        # A Docker context can move between execs. Only share in-flight checks.
+        if record.backend == "docker":
             if checking is None or checking.done():
-                checking = asyncio.create_task(asyncio.to_thread(check_provider))
+                checking = asyncio.create_task(
+                    asyncio.to_thread(_verify_target, record.target)
+                )
             await checking
-            checked_at = loop.time()
-        inventory.require_unchanged(record)
+        require_interface_target(record)
 
     async def relay(client: socket.socket) -> None:
         # Exec owns both halves of this stream. No terminal or HTTP parsing
@@ -166,24 +197,23 @@ async def _forward(
             try:
                 await check_access()
                 process = await asyncio.create_subprocess_exec(
-                    *args,
+                    *relay_args,
                     env=env,
                     stdin=client,
                     stdout=client,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
                 try:
-                    if await process.wait():
+                    if await process.wait() and not trying_direct:
                         stop()
                 finally:
-                    if process.returncode is None:
-                        process.kill()
-                        await process.wait()
+                    await kill_process(process)
             except (MachineError, OSError):
                 stop()
 
+    streams = set()
+
     async def accept(listener: socket.socket) -> None:
-        streams = set()
         try:
             while True:
                 client, _ = await loop.sock_accept(listener)
@@ -194,40 +224,105 @@ async def _forward(
         except OSError:
             stop()
 
-    with _listener() as listener:
+    async def stop_streams() -> None:
+        for stream in streams:
+            stream.cancel()
+        await asyncio.gather(*streams, return_exceptions=True)
+
+    async def watch_master(master: asyncio.subprocess.Process) -> None:
+        await master.wait()
+        stop()
+
+    with (
+        _listener() as listener,
+        # OpenSSH's Unix-domain control socket needs a short path on macOS.
+        tempfile.TemporaryDirectory(
+            prefix="asb-ui-", dir="/tmp" if record.backend == "hetzner" else None
+        ) as directory,
+    ):
         listener.setblocking(False)
         port = listener.getsockname()[1]
-        accepting = asyncio.create_task(accept(listener))
-        loop.add_reader(fd, keypress)
+        origin = f"http://{_HOST}:{port}"
+        base = origin + path
+        master = accepting = monitoring = None
         try:
-            with tempfile.TemporaryDirectory(prefix="asb-ui-") as directory:
-                while not failed:
-                    await asyncio.to_thread(_check_ready, port)
+            if quick and record.backend == "hetzner":
+                options, master = await start_ssh_master(
+                    args, env, directory, record.name, "web"
+                )
+                relay_args = [*options[:3], "-W", f"{_HOST}:{_PORT}", *options[3:]]
+                trying_direct = True
+                mark("SSH login and gateway listener")
+            require_interface_target(record)
+            accepting = asyncio.create_task(accept(listener))
+            loop.add_reader(fd, keypress)
+            initial = quick
+            while not failed:
+                require_interface_target(record)
+                issue_link = request_link
+                try:
+                    await asyncio.to_thread(_check_ready, port, initial=initial)
+                except MachineError:
+                    if not trying_direct or failed:
+                        raise
+                    # Some SSH servers reject direct-tcpip channels. Before
+                    # opening any browser, fall back to the guest exec relay.
+                    relay_args = [*options, args[-1]]
+                    await stop_streams()
+                    trying_direct = False
+                    mark("Switching to SSH exec relay")
+                    await asyncio.to_thread(_check_ready, port, initial=initial)
+                if initial and master is not None:
+                    trying_direct = False
+                    monitoring = asyncio.create_task(watch_master(master))
+                initial = False
+                mark("Tunnel readiness")
+                if failed:
+                    break
+                if issue_link:
                     # asyncio defers SIGINT until the next await. Interrupt the
                     # synchronous guest command immediately.
                     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
                     try:
-                        base, fragment = _handoff(record, port)
-                        checked_at = loop.time()
+                        path, fragment = _handoff(record, port)
+                        base = origin + path
                     finally:
                         signal.signal(signal.SIGINT, previous)
+                    mark("Browser pairing link and access checks")
                     await asyncio.to_thread(_check_ready, port)
-                    if failed:
-                        break
-                    inventory.require_unchanged(record)
-                    opened = await _open_browser(base + "#" + fragment, directory)
-                    if failed:
-                        break
-                    # Discard reopen requests from the connection attempt.
-                    wake.clear()
-                    connected(base, opened)
-                    await wake.wait()
-                    if not failed:
-                        connecting()
-                raise MachineError("Control UI forwarding failed.")
+                    mark("Tunnel recheck")
+                    url = base + "#" + fragment
+                else:
+                    url = base
+                if failed:
+                    break
+                require_interface_target(record)
+                opened = await _open_browser(url, directory)
+                if failed:
+                    break
+                # Discard reopen requests from the connection attempt.
+                wake.clear()
+                retry_pair = issue_link and not opened
+                if issue_link and opened:
+                    with suppress(MachineError):
+                        _atomic_json(_dashboard_file(record), {"path": path})
+                mark("Browser launch")
+                connected(base, opened)
+                await wake.wait()
+                if not failed:
+                    connecting()
+            raise MachineError("Control UI forwarding failed.")
         finally:
             loop.remove_reader(fd)
-            accepting.cancel()
+            if accepting is not None:
+                accepting.cancel()
+                await asyncio.gather(accepting, return_exceptions=True)
+            await stop_streams()
+            if monitoring is not None:
+                monitoring.cancel()
+                await asyncio.gather(monitoring, return_exceptions=True)
+            if master is not None:
+                await kill_process(master)
 
 
 def open_ui(
@@ -235,6 +330,10 @@ def open_ui(
     connecting: Callable[[], None],
     connected: Callable[[str, bool], None],
     fd: int,
+    mark: Callable[[str], None],
+    pair: bool,
+    path: str,
+    quick: bool,
 ) -> int:
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
@@ -245,7 +344,20 @@ def open_ui(
             for sig in (signal.SIGTERM, signal.SIGHUP)
         }
         try:
-            return asyncio.run(_forward(record, args, env, connecting, connected, fd))
+            return asyncio.run(
+                _forward(
+                    record,
+                    args,
+                    env,
+                    connecting,
+                    connected,
+                    fd,
+                    mark,
+                    pair,
+                    path,
+                    quick,
+                )
+            )
         except KeyboardInterrupt:
             return 130
         finally:
@@ -254,9 +366,22 @@ def open_ui(
 
     program = files("asb").joinpath("_guest_ui.py").read_text(encoding="utf-8")
     connecting()
+    argv = ("python3", "-c", program, str(_PORT))
+    if quick:
+        require_interface_target(record)
+        if record.backend == "hetzner":
+            try:
+                session = guest_session(record)
+            except MachineError as error:
+                raise NeedsGatewayCheck from error
+            require_interface_target(record)
+            mark("Local SSH identity")
+            return session.stream_command("agent", argv, terminal=False, run=serve)
+        check_docker_interface(record, "web")
+        mark("Container and gateway listener")
     return run_machine_command(
         record,
-        ("python3", "-c", program, str(_PORT)),
+        argv,
         start=False,
         terminal=False,
         run=serve,

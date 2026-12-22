@@ -489,6 +489,26 @@ class Workload:
             return True
         return False
 
+    def check_managed_listener(self) -> None:
+        """Check the running service without launching a second OpenClaw process."""
+        self.preflight()
+        if self._installing() or not self.marker.is_file():
+            raise WorkloadError("OpenClaw installation is incomplete.")
+        marker = self.marker.read_text()
+        if marker != "installed" and not (
+            marker.startswith("installed ")
+            and exact_release(marker.removeprefix("installed "))
+        ):
+            raise WorkloadError("OpenClaw installation is incomplete.")
+        if not (
+            self.wrapper.is_file()
+            and self.launcher.exists()
+            and self.config.is_file()
+            and self.unit.is_file()
+        ):
+            raise WorkloadError("Cannot verify the managed OpenClaw service.")
+        self._verify_listener(self.service_group())
+
     def status(self) -> dict:
         unknown = {"installed": None, "version": None, "passed": None}
         try:
@@ -564,6 +584,10 @@ class Workload:
         self._check_logs()
 
     def _check_health(self) -> None:
+        self.check_readiness()
+        _run(self.launcher, "gateway", "health", timeout=25)
+
+    def check_readiness(self) -> None:
         opener = request.build_opener(request.ProxyHandler({}))
         with opener.open(_READY_URL, timeout=3) as response:
             try:
@@ -576,7 +600,6 @@ class Workload:
                 or status.get("ready") is not True
             ):
                 raise WorkloadError("The OpenClaw readiness endpoint is unhealthy.")
-        _run(self.launcher, "gateway", "health", timeout=25)
 
     def _check_logs(self) -> None:
         if not _run(self.launcher, "logs", "--limit", "1", "--plain", timeout=25):
@@ -765,15 +788,23 @@ def read_logs(workload: Workload, *options: str) -> int:
     return 1
 
 
+def dashboard_path(path: str) -> str:
+    if (
+        not isinstance(path, str)
+        or not re.fullmatch(r"/[a-zA-Z0-9._~/-]*", path)
+        or "//" in path
+    ):
+        raise ValueError
+    if any(segment in (".", "..") for segment in path.split("/")):
+        raise ValueError
+    return path
+
+
 def browser_pairing(link: str) -> tuple[str, dict[str, str]]:
     if not isinstance(link, str):
         raise ValueError
     parsed = urlsplit(link)
-    path = parsed.path or "/"
-    if not re.fullmatch(r"/[a-zA-Z0-9._~/-]*", path) or "//" in path:
-        raise ValueError
-    if any(segment in (".", "..") for segment in path.split("/")):
-        raise ValueError
+    path = dashboard_path(parsed.path or "/")
     fields = parse_qs(parsed.fragment)
     if len(fields["bootstrapToken"]) != 1:
         raise ValueError
@@ -792,6 +823,12 @@ def main(action: str) -> int:
                 return read_logs(workload, *sys.argv[3:])
             except KeyboardInterrupt:
                 return 130
+        if action in ("web", "tui"):
+            workload.check_managed_listener()
+            if action == "tui":
+                workload.check_readiness()
+            print(f"asb-{action}-ready")
+            return 0
         if action == "dashboard":
             command = [workload.launcher, "dashboard", "--json"]
             result = subprocess.run(

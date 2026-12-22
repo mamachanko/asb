@@ -197,9 +197,13 @@ ASB checks the managed runit service on Docker or systemd user unit on Hetzner b
 
 ### Chat in the terminal
 
-Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive terminal. Use a recorded name or machine ID. To choose a machine in another project, run `asb oc -p PATH tui`. ASB uses the gateway logs picker and skips it when all checks succeed and just one machine is eligible.
+Run `asb openclaw tui sandbox` (or `asb oc tui sandbox`) in an interactive terminal. Use a recorded name or machine ID. To choose a machine in another project, run `asb oc -p PATH tui`. If the inventory has one verified machine, ASB selects it directly.
 
 Confirm startup for a stopped machine or pass `--start`. If you accept a suggested correction to a name, ASB asks again before starting that machine. Once the gateway is healthy, ASB runs [OpenClaw’s native TUI](https://docs.openclaw.ai/cli/tui) as `agent` on Docker or Hetzner. OpenClaw handles agent selection, sessions and onboarding. You can connect before signing in to a model provider. Exit the TUI to return to your prompt and leave the gateway running.
+
+On a running, verified Hetzner machine, ASB checks the pinned SSH host key, agent account, managed listener and gateway readiness. It starts a fresh TUI over that same SSH connection. No Hetzner token is needed for a healthy connection to a named or sole machine. This skips live cloud ownership and firewall checks. Run `asb machine status NAME` to check the current allocation and network. Starting a stopped machine or running diagnostics still requires `HCLOUD_TOKEN`.
+
+Use `asb oc tui sandbox --verbose` to see how long ASB spends checking the machine and gateway. Timings go to stderr and end when ASB hands the terminal to OpenClaw.
 
 To check the gateway without a model or provider login, open `asb machine shell sandbox`. Run `openclaw gateway health` and `openclaw logs --limit 3 --plain` as `agent`.
 
@@ -207,11 +211,15 @@ To check the gateway without a model or provider login, open `asb machine shell 
 
 In an interactive terminal, run `asb openclaw ui sandbox` (or `asb oc ui` to choose a machine). Use a name or ID, put `--project PATH` before `ui` to choose another inventory, and confirm startup or pass `--start` for a stopped machine.
 
-ASB opens the Control UI in your default browser. The terminal shows the machine and local address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy.
+The first time you open a machine’s Control UI, ASB sends a one-time pairing link to your default browser. After a successful pairing launch, ASB remembers only the dashboard path locally. ASB cannot tell whether the browser redeemed the link. Run the same command next time to reuse the browser’s saved access.
 
-On Docker, ASB forwards through the recorded container without publishing a port. On Hetzner, ASB checks the server and its current address, then connects as `agent` over SSH using the recorded host key. SSH agent forwarding stays off. The gateway stays on guest loopback and no firewall changes are needed.
+The terminal shows the machine and address, normally `http://127.0.0.1:18789/`. ASB chooses another local port if that one is busy. Changing the browser profile or local port, clearing site data or revoking a device can require a new pairing. If OpenClaw asks you to pair again, press **o** in the terminal or start with `asb oc ui sandbox --pair`. Use `--no-pair` to skip pairing on launch.
 
-Closing the tab leaves forwarding active. Press lowercase **o** in the terminal to reopen the Control UI or retry a failed browser launch. No Enter is needed. ASB uses a fresh pairing link on the same local address. Press **Ctrl+C** to stop forwarding and leave the gateway running. The one-time link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
+Use `asb oc ui sandbox -v` or `--verbose` to time the tunnel checks, pairing when requested, and browser launch. These timings go to stderr and exclude page rendering and authenticated WebSocket setup.
+
+On Docker, ASB forwards through the recorded container without publishing a port. On Hetzner, ASB connects as `agent` to the recorded IP over a private SSH tunnel and verifies the pinned host key. Returning to a healthy UI skips cloud ownership and firewall checks. Pairing, startup and diagnostics need `HCLOUD_TOKEN`. If the token is absent on first use, ASB tries existing browser access and leaves pairing for the next run with the token. SSH agent forwarding stays off. The gateway stays on guest loopback and no firewall changes are needed.
+
+Closing the tab leaves forwarding active. Press lowercase **r** to reopen the Control UI or retry a failed browser launch. Retrying a failed pairing launch requests a fresh link. No Enter is needed. Press **Ctrl+C** to stop forwarding and leave the gateway running. A one-time pairing link can grant your browser lasting administrator access. Stopping forwarding does not revoke that pairing.
 
 If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 

@@ -441,10 +441,15 @@ def verify_agent_login(ssh: GuestSSH, hostname: str) -> None:
     _verify_login(ssh, hostname, "agent", _AGENT_CHECKS)
 
 
-def _verify_login(ssh: GuestSSH, hostname: str, user: str, checks: str) -> None:
+def agent_login_command(hostname: str) -> str:
+    """Perform the same identity checks on a long-lived agent connection."""
+    return _login_command(hostname, "agent", _AGENT_CHECKS)
+
+
+def _login_command(hostname: str, user: str, checks: str) -> str:
     if not NAME_PATTERN.fullmatch(hostname):
         raise MachineError("Invalid guest hostname.")
-    command = f"""\
+    return f"""\
 set -eu
 fail() {{ printf '%s\\n' "$1" >&2; exit 1; }}
 test "$(hostname)" = '{hostname}' || fail 'Unexpected hostname.'
@@ -452,7 +457,10 @@ test "$(id -un)" = '{user}' || fail 'Unexpected SSH login user.'
 test "$HOME" = '/home/{user}' && test "$PWD" = "$HOME" || fail 'Unexpected home.'
 {checks}
 """
-    result = ssh.run(user, command)
+
+
+def _verify_login(ssh: GuestSSH, hostname: str, user: str, checks: str) -> None:
+    result = ssh.run(user, _login_command(hostname, user, checks))
     if result.returncode:
         detail = (
             scrub_setup_detail(result.stderr) or f"Exit status {result.returncode}."

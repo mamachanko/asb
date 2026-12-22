@@ -25,6 +25,7 @@ from asb.hetzner_provision import (
 )
 from asb.machine import (
     Inventory,
+    MachineBusy,
     MachineError,
     MachineRecord,
     ReadinessCheck,
@@ -38,6 +39,10 @@ from asb.setup_output import scrub_setup_detail
 
 GATEWAY = "OpenClaw gateway"
 INSTALL_OPERATION = "install OpenClaw on"
+
+
+class NeedsGatewayCheck(Exception):
+    """Use the conventional diagnostics and guided setup before trying again."""
 
 
 def openclaw_session(record: MachineRecord) -> GuestSSH | DockerGuest | None:
@@ -486,6 +491,31 @@ def check_gateway(
         ):
             return status
         time.sleep(1)
+
+
+def require_interface_target(record: MachineRecord) -> MachineRecord:
+    """Revalidate the selected machine after waits and before opening channels."""
+    current = Inventory(record.root).require_unchanged(record)
+    if not current.openclaw_interface_allowed:
+        raise MachineError("Verified agent access is required to open OpenClaw.")
+    if operation_running(current, INSTALL_OPERATION):
+        raise MachineBusy("An OpenClaw installation is already running.")
+    return current
+
+
+def check_docker_interface(
+    record: MachineRecord, action: Literal["web", "tui"]
+) -> None:
+    """Check managed service ownership without launching the OpenClaw CLI."""
+    try:
+        result = DockerGuest(require_interface_target(record)).run(
+            "agent", _guest_command(action, docker=True), timeout=15
+        )
+    except MachineError as error:
+        raise NeedsGatewayCheck from error
+    if result.returncode or result.stdout.strip() != f"asb-{action}-ready":
+        raise NeedsGatewayCheck
+    require_interface_target(record)
 
 
 def run_tui(record: MachineRecord, *, handoff: Callable[[], None] | None) -> int:

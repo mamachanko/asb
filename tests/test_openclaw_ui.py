@@ -10,6 +10,7 @@ import socket
 import sys
 import termios
 import threading
+import time
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +23,7 @@ import pytest
 def gateway():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            self.server.requests.append(self.path)
             if self.headers.get("Upgrade") == "websocket":
                 self.protocol_version = "HTTP/1.1"
                 self.send_response(101)
@@ -42,6 +44,7 @@ def gateway():
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.disconnected = threading.Event()
+        server.requests = []
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -52,8 +55,9 @@ def gateway():
 
 
 @pytest.fixture
-def browser_opener(subprocess_cloud, docker_log_launcher):
+def browser_opener(subprocess_cloud, docker_log_launcher, tmp_path):
     asb, _ = subprocess_cloud
+    asb.environment["XDG_STATE_HOME"] = str(tmp_path / "state")
     docker_log_launcher.write_text("""#!/bin/sh
 echo guest-only-secret >&2
 test "$*" = "dashboard --json --browser-only" || exit 1
@@ -85,18 +89,237 @@ def hetzner_ui(ready_hetzner, browser_opener, gateway):
     return asb, cloud, guest, machine_id
 
 
-def test_browser_connects_over_verified_ssh(hetzner_ui, tmp_path):
-    asb, _, _, machine_id = hetzner_ui
-    with asb.dashboard("ui", machine_id, group="openclaw") as tty:
+@pytest.mark.parametrize("public", [False, True])
+def test_browser_checks_the_managed_listener_without_running_openclaw(
+    web_ui, tmp_path, public
+):
+    asb, docker = web_ui
+    state = tmp_path / "docker-status.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "simulate_agent": True})
+    )
+    (tmp_path / ".openclaw/.asb-managed").write_text("installed 2026.11.12")
+    (tmp_path / ".openclaw/bin/openclaw").write_text("2026.11.12")
+    (tmp_path / "starts").touch()
+    (tmp_path / "proc/123").mkdir(parents=True)
+    trace = tmp_path / "trace-cli"
+    trace.touch()
+    if public:
+        (tmp_path / "public-gateway").touch()
+        state.write_text(
+            json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+        )
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "--no-pair", group="oc"
+    ) as tty:
+        if public:
+            tty.wait_for("Restore gateway", frame=True)
+            assert not (tmp_path / "attempted").exists()
+            tty.send(b"\x1b")
+            assert tty.process.wait(timeout=5) == 0
+        else:
+            tty.wait_for("[r] reopen")
+            assert trace.read_text() == ""
+            assert (tmp_path / "gateway-checks").read_text().splitlines() == [
+                "connection"
+            ]
+            tty.process.send_signal(signal.SIGINT)
+            assert tty.process.wait(timeout=5) == 130
+
+
+def test_verbose_ui_times_each_open_without_disclosing_credentials(web_ui, tmp_path):
+    asb, docker = web_ui
+    with asb.dashboard(
+        "-p",
+        str(docker.root),
+        "ui",
+        docker.name,
+        "--pair",
+        "-v",
+        group="oc",
+        capture_stderr=True,
+    ) as tty:
+        tty.wait_for("[r] reopen")
+        offset = len(tty.output)
+        tty.send(b"o")
+        tty.wait_for("[r] reopen", from_byte=offset)
+        assert b"Timing  " not in tty.output
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=5) == 130
+        timings = tty.process.stderr.read().decode()
+    assert "secret" not in timings and "bootstrap" not in timings
+    for stage in (
+        "Tunnel readiness",
+        "Browser pairing link and access checks",
+        "Tunnel recheck",
+        "Browser launch",
+    ):
+        assert len(re.findall(rf"Timing  {stage}  [0-9]+\.[0-9]{{3}}s", timings)) == 2
+    assert (tmp_path / "gateway-checks").read_text().splitlines() == ["connection"]
+
+
+def test_ui_diagnoses_failed_pairing_and_preserves_error(
+    web_ui, tmp_path, docker_log_launcher
+):
+    asb, docker = web_ui
+    docker_log_launcher.write_text("#!/bin/sh\necho guest-only-secret >&2\nexit 1\n")
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "--pair", "--verbose", group="oc"
+    ) as tty:
+        output = tty.wait_for(
+            "could not issue a browser pairing link", "Full gateway diagnostics"
+        )
+        assert "secret" not in output
+        assert tty.process.wait(timeout=5) == 1
+    assert not (tmp_path / "attempted").exists()
+    assert (tmp_path / "gateway-checks").read_text().splitlines() == [
+        "connection",
+        "full",
+    ]
+
+
+def test_saved_pairing_skips_link_until_requested(
+    web_ui, tmp_path, docker_log_launcher
+):
+    asb, docker = web_ui
+    launcher = docker_log_launcher.read_text()
+    docker_log_launcher.write_text(
+        launcher.replace(
+            "echo guest-only-secret",
+            'echo link >> "$HOME/links"\necho guest-only-secret',
+        )
+    )
+    args = ("-p", str(docker.root), "ui", docker.name, "--verbose")
+    with asb.dashboard(*args, group="oc") as tty:
+        output = tty.wait_for("[r] reopen", "[o] pair browser")
+        assert "Browser pairing link" in output and "secret" not in output
+        assert "pair-secret" in (tmp_path / "opened").read_text()
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=5) == 130
+
+    [saved] = (tmp_path / "state").rglob("*.json")
+    assert saved.name == f"{docker.inventory_id}-{docker.id}.json"
+    assert json.loads(saved.read_text()) == {"path": "/"}
+    with asb.dashboard(*args, group="oc") as tty:
+        output = tty.wait_for("[r] reopen", "[o] pair browser")
+        base = (tmp_path / "opened").read_text()
+        assert base in output and "#" not in base
+        assert "Browser pairing link" not in output
+        assert (tmp_path / "links").read_text().splitlines() == ["link"]
+        for key in (b"r", b"o", b"r"):
+            offset = len(tty.output)
+            tty.send(key)
+            output = tty.wait_for("[r] reopen", from_byte=offset)
+            url = (tmp_path / "opened").read_text()
+            assert "secret" not in output and "bootstrap" not in output
+            if key == b"o":
+                assert url.startswith(base + "#") and "pair-secret" in url
+                assert "Browser pairing link" in output
+            else:
+                assert url == base
+                assert "Browser pairing link" not in output
+        assert (tmp_path / "links").read_text().splitlines() == ["link", "link"]
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=5) == 130
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("cloud_access", [False, True])
+@pytest.mark.parametrize("occupied", [True], indirect=True)
+def test_browser_connects_over_verified_ssh(
+    hetzner_ui, tmp_path, docker_log_launcher, gateway, named, cloud_access, occupied
+):
+    asb, _, guest, machine_id = hetzner_ui
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    with asb.dashboard("ui", machine_id, group="oc") as tty:
+        output = tty.wait_for("[r] reopen")
+        assert "secret" not in output
+        assert "pair-secret" in (tmp_path / "opened").read_text()
+        assert requests.read_text()
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=5) == 130
+    requests.write_text("")
+    gateway.requests.clear()
+    (tmp_path / "ssh-relays").write_text("")
+    if not cloud_access:
+        asb.environment.pop("HCLOUD_TOKEN")
+    before = json.loads(guest.read_text())["commands"].count("agent-policy")
+    docker_log_launcher.write_text(
+        '#!/bin/sh\ntouch "$HOME/unexpected-dashboard"\nexit 1\n'
+    )
+    selector = (machine_id,) if named else ()
+    with asb.dashboard("ui", *selector, group="openclaw") as tty:
         mode = termios.tcgetattr(tty.master)
-        output = tty.wait_for("sandbox", "http://127.0.0.1:", "Ctrl+C")
+        output = tty.wait_for(
+            "sandbox", "http://127.0.0.1:", "[r] reopen", "[o] pair browser", "Ctrl+C"
+        )
         url = (tmp_path / "opened").read_text()
-        assert url.split("#")[0] in output
-        assert parse_qs(urlsplit(url).fragment)["bootstrapToken"] == ["pair-secret"]
+        assert url in output and not urlsplit(url).fragment
+        # Keep unrelated local health probes off this simulated gateway.
+        if occupied:
+            assert urlsplit(url).port != 18789
+        assert not urlsplit(url).query
+        assert gateway.requests == ["/readyz", "/"]
+        assert requests.read_text() == ""
         assert "secret" not in output and "bootstrap" not in output
+        assert not (tmp_path / "unexpected-dashboard").exists()
+        time.sleep(1.1)
+        offset = len(tty.output)
+        tty.send(b"r")
+        tty.wait_for("[r] reopen", from_byte=offset)
+        assert (tmp_path / "opened").read_text() == url
+        assert gateway.requests == ["/readyz", "/", "/readyz", "/"]
+        assert requests.read_text() == ""
+        time.sleep(1.1)
+        with websocket(("127.0.0.1", urlsplit(url).port)):
+            assert requests.read_text() == ""
+        assert not (tmp_path / "unexpected-dashboard").exists()
+        assert (
+            json.loads(guest.read_text())["commands"].count("agent-policy")
+            == before + 1
+        )
+        relays = (tmp_path / "ssh-relays").read_text().splitlines()
+        assert relays.count("master") == 1 and "exec" not in relays
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
         assert termios.tcgetattr(tty.master) == mode
+    assert requests.read_text() == ""
+
+
+def test_first_open_without_token_tries_saved_access_and_leaves_pairing_pending(
+    hetzner_ui, tmp_path
+):
+    asb, _, _, machine_id = hetzner_ui
+    asb.environment.pop("HCLOUD_TOKEN")
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    with asb.dashboard("ui", machine_id, group="oc") as tty:
+        tty.wait_for("set HCLOUD_TOKEN", "[r] reopen")
+        assert not urlsplit((tmp_path / "opened").read_text()).fragment
+        assert requests.read_text() == ""
+        assert not (tmp_path / "state").exists()
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=5) == 130
+
+
+def test_browser_refuses_initial_hetzner_host_key_mismatch(hetzner_ui, tmp_path):
+    asb, _, guest, machine_id = hetzner_ui
+    state = json.loads(guest.read_text())
+    guest.write_text(json.dumps({**state, "host_key": "changed"}))
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    with asb.dashboard("ui", machine_id, group="oc") as tty:
+        tty.wait_for(
+            "Cannot open the Control UI", "Host key verification failed", frame=True
+        )
+        assert not (tmp_path / "attempted").exists()
+        assert requests.read_text()
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == 0
+    commands = json.loads(guest.read_text())["commands"]
+    assert commands.count("host-key-rejected") >= 2
+    assert not (tmp_path / "attempted").exists()
 
 
 @pytest.mark.parametrize(
@@ -105,18 +328,24 @@ def test_browser_connects_over_verified_ssh(hetzner_ui, tmp_path):
         ("host_key", "Host key verification failed"),
         ("address", "Owned guest networking differs"),
         ("server", "Hetzner ownership is ambiguous"),
+        ("firewall", "SSH ingress firewall differs"),
+        ("policy", "Unexpected group memberships"),
     ],
 )
 def test_hetzner_change_during_handoff_blocks_browser(
     hetzner_ui, tmp_path, docker_log_launcher, change, diagnostic
 ):
     asb, cloud, guest, machine_id = hetzner_ui
-    target = guest if change == "host_key" else cloud
+    target = guest if change in {"host_key", "policy"} else cloud
     state = json.loads(target.read_text())
     if change == "host_key":
         state["host_key"] = "changed"
     elif change == "address":
         state["servers"][0]["public_net"]["ipv4"]["ip"] = "192.0.2.21"
+    elif change == "firewall":
+        state["firewalls"][0]["rules"] = []
+    elif change == "policy":
+        state["ssh_errors"] = {"agent-policy": "Unexpected group memberships"}
     else:
         state["servers"][0]["id"] += 1
     changed = shlex.quote(json.dumps(state))
@@ -126,6 +355,7 @@ def test_hetzner_change_during_handoff_blocks_browser(
         tty.wait_for(diagnostic)
         assert tty.process.wait(timeout=4) == 1
         assert not (tmp_path / "attempted").exists()
+        assert not (tmp_path / "state").exists()
 
 
 @pytest.fixture(params=[False, True])
@@ -136,8 +366,8 @@ def occupied(request):
     try:
         listener = socket.create_server(("127.0.0.1", 18789))
     except OSError:
-        # A local OpenClaw gateway may already own the port.
-        yield True
+        # A concurrent user of this port may release it before the CLI binds.
+        yield False
     else:
         with listener:
             yield True
@@ -246,8 +476,8 @@ def test_guided_install_can_open_the_browser_instead_of_chat(
             tty.send(b"\r")
         tty.wait_for("▸ Open terminal UI", "Open web UI", frame=True)
         tty.click("Open web UI")
-        tty.wait_for("http://127.0.0.1:", "Ctrl+C", timeout=4)
-        assert (tmp_path / "opened").exists()
+        tty.wait_for("http://127.0.0.1:", "Ctrl+C")
+        assert "bootstrapToken=pair-secret" in (tmp_path / "opened").read_text()
         position = len(tty.output)
         tty.process.send_signal(signal.SIGINT)
         if from_menu:
@@ -258,23 +488,36 @@ def test_guided_install_can_open_the_browser_instead_of_chat(
         assert tty.process.wait(timeout=4) == (0 if from_menu else 130)
 
 
-def test_browser_connects_through_displayed_address(web_ui, tmp_path, occupied):
+@pytest.mark.parametrize("pair", [False, True])
+def test_browser_connects_through_displayed_address(web_ui, tmp_path, occupied, pair):
     asb, docker = web_ui
-    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+    with asb.dashboard(
+        "-p",
+        str(docker.root),
+        "ui",
+        docker.name,
+        "--pair" if pair else "--no-pair",
+        group="oc",
+    ) as tty:
         mode = termios.tcgetattr(tty.master)
         output = tty.wait_for(
-            "stopped · Docker · recorded", "http://127.0.0.1:", "[o] reopen", "[Ctrl+C]"
+            "stopped · Docker · recorded", "http://127.0.0.1:", "[r] reopen", "[Ctrl+C]"
         )
         base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
+        assert (tmp_path / "gateway-checks").read_text().splitlines() == ["connection"]
         if occupied:
             assert urlsplit(base).port != 18789
         url = (tmp_path / "opened").read_text()
-        assert url.startswith(base + "#")
-        assert parse_qs(urlsplit(url).fragment) == {
-            "bootstrapToken": ["pair-secret"],
-            "bootstrapProfile": ["owner"],
-            "gatewayUrl": [base.replace("http:", "ws:").rstrip("/")],
-        }
+        if pair:
+            assert url.startswith(base + "#")
+            assert parse_qs(urlsplit(url).fragment) == {
+                "bootstrapToken": ["pair-secret"],
+                "bootstrapProfile": ["owner"],
+                "gatewayUrl": [base.replace("http:", "ws:").rstrip("/")],
+            }
+        else:
+            assert url == base
+            assert not (tmp_path / "state").exists()
         assert "secret" not in output and "bootstrap" not in output
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
@@ -295,7 +538,7 @@ echo '{"ok":true,"url":"http://127.0.0.1:18789/#token=shared-secret",
 "browserUrl":"http://127.0.0.1:18789/#bootstrapToken=pair-secret&bootstrapProfile=owner&gatewayUrl=ws%3A%2F%2F127.0.0.1%3A18789"}'
 """)
     with asb.dashboard(
-        "-p", str(docker.root), "ui", docker.qualified_id, group="openclaw"
+        "-p", str(docker.root), "ui", docker.qualified_id, "--pair", group="openclaw"
     ) as tty:
         output = tty.wait_for("Ctrl+C", timeout=4)
         handoff = (tmp_path / "opened").read_text()
@@ -314,6 +557,10 @@ def test_unreachable_forwarding_target_never_opens_browser(web_ui, gateway, tmp_
         tty.wait_for("Could not reach the OpenClaw gateway", timeout=4)
         assert tty.process.wait(timeout=4) == 1
         assert not (tmp_path / "attempted").exists()
+        assert (tmp_path / "gateway-checks").read_text().splitlines() == [
+            "connection",
+            "full",
+        ]
 
 
 @contextmanager
@@ -337,7 +584,8 @@ def websocket(address):
             yield stream
 
 
-def test_ssh_failure_closes_active_websocket(hetzner_ui, gateway):
+@pytest.mark.parametrize("process", ["active-ssh", "active-master"])
+def test_ssh_failure_closes_active_websocket(hetzner_ui, gateway, process):
     asb, _, guest, _ = hetzner_ui
     with asb.dashboard("ui", group="oc") as tty:
         mode = termios.tcgetattr(tty.master)
@@ -345,8 +593,7 @@ def test_ssh_failure_closes_active_websocket(hetzner_ui, gateway):
         port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
         address = ("127.0.0.1", port)
         with websocket(address) as first, websocket(address) as second:
-            # Drop the simulated SSH session carrying the second WebSocket.
-            os.kill(int((guest.parent / "active-ssh").read_text()), signal.SIGTERM)
+            os.kill(int((guest.parent / process).read_text()), signal.SIGTERM)
             tty.wait_for("Control UI forwarding failed")
             assert tty.process.wait(timeout=4) == 1
             assert not second.read(1)
@@ -355,6 +602,55 @@ def test_ssh_failure_closes_active_websocket(hetzner_ui, gateway):
         assert termios.tcgetattr(tty.master) == mode
         with pytest.raises(OSError):
             socket.create_connection(address, timeout=1)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_hetzner_web_reuses_private_ssh_master(hetzner_ui, gateway, sig):
+    asb, _, guest, machine_id = hetzner_ui
+    root = guest.parent
+    with asb.dashboard("ui", machine_id, group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        address = ("127.0.0.1", port)
+        control = Path((root / "ssh-control-path").read_text())
+        master = int((root / "active-master").read_text())
+        assert control.is_socket()
+        with websocket(address) as first, websocket(address) as second:
+            offset = len(tty.output)
+            tty.send(b"r")
+            tty.wait_for("[r] reopen", from_byte=offset)
+            assert not gateway.disconnected.is_set()
+            relays = (root / "ssh-relays").read_text().splitlines()
+            assert relays.count("master") == 1
+            assert relays.count("direct") >= 4
+            assert "exec" not in relays
+            tty.process.send_signal(sig)
+            assert tty.process.wait(timeout=4) == 128 + sig
+            assert not first.read(1) and not second.read(1)
+            assert gateway.disconnected.wait(timeout=2)
+        assert not control.exists()
+        with pytest.raises(ProcessLookupError):
+            os.kill(master, 0)
+
+
+@pytest.mark.parametrize("mux", ["unsupported", "forwarding-denied"])
+def test_hetzner_web_falls_back_when_multiplexing_is_unavailable(hetzner_ui, mux):
+    asb, _, guest, machine_id = hetzner_ui
+    guest.write_text(json.dumps({**json.loads(guest.read_text()), "mux": mux}))
+    with asb.dashboard("ui", machine_id, "-v", group="oc") as tty:
+        output = tty.wait_for("Ctrl+C")
+        port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
+        with websocket(("127.0.0.1", port)):
+            relays = (guest.parent / "ssh-relays").read_text().splitlines()
+            assert relays.count("master") == 1
+            assert relays.count("exec") >= 3
+            if mux == "forwarding-denied":
+                assert relays.count("direct") == 1
+                master = int((guest.parent / "active-master").read_text())
+                os.kill(master, 0)
+                assert "SSH exec relay" in output
+            tty.process.send_signal(signal.SIGINT)
+            assert tty.process.wait(timeout=4) == 130
 
 
 def test_shutdown_closes_active_websocket_and_allows_repeat_run(
@@ -377,7 +673,7 @@ def test_shutdown_closes_active_websocket_and_allows_repeat_run(
                     )
                     offset = len(tty.output)
                     tty.send(b"o")
-                    reopened = tty.wait_for("[o] reopen", "Ctrl+C", from_byte=offset)
+                    reopened = tty.wait_for("[r] reopen", "Ctrl+C", from_byte=offset)
                     assert "secret" not in reopened and "bootstrap" not in reopened
                     url = (tmp_path / "opened").read_text()
                     assert url.startswith(f"http://127.0.0.1:{port}/#")
@@ -517,7 +813,11 @@ def test_replaced_inventory_during_handoff_blocks_browser(
     docker_log_launcher.write_text(
         script + f"echo '{replacement}' > {shlex.quote(str(inventory))}\n"
     )
-    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "--pair", group="oc"
+    ) as tty:
+        output = tty.wait_for("Error: Inventory identity changed.")
+        assert "Could not reach the OpenClaw gateway" not in output
         assert tty.process.wait(timeout=8) == 1
         tty.drain()
         assert "secret" not in tty.scrollback()
@@ -533,7 +833,9 @@ def test_never_passes_shared_credentials_to_browser(
             "#bootstrapToken", "#token=shared-secret&bootstrapToken"
         )
     )
-    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "--pair", group="oc"
+    ) as tty:
         output = tty.wait_for("Ctrl+C")
         assert "shared-secret" not in (tmp_path / "opened").read_text()
         assert "secret" not in output
@@ -612,26 +914,31 @@ def test_retry_browser_after_failed_launch(web_ui, tmp_path):
     fail.touch()
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
         mode = termios.tcgetattr(tty.master)
-        tty.wait_for("Checking power for stopped")
+        tty.wait_for("Connecting to the Control UI")
         tty.send(b"o")
         gate.unlink()
         offset = 0
         for attempt in range(2):
             output = tty.wait_for(
-                "Could not open", "[o] retry", "Ctrl+C", from_byte=offset
+                "Could not open",
+                "[r] retry",
+                "[o] pair browser",
+                "Ctrl+C",
+                from_byte=offset,
             )
             assert "secret" not in output and "bootstrap" not in output
             assert not (tmp_path / "opened").exists()
+            assert not (tmp_path / "state").exists()
             offset = len(tty.output)
             if attempt == 0:
                 base = re.search(r"http://127\.0\.0\.1:\d+/", output)[0]
                 assert not select.select([tty.master], [], [], 0.6)[0]
             else:
                 fail.unlink()
-            tty.send(b"o")
-        output = tty.wait_for("[o] reopen", "Ctrl+C", from_byte=len(tty.output))
+            tty.send(b"r")
+        output = tty.wait_for("[r] reopen", "Ctrl+C", from_byte=len(tty.output))
         assert "secret" not in output and "bootstrap" not in output
-        assert (tmp_path / "opened").read_text().startswith(base + "#")
+        assert (tmp_path / "opened").read_text().startswith(base + "#bootstrapToken=")
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
         assert termios.tcgetattr(tty.master) == mode
@@ -651,10 +958,10 @@ def test_control_c_interrupts_a_stalled_retry(web_ui, tmp_path):
         asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty,
     ):
         mode = termios.tcgetattr(tty.master)
-        tty.wait_for("[o] retry", "Ctrl+C")
+        tty.wait_for("[r] retry", "Ctrl+C")
         fail.unlink()
         (tmp_path / "stall-launch").write_text(str(opener.getsockname()[1]))
-        tty.send(b"o")
+        tty.send(b"r")
         opener.settimeout(5)
         with opener.accept()[0] as child:
             tty.wait_for(
@@ -674,7 +981,7 @@ def test_control_c_interrupts_guest_pairing(web_ui, docker_log_launcher):
         asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty,
     ):
         mode = termios.tcgetattr(tty.master)
-        tty.wait_for("[o] reopen")
+        tty.wait_for("[r] reopen")
         docker_log_launcher.write_text(f"""#!{sys.executable}
 import socket
 with socket.create_connection({guest.getsockname()!r}, timeout=10) as wait:
@@ -691,7 +998,7 @@ with socket.create_connection({guest.getsockname()!r}, timeout=10) as wait:
 def test_reopen_rechecks_tunnel_after_pairing(web_ui, tmp_path, docker_log_launcher):
     asb, docker = web_ui
     with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
-        tty.wait_for("[o] reopen")
+        tty.wait_for("[r] reopen")
         (tmp_path / "attempted").unlink()
         state = tmp_path / "docker-status.json"
         stopped = json.loads(state.read_text())
@@ -742,7 +1049,9 @@ def test_custom_control_ui_path_on_local_listener(
             "127.0.0.1:18789/#", "guest.invalid:18789/ops/dashboard/#"
         )
     )
-    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "--pair", group="oc"
+    ) as tty:
         output = tty.wait_for("Ctrl+C")
         url = urlsplit((tmp_path / "opened").read_text())
         assert url.path == "/ops/dashboard/"
@@ -750,6 +1059,17 @@ def test_custom_control_ui_path_on_local_listener(
         assert parse_qs(url.fragment)["gatewayUrl"] == [
             f"ws://127.0.0.1:{url.port}/ops/dashboard"
         ]
+        offset = len(tty.output)
+        tty.send(b"r")
+        tty.wait_for("[r] reopen", from_byte=offset)
+        assert (tmp_path / "opened").read_text() == url._replace(fragment="").geturl()
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("[r] reopen")
+        url = urlsplit((tmp_path / "opened").read_text())
+        assert url.path == "/ops/dashboard/" and not url.fragment
         tty.process.send_signal(signal.SIGINT)
         assert tty.process.wait(timeout=4) == 130
 
@@ -798,8 +1118,8 @@ def test_aborted_browser_request_leaves_other_tabs_and_reopen_working(web_ui, ga
                 )
                 client.sendall(b"GET /partial HTTP/1.1\r\n")
             offset = len(tty.output)
-            tty.send(b"o")
-            tty.wait_for("[o] reopen", "[Ctrl+C]", from_byte=offset)
+            tty.send(b"r")
+            tty.wait_for("[r] reopen", "[Ctrl+C]", from_byte=offset)
             assert not gateway.disconnected.is_set()
             tty.process.send_signal(signal.SIGINT)
             assert tty.process.wait(timeout=4) == 130
@@ -836,15 +1156,70 @@ def assert_relay_refused(tty, port):
     assert tty.process.wait(timeout=4) == 1
 
 
-def test_new_relay_refuses_changed_hetzner_address_after_idle(hetzner_ui):
-    import time
-
-    asb, cloud, _, machine_id = hetzner_ui
+def test_new_relay_refuses_changed_recorded_hetzner_address(hetzner_ui):
+    asb, _, guest, machine_id = hetzner_ui
+    record = guest.parent / ".asb" / "machines" / f"{machine_id}.json"
     with asb.dashboard("ui", machine_id, group="oc") as tty:
         output = tty.wait_for("Ctrl+C")
         port = int(re.search(r"http://127\.0\.0\.1:(\d+)/", output)[1])
-        state = json.loads(cloud.read_text())
-        state["servers"][0]["public_net"]["ipv4"]["ip"] = "192.0.2.21"
-        cloud.write_text(json.dumps(state))
-        time.sleep(1.1)
+        state = json.loads(record.read_text())
+        state["hetzner"]["address"] = "192.0.2.21"
+        record.write_text(json.dumps(state))
         assert_relay_refused(tty, port)
+
+
+def test_reopen_refuses_pairing_during_installation(
+    web_ui, tmp_path, docker_log_launcher
+):
+    import fcntl
+
+    asb, docker = web_ui
+    with asb.dashboard(
+        "-p", str(docker.root), "ui", docker.name, "--no-pair", group="oc"
+    ) as tty:
+        tty.wait_for("[r] reopen")
+        (tmp_path / "attempted").unlink()
+        docker_log_launcher.write_text(
+            '#!/bin/sh\ntouch "$HOME/unexpected-dashboard"\nexit 1\n'
+        )
+        with docker.path.with_suffix(".lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            print(f"install OpenClaw on {docker.name} (pid 1)", file=lock, flush=True)
+            tty.send(b"o")
+            tty.wait_for("Installation running", "Recheck", frame=True)
+            assert not (tmp_path / "attempted").exists()
+            assert not (tmp_path / "unexpected-dashboard").exists()
+            tty.send(b"\x1b")
+            assert tty.process.wait(timeout=4) == 0
+
+
+def test_pairing_ignores_invalid_and_unrelated_saved_paths(web_ui, tmp_path):
+    asb, docker = web_ui
+    state = tmp_path / "state/asb/openclaw"
+    state.mkdir(parents=True)
+    for name in (f"{docker.inventory_id}-{'e' * 32}", f"{'f' * 32}-{docker.id}"):
+        (state / f"{name}.json").write_text(json.dumps({"path": "/other/"}))
+    selected = state / f"{docker.inventory_id}-{docker.id}.json"
+    selected.write_text(json.dumps({"path": "//elsewhere.invalid/#secret"}))
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        output = tty.wait_for("[r] reopen")
+        url = urlsplit((tmp_path / "opened").read_text())
+        assert url.hostname == "127.0.0.1" and url.path == "/"
+        assert "pair-secret" in url.fragment and "secret" not in output
+        assert json.loads(selected.read_text()) == {"path": "/"}
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130
+
+
+def test_unwritable_hint_leaves_browser_and_tunnel_available(web_ui, tmp_path):
+    asb, docker = web_ui
+    (tmp_path / "state").touch()
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("[r] reopen")
+        assert "pair-secret" in (tmp_path / "opened").read_text()
+        offset = len(tty.output)
+        tty.send(b"r")
+        tty.wait_for("[r] reopen", from_byte=offset)
+        assert not urlsplit((tmp_path / "opened").read_text()).fragment
+        tty.process.send_signal(signal.SIGINT)
+        assert tty.process.wait(timeout=4) == 130

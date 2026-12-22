@@ -75,7 +75,25 @@ else:
                 )
             )
             sys.exit(0)
-        if command[-1].endswith(" status docker") and container.get("fresh"):
+        if command[-1].endswith((" web docker", " tui docker")):
+            with (root / "gateway-checks").open("a") as trace:
+                print("connection", file=trace)
+            if container.get("simulate_agent"):
+                _, _, program, *args = shlex.split(command[-1])
+                exec_guest(root, program, *args)
+            if (
+                container.get("failed_gateway")
+                or container.get("fresh")
+                or container.get("warming_up")
+            ):
+                sys.exit(1)
+            print(f"asb-{command[-1].split()[-2]}-ready")
+            sys.exit(0)
+        status = command[-1].endswith(" status docker")
+        if status:
+            with (root / "gateway-checks").open("a") as trace:
+                print("full", file=trace)
+        if status and container.get("fresh"):
             print(
                 json.dumps(
                     {
@@ -108,7 +126,7 @@ else:
             sys.exit(0)
         if command[-1].endswith(" dashboard docker") or (
             container.get("simulate_agent")
-            and not command[-1].endswith(" status docker")
+            and not status
             and command[-1].startswith("/usr/bin/python3 -c ")
         ):
             _, _, program, *args = shlex.split(command[-1])
@@ -122,12 +140,8 @@ else:
         if "logs" in command:
             program, *args = command[command.index("python3") + 2 :]
             exec_guest(root, program, *args)
-        failed = container.get("failed_gateway") and command[-1].endswith(
-            " status docker"
-        )
-        if command[-1].endswith(" status docker") and container.pop(
-            "warming_up", False
-        ):
+        failed = container.get("failed_gateway") and status
+        if status and container.pop("warming_up", False):
             failed = True
             (root / "docker-status.json").write_text(json.dumps(container))
         print(
