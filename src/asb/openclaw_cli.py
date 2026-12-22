@@ -775,7 +775,9 @@ def _launch_checked(
     except (SelectionChanged, MachineBusy):
         raise
     except MachineError:
-        _diagnose_connection(record, timer.verbose)
+        # A fallback attempt has just completed full gateway diagnostics.
+        if quick:
+            _diagnose_connection(record, timer.verbose)
         raise
     if code not in (0, 130):
         _diagnose_connection(record, timer.verbose)
