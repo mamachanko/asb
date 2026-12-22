@@ -12,6 +12,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlencode
@@ -141,17 +142,27 @@ def _listener() -> socket.socket:
         return socket.create_server((_HOST, 0))
 
 
+@dataclass(frozen=True, kw_only=True)
+class BrowserLaunch:
+    path: str
+    pair: bool
+    quick: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class UIControls:
+    fd: int
+    connecting: Callable[[], None]
+    connected: Callable[[str, bool], None]
+    mark: Callable[[str], None]
+
+
 async def _forward(
     record: MachineRecord,
     args: list[str],
     env: dict[str, str] | None,
-    connecting: Callable[[], None],
-    connected: Callable[[str, bool], None],
-    fd: int,
-    mark: Callable[[str], None],
-    pair: bool,
-    path: str,
-    quick: bool,
+    launch: BrowserLaunch,
+    controls: UIControls,
 ) -> int:
     wake = asyncio.Event()
     failed = False
@@ -163,13 +174,13 @@ async def _forward(
         failed = True
         wake.set()
 
-    request_link = pair
+    request_link = launch.pair
     retry_pair = False
 
     def keypress() -> None:
         nonlocal request_link
         try:
-            key = os.read(fd, 1)
+            key = os.read(controls.fd, 1)
         except OSError:
             stop()
             return
@@ -259,20 +270,20 @@ async def _forward(
         listener.setblocking(False)
         port = listener.getsockname()[1]
         origin = f"http://{_HOST}:{port}"
-        base = origin + path
+        base = origin + launch.path
         master = accepting = monitoring = None
         try:
-            if quick and record.backend == "hetzner":
+            if launch.quick and record.backend == "hetzner":
                 mux, master = await start_ssh_master(
                     args, env, directory, record.name, "web"
                 )
                 relay_args = mux.channel("-T", "-W", f"{_HOST}:{_PORT}")
                 trying_direct = True
-                mark("SSH login and gateway listener")
+                controls.mark("SSH login and gateway listener")
             require_interface_target(record)
             accepting = asyncio.create_task(accept(listener))
-            loop.add_reader(fd, keypress)
-            initial = quick
+            loop.add_reader(controls.fd, keypress)
+            initial = launch.quick
             while not failed:
                 require_interface_target(record)
                 issue_link = request_link
@@ -288,13 +299,13 @@ async def _forward(
                     relay_args = mux.stream()
                     await stop_streams()
                     trying_direct = False
-                    mark("Switching to SSH exec relay")
+                    controls.mark("Switching to SSH exec relay")
                     await asyncio.to_thread(_check_ready, port, initial=initial)
                 if initial and master is not None:
                     trying_direct = False
                     monitoring = asyncio.create_task(watch_master(master))
                 initial = False
-                mark("Tunnel readiness")
+                controls.mark("Tunnel readiness")
                 if failed:
                     break
                 if issue_link:
@@ -306,9 +317,9 @@ async def _forward(
                         base = origin + path
                     finally:
                         signal.signal(signal.SIGINT, previous)
-                    mark("Browser pairing link and access checks")
+                    controls.mark("Browser pairing link and access checks")
                     await asyncio.to_thread(_check_ready, port)
-                    mark("Tunnel recheck")
+                    controls.mark("Tunnel recheck")
                     url = base + "#" + fragment
                 else:
                     url = base
@@ -324,14 +335,14 @@ async def _forward(
                 if issue_link and opened:
                     with suppress(MachineError):
                         _atomic_json(_dashboard_file(record), {"path": path})
-                mark("Browser launch")
-                connected(base, opened)
+                controls.mark("Browser launch")
+                controls.connected(base, opened)
                 await wake.wait()
                 if not failed:
-                    connecting()
+                    controls.connecting()
             raise MachineError("Control UI forwarding failed.")
         finally:
-            loop.remove_reader(fd)
+            loop.remove_reader(controls.fd)
             if accepting is not None:
                 accepting.cancel()
                 await asyncio.gather(accepting, return_exceptions=True)
@@ -345,13 +356,8 @@ async def _forward(
 
 def open_ui(
     record: MachineRecord,
-    connecting: Callable[[], None],
-    connected: Callable[[str, bool], None],
-    fd: int,
-    mark: Callable[[str], None],
-    pair: bool,
-    path: str,
-    quick: bool,
+    launch: BrowserLaunch,
+    controls: UIControls,
 ) -> int:
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
@@ -362,20 +368,7 @@ def open_ui(
             for sig in (signal.SIGTERM, signal.SIGHUP)
         }
         try:
-            return asyncio.run(
-                _forward(
-                    record,
-                    args,
-                    env,
-                    connecting,
-                    connected,
-                    fd,
-                    mark,
-                    pair,
-                    path,
-                    quick,
-                )
-            )
+            return asyncio.run(_forward(record, args, env, launch, controls))
         except KeyboardInterrupt:
             return 130
         finally:
@@ -383,9 +376,9 @@ def open_ui(
                 signal.signal(sig, handler)
 
     program = files("asb").joinpath("_guest_openclaw.py").read_text(encoding="utf-8")
-    connecting()
+    controls.connecting()
     argv = ("python3", "-c", program, "relay", record.backend, str(_PORT))
-    if quick:
+    if launch.quick:
         require_interface_target(record)
         if record.backend == "hetzner":
             try:
@@ -393,10 +386,10 @@ def open_ui(
             except MachineError as error:
                 raise NeedsGatewayCheck from error
             require_interface_target(record)
-            mark("Local SSH identity")
+            controls.mark("Local SSH identity")
             return session.stream_command("agent", argv, terminal=False, run=serve)
         check_docker_interface(record, "web")
-        mark("Container and gateway listener")
+        controls.mark("Container and gateway listener")
     return run_machine_command(
         record,
         argv,

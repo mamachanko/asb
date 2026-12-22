@@ -1085,7 +1085,7 @@ def _launch_ui(
 ) -> int:
     import tty
 
-    from asb.openclaw_ui import open_ui, saved_dashboard_path
+    from asb.openclaw_ui import BrowserLaunch, UIControls, open_ui, saved_dashboard_path
 
     path = saved_dashboard_path(record)
     if pair is None:
@@ -1104,18 +1104,19 @@ def _launch_ui(
 
     target = MachineChoice(record).label
     displayed = None
+    connection_label = f"Connecting to the Control UI on {target}…"
 
     def connecting() -> None:
         pending.close()
         if displayed is not None:
             timer.reset()
-        pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
+        pending.enter_context(waiting(connection_label))
 
     def mark(stage: str) -> None:
         if timer.verbose:
             pending.close()
             timer.mark(stage)
-            pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
+            pending.enter_context(waiting(connection_label))
 
     def connected(address: str, opened: bool) -> None:
         nonlocal displayed
@@ -1139,13 +1140,10 @@ def _launch_ui(
         with ExitStack() as pending:
             return open_ui(
                 record,
-                connecting,
-                connected,
-                fd,
-                mark=mark,
-                pair=pair,
-                path=path or "/",
-                quick=quick,
+                BrowserLaunch(path=path or "/", pair=pair, quick=quick),
+                UIControls(
+                    fd=fd, connecting=connecting, connected=connected, mark=mark
+                ),
             )
     finally:
         tty.tcsetattr(fd, tty.TCSANOW, saved)
