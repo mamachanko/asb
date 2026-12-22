@@ -294,9 +294,29 @@ def test_first_open_without_token_tries_saved_access_and_leaves_pairing_pending(
     asb.environment.pop("HCLOUD_TOKEN")
     requests = tmp_path / "provider-requests"
     requests.write_text("")
-    with asb.dashboard("ui", machine_id, group="oc") as tty:
-        tty.wait_for("set HCLOUD_TOKEN", "[r] reopen")
-        assert not urlsplit((tmp_path / "opened").read_text()).fragment
+    project = tmp_path
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    inventory = json.loads((project / ".asb/inventory.json").read_text())["id"]
+    with asb.dashboard(
+        "-p", str(project), "ui", machine_id, group="oc", cwd=elsewhere
+    ) as tty:
+        output = tty.wait_for("set HCLOUD_TOKEN", "[r] reopen")
+        retry = shlex.join(
+            (
+                sys.executable,
+                "-m",
+                "asb",
+                "openclaw",
+                "--project",
+                str(project),
+                "ui",
+                f"{inventory}:{machine_id}",
+                "--pair",
+            )
+        )
+        assert retry in output.splitlines()
+        assert not urlsplit((elsewhere / "opened").read_text()).fragment
         assert requests.read_text() == ""
         assert not (tmp_path / "state").exists()
         tty.process.send_signal(signal.SIGINT)
@@ -948,14 +968,18 @@ def test_retry_browser_after_failed_launch(web_ui, tmp_path):
         assert history.count(base) == 1
 
 
-def test_control_c_interrupts_a_stalled_retry(web_ui, tmp_path):
+@pytest.mark.parametrize("verbose", [False, True])
+def test_control_c_interrupts_a_stalled_retry(web_ui, tmp_path, verbose):
     asb, docker = web_ui
     asb.environment.pop("CI", None)
     fail = tmp_path / "fail-launch"
     fail.touch()
+    options = ("--verbose",) if verbose else ()
     with (
         socket.create_server(("127.0.0.1", 0)) as opener,
-        asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty,
+        asb.dashboard(
+            "-p", str(docker.root), "ui", docker.name, *options, group="oc"
+        ) as tty,
     ):
         mode = termios.tcgetattr(tty.master)
         tty.wait_for("[r] retry", "Ctrl+C")

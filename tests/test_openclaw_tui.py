@@ -59,6 +59,23 @@ def test_verbose_tui_times_handoff_and_diagnoses_failed_exit(docker_tui):
     ]
 
 
+def test_verbose_tui_shows_slow_gateway_check_until_handoff(
+    docker_tui, status_inventory
+):
+    asb, *_ = status_inventory
+    asb.environment.pop("CI", None)
+    tui, docker, state = docker_tui
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "gateway_delay": 0.6})
+    )
+    with tui(docker.name, "-v") as terminal:
+        output = terminal.wait_for("OpenClaw chat as agent")
+        assert "Checking gateway health" in output
+        assert "Checking gateway health" not in terminal.scrollback()
+        terminal.send(b"hello\r")
+        assert terminal.process.wait(timeout=5) == 0
+
+
 def test_slow_chat_handoff_discards_input_from_the_gateway_check(
     docker_tui, status_inventory, tmp_path
 ):

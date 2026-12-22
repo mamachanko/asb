@@ -735,7 +735,7 @@ def tui(
     Resume an interrupted install or restore the installed gateway to connect.
     ASB checks gateway health before connecting as agent. Exit chat to return here.
     On a verified Hetzner machine, a healthy return uses pinned SSH and skips
-    live ownership and firewall checks. Use asb machine status NAME to check.
+    live ownership and firewall checks. Use machine status for a live check.
     """
     if not machine_cli._terminal():
         raise typer.BadParameter("OpenClaw chat requires an interactive terminal.")
@@ -897,7 +897,8 @@ def _launch_tui(record: MachineRecord, timer: _ConnectionTimer, quick: bool) -> 
         timer.mark("Power check")
         if power != "running":
             raise NeedsGatewayCheck
-        check_docker_interface(record, "tui")
+        with waiting(f"Checking gateway health on {record.name}…"):
+            check_docker_interface(record, "tui")
         timer.mark("Gateway check")
     with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
 
@@ -1043,7 +1044,7 @@ def ui(
     ASB opens a private local tunnel and sends a pairing link on first use.
     Later opens use saved browser access. Hetzner pairing needs HCLOUD_TOKEN.
     Healthy Hetzner returns use pinned SSH and skip live ownership and firewall
-    checks. Use asb machine status NAME to check. Press o to pair again, r to
+    checks. Use machine status for a live check. Press o to pair again, r to
     reopen or retry, or Ctrl+C to stop forwarding.
     """
     if not machine_cli._terminal():
@@ -1094,8 +1095,8 @@ def _launch_ui(
         ):
             pair = False
             typer.echo(
-                "Trying saved browser access. If pairing is needed, set HCLOUD_TOKEN "
-                "and run asb oc ui again.",
+                "Trying saved browser access. To pair, set HCLOUD_TOKEN and run\n"
+                + recovery_command(record, "ui", "--pair"),
                 err=True,
             )
 
@@ -1106,7 +1107,12 @@ def _launch_ui(
         pending.close()
         if displayed is not None:
             timer.reset()
-        if not timer.verbose:
+        pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
+
+    def mark(stage: str) -> None:
+        if timer.verbose:
+            pending.close()
+            timer.mark(stage)
             pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
 
     def connected(address: str, opened: bool) -> None:
@@ -1134,7 +1140,7 @@ def _launch_ui(
                 connecting,
                 connected,
                 fd,
-                mark=timer.mark,
+                mark=mark,
                 pair=pair,
                 path=path or "/",
                 quick=quick,

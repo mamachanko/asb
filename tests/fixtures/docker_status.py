@@ -76,6 +76,7 @@ else:
             )
             sys.exit(0)
         if command[-1].endswith((" web docker", " tui docker")):
+            time.sleep(container.get("gateway_delay", 0))
             with (root / "gateway-checks").open("a") as trace:
                 print("connection", file=trace)
             if container.get("simulate_agent"):
