@@ -7,6 +7,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, nullcontext, suppress
 from functools import partial
 from pathlib import Path
+from time import monotonic
 from typing import Annotated
 
 import typer
@@ -32,7 +33,9 @@ from asb.machine_recovery import asb_command, local_model_command, recovery_comm
 from asb.openclaw import (
     INSTALL_OPERATION,
     GatewayAvailability,
+    NeedsGatewayCheck,
     OpenClawStatus,
+    check_docker_interface,
     check_gateway,
     connect_codex,
     gateway_availability,
@@ -41,6 +44,7 @@ from asb.openclaw import (
     install_openclaw,
     openclaw_session,
     recheck_installation,
+    require_interface_target,
     run_tui,
     start_for_install,
 )
@@ -57,6 +61,7 @@ from asb.openclaw_picker import (
 from asb.openclaw_recovery import RecoveryAssessment, select_release
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
+from asb.setup_output import scrub_setup_detail
 from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     clear_picker,
@@ -187,6 +192,12 @@ def select_machine(
                 f"{record.name} needs setup. {record.setup_detail} {action}"
             )
         return record, corrected
+
+    if interface and not changed and picker.selected_id is None:
+        errors = []
+        candidates = [r for r in inventory.records(errors=errors) if eligible(r)]
+        if len(candidates) == 1 and not errors:
+            return candidates[0], False
 
     def load():
         return machine_cli.access_choices(inventory, terminal=True, eligible=eligible)
@@ -688,6 +699,26 @@ def _install_on(
     return check.detail
 
 
+VerboseConnection = Annotated[
+    bool, typer.Option("-v", "--verbose", help="Show connection timings on stderr.")
+]
+
+
+class _ConnectionTimer:
+    def __init__(self, verbose: bool):
+        self.verbose = verbose
+        self.reset()
+
+    def reset(self) -> None:
+        self.previous = monotonic()
+
+    def mark(self, stage: str) -> None:
+        now = monotonic()
+        if self.verbose:
+            typer.echo(f"Timing  {stage}  {now - self.previous:.3f}s", err=True)
+        self.previous = now
+
+
 @openclaw_app.command(cls=HelpCommand)
 def tui(
     ctx: typer.Context,
@@ -695,6 +726,7 @@ def tui(
     start: Annotated[
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
+    verbose: VerboseConnection = False,
 ) -> None:
     """Chat through the machine's running gateway in the native OpenClaw TUI.
 
@@ -702,41 +734,84 @@ def tui(
     If OpenClaw is absent, choose a release to install and continue into chat.
     Resume an interrupted install or restore the installed gateway to connect.
     ASB checks gateway health before connecting as agent. Exit chat to return here.
+    On a verified Hetzner machine, a healthy return uses pinned SSH and skips
+    live ownership and firewall checks. Use asb machine status NAME to check.
     """
     if not machine_cli._terminal():
         raise typer.BadParameter("OpenClaw chat requires an interactive terminal.")
     picker = MachinePicker("Open terminal UI", "Open")
     try:
-        _with_machine(ctx, picker, selector, start, open_tui)
+        _with_machine(
+            ctx,
+            picker,
+            selector,
+            start,
+            partial(open_tui, verbose=verbose),
+        )
     except BackToMenu:
         typer.echo("Cancelled.", err=True)
 
 
-def open_tui(record: MachineRecord, *, start: bool = False) -> int | None:
-    return open_gateway(record, start=start, launch=_launch_tui, title="terminal UI")
+def open_tui(
+    record: MachineRecord, *, start: bool = False, verbose: bool = False
+) -> int | None:
+    return open_gateway(
+        record,
+        start=start,
+        verbose=verbose,
+        launch=_launch_tui,
+        title="terminal UI",
+    )
+
+
+_Launch = Callable[[MachineRecord, _ConnectionTimer, bool], int]
+
+
+def _launch_checked(
+    record: MachineRecord, timer: _ConnectionTimer, launch: _Launch, *, quick: bool
+) -> int:
+    try:
+        code = launch(record, timer, quick)
+    except (SelectionChanged, MachineBusy):
+        raise
+    except MachineError:
+        _diagnose_connection(record, timer.verbose)
+        raise
+    if code not in (0, 130):
+        _diagnose_connection(record, timer.verbose)
+    return code
 
 
 def open_gateway(
     record: MachineRecord,
     *,
     start: bool = False,
-    launch: Callable[[MachineRecord], int],
+    verbose: bool,
+    launch: _Launch,
     title: str,
 ) -> int | None:
     if record.shell_user != "agent":
         raise MachineError(f"OpenClaw requires an agent account on {record.name}.")
+    timer = _ConnectionTimer(verbose)
+    try:
+        return _launch_checked(record, timer, launch, quick=True)
+    except (NeedsGatewayCheck, MachineBusy):
+        timer.mark("Switching to full gateway checks")
     inventory = Inventory(record.root)
     while True:
         inventory.recheck(record, require_unchanged=True)
+        timer = _ConnectionTimer(verbose)
         try:
             with waiting(f"Checking power for {record.name}…"):
                 power = observe_machine(record)
         except MachineError as error:
+            timer.mark("Power check failed")
             status = OpenClawStatus(None, None, "unknown", str(error))
             if not _prepare_gateway(record, "unknown", status, title):
                 return None
             continue
         try:
+            timer.mark("Power check")
             stopped = power in ("exited", "created", "off")
             if stopped:
                 if not start and not machine_cli.confirm_machine_start(
@@ -744,14 +819,17 @@ def open_gateway(
                     "Start and connect",
                 ):
                     return None
+                timer.reset()
                 with inventory.locked_record(record, "start") as current:
                     _start_for_inspection(inventory, current, True)
                     power = observe_machine(current)
+                timer.mark("Machine start")
             with waiting(f"Checking OpenClaw on {record.name}…"):
                 status = check_gateway(record, power, started=stopped)
                 availability = gateway_availability(record, power, status)
+            timer.mark("Gateway check")
             if availability == "healthy":
-                return launch(record)
+                return _launch_checked(record, timer, launch, quick=False)
             if not _prepare_gateway(record, availability, status, title):
                 return None
         except MachineBusy as error:
@@ -759,6 +837,22 @@ def open_gateway(
             if not _prepare_gateway(record, "unknown", status, title):
                 return None
         start = False
+
+
+def _diagnose_connection(record: MachineRecord, verbose: bool) -> None:
+    """Keep the original launch error or exit code if diagnostics also fail."""
+    timer = _ConnectionTimer(verbose)
+    try:
+        with waiting(f"Checking OpenClaw on {record.name}…"):
+            status = check_gateway(record, "running", started=False)
+        if status.gateway == "healthy" and not verbose:
+            return
+        detail = status.detail
+    except MachineError as error:
+        detail = str(error)
+    finally:
+        timer.mark("Full gateway diagnostics")
+    typer.echo(f"Gateway diagnostics: {scrub_setup_detail(detail)}", err=True)
 
 
 def _prepare_gateway(
@@ -792,14 +886,31 @@ def _prepare_gateway(
         return True
 
 
-def _launch_tui(record: MachineRecord) -> int:
+def _launch_tui(record: MachineRecord, timer: _ConnectionTimer, quick: bool) -> int:
+    pinned = quick and record.backend == "hetzner"
+    if quick and record.backend == "docker":
+        with waiting(f"Checking power for {record.name}…"):
+            try:
+                power = observe_machine(record)
+            except MachineError as error:
+                raise NeedsGatewayCheck from error
+        timer.mark("Power check")
+        if power != "running":
+            raise NeedsGatewayCheck
+        check_docker_interface(record, "tui")
+        timer.mark("Gateway check")
     with waiting(f"Connecting to {record.name}…") as stop, preserve_terminal():
 
         def handoff() -> None:
-            Inventory(record.root).recheck(record, require_unchanged=True)
+            require_interface_target(record)
             machine_cli._prepare_terminal_handoff(stop)
+            timer.mark("SSH login and gateway check" if pinned else "Terminal handoff")
             typer.echo(f"Opening OpenClaw on {MachineChoice(record).label}", err=True)
 
+        if pinned:
+            from asb.openclaw_ssh import run_pinned_tui
+
+            return run_pinned_tui(record, handoff)
         return run_tui(record, handoff=handoff)
 
 
@@ -915,40 +1026,88 @@ def ui(
     start: Annotated[
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
+    verbose: VerboseConnection = False,
+    pair: Annotated[
+        bool | None,
+        typer.Option(
+            "--pair/--no-pair",
+            help="Force or skip pairing. By default, pair on first use.",
+        ),
+    ] = None,
 ) -> None:
     """Open the Control UI in your default browser.
 
     Run in an interactive terminal. Omit the machine name or ID to choose a target.
     If OpenClaw is absent, choose a release to install and continue to the browser.
     Resume an interrupted install or restore the installed gateway to connect.
-    ASB pairs the browser through a private local tunnel. Press o to reopen the
-    browser or retry a failed launch. Press Ctrl+C to stop forwarding. This leaves
-    the gateway running and the browser paired.
+    ASB opens a private local tunnel and sends a pairing link on first use.
+    Later opens use saved browser access. Hetzner pairing needs HCLOUD_TOKEN.
+    Healthy Hetzner returns use pinned SSH and skip live ownership and firewall
+    checks. Use asb machine status NAME to check. Press o to pair again, r to
+    reopen or retry, or Ctrl+C to stop forwarding.
     """
     if not machine_cli._terminal():
         raise typer.BadParameter("The Control UI requires an interactive terminal.")
     picker = MachinePicker("Open web UI", "Open")
     try:
-        _with_machine(ctx, picker, selector, start, show_ui)
+        _with_machine(
+            ctx,
+            picker,
+            selector,
+            start,
+            partial(show_ui, verbose=verbose, pair=pair),
+        )
     except BackToMenu:
         typer.echo("Cancelled.", err=True)
 
 
-def show_ui(record: MachineRecord, *, start: bool = False) -> int | None:
-    return open_gateway(record, start=start, launch=_launch_ui, title="Control UI")
+def show_ui(
+    record: MachineRecord,
+    *,
+    start: bool = False,
+    verbose: bool = False,
+    pair: bool | None = None,
+) -> int | None:
+    return open_gateway(
+        record,
+        start=start,
+        verbose=verbose,
+        launch=partial(_launch_ui, pair=pair),
+        title="Control UI",
+    )
 
 
-def _launch_ui(record: MachineRecord) -> int:
+def _launch_ui(
+    record: MachineRecord, timer: _ConnectionTimer, quick: bool, *, pair: bool | None
+) -> int:
     import tty
 
-    from asb.openclaw_ui import open_ui
+    from asb.openclaw_ui import open_ui, saved_dashboard_path
+
+    path = saved_dashboard_path(record)
+    if pair is None:
+        pair = path is None
+        if (
+            pair
+            and record.backend == "hetzner"
+            and not os.getenv("HCLOUD_TOKEN", "").strip()
+        ):
+            pair = False
+            typer.echo(
+                "Trying saved browser access. If pairing is needed, set HCLOUD_TOKEN "
+                "and run asb oc ui again.",
+                err=True,
+            )
 
     target = MachineChoice(record).label
     displayed = None
 
     def connecting() -> None:
         pending.close()
-        pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
+        if displayed is not None:
+            timer.reset()
+        if not timer.verbose:
+            pending.enter_context(waiting(f"Connecting to the Control UI on {target}…"))
 
     def connected(address: str, opened: bool) -> None:
         nonlocal displayed
@@ -959,8 +1118,10 @@ def _launch_ui(record: MachineRecord) -> int:
         if displayed != address:
             typer.echo(f"{target} · Control UI · {address}")
             displayed = address
-        action = "reopen the browser" if opened else "retry"
-        pending.enter_context(input_hint(f"[o] {action}   [Ctrl+C] stop forwarding"))
+        action = "reopen" if opened else "retry"
+        pending.enter_context(
+            input_hint(f"[r] {action}   [o] pair browser   [Ctrl+C] stop forwarding")
+        )
 
     fd = sys.stdin.fileno()
     saved = tty.tcgetattr(fd)
@@ -968,7 +1129,16 @@ def _launch_ui(record: MachineRecord) -> int:
         # Waiting for the terminal to drain can stall a failed handoff.
         tty.setcbreak(fd, tty.TCSANOW)
         with ExitStack() as pending:
-            return open_ui(record, connecting, connected, fd)
+            return open_ui(
+                record,
+                connecting,
+                connected,
+                fd,
+                mark=timer.mark,
+                pair=pair,
+                path=path or "/",
+                quick=quick,
+            )
     finally:
         tty.tcsetattr(fd, tty.TCSANOW, saved)
         tty.tcflush(fd, tty.TCIFLUSH)

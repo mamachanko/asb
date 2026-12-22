@@ -90,11 +90,17 @@ Run either command in an interactive terminal on your computer. Both work with D
 | `asb openclaw tui [NAME_OR_ID]` | OpenClaw’s native terminal chat as the machine’s `agent` account |
 | `asb openclaw ui [NAME_OR_ID]` | The full OpenClaw Control UI in your default browser |
 
-Both commands follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
+Both commands select a sole verified machine from local inventory. Otherwise, they follow the [machine selection rules](#choosing-a-machine) for gateway logs. You can also choose **Open terminal UI** or **Open web UI** in the OpenClaw menu or on the machine dashboard. The dashboard uses the selected machine without another picker. Exit chat or press Ctrl+C to stop forwarding and return to the originating view. ASB refreshes the dashboard and keeps the selected machine when available.
 
 After a guided installation, wait for the gateway success screen. Press Enter to **Open terminal UI** or choose **Open web UI**, **Open agent shell**, **View logs**, **Set up a local model** or **Finish**. Press Esc to finish. Wait for chat, the shell or the browser controls before typing. ASB discards pending input during the handoff. Scripted installs and text-only terminals end with a summary.
 
-If you requested an interface directly, ASB checks the selected machine and its gateway before connecting.
+Before connecting, ASB verifies the managed installation, service, loopback listener and gateway readiness endpoint. A healthy connection skips the separate OpenClaw health and log commands. Installation, recovery, machine status and failed gateway checks still use full diagnostics.
+
+For a named or sole verified Hetzner machine, ASB uses the recorded IP and verifies the pinned SSH host key and the agent account. Connecting to a healthy gateway with saved access needs no Hetzner API token. This path cannot detect a change of cloud ownership or firewall rules. Use `asb machine status NAME` to check the live allocation. Browser pairing, machine startup and diagnostics still require `HCLOUD_TOKEN`.
+
+The terminal opens a new OpenClaw process over the same SSH connection used for the checks. Exiting the TUI closes that connection. The gateway keeps running.
+
+Pass `-v` or `--verbose` to `tui` or `ui` to print each connection stage’s duration in seconds on stderr. Timing starts after machine selection. Terminal timings end at handoff, before OpenClaw starts. Browser timings include the tunnel checks, browser launch and the pairing link when requested. They exclude page rendering and authenticated WebSocket setup. Pressing `r` or `o` starts a fresh set of browser timings.
 
 | Machine state | Next step |
 | --- | --- |
@@ -110,10 +116,17 @@ A healthy gateway is enough to open either interface. For a reply, the agent nee
 
 ### Browser access
 
-ASB starts a private tunnel in the foreground and opens the Control UI once the gateway is reachable. The terminal shows the machine, local address and keyboard controls. The address uses a free port on your computer’s loopback interface. ASB sends the pairing link directly to the browser and leaves credentials out of the displayed URL.
+ASB starts a private tunnel in the foreground, checks the gateway’s readiness through it and opens the Control UI. It tries `http://127.0.0.1:18789/` first and uses another loopback port if that port is busy. The same browser profile can reuse its pairing with that gateway at the same address. The terminal shows the machine, local address and keyboard controls.
 
-- Closing a browser tab keeps the tunnel open. Press lowercase `o` in the terminal to reopen the Control UI or retry a failed browser launch through the same tunnel.
-- Press Ctrl+C to stop forwarding and return to the calling terminal or menu. The machine and gateway keep running. Your browser can retain administrator access through its pairing even after the tunnel closes.
+On the first open for each machine, ASB sends a one-time pairing link to your default browser. After the browser launcher reports success, ASB saves only the validated dashboard path under `$XDG_STATE_HOME/asb/openclaw` (default `~/.local/state/asb/openclaw`), keyed by inventory and machine IDs. Later runs go straight to that path. ASB cannot tell whether the browser finished pairing.
+
+On Hetzner, ASB checks live ownership and firewall rules before requesting a pairing link and rechecks access before releasing it. If `HCLOUD_TOKEN` is missing on first use, ASB tries saved browser access and leaves automatic pairing pending. Set the token and run the same command again to pair. Use `--no-pair` to skip automatic pairing on launch.
+
+ASB rechecks the local machine record before forwarding each connection.
+
+- Press lowercase `r` to reopen the last dashboard address or retry a failed browser launch. ASB checks the tunnel again and requests a fresh link if the pairing launch failed.
+- If OpenClaw asks you to pair, press lowercase `o` or run `asb oc ui NAME --pair` for a fresh pairing link. You may need a new link after switching browser profiles or ports, clearing site data, revoking the device or changing the dashboard path. ASB sends the link directly to the browser and leaves credentials out of the displayed URL.
+- Closing a browser tab keeps the tunnel open. Press Ctrl+C to stop forwarding and return to the calling terminal or menu. The machine and gateway keep running. Your browser can retain administrator access through its pairing even after the tunnel closes.
 
 ## Automatic Codex connection
 

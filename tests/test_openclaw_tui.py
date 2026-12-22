@@ -1,8 +1,10 @@
 """Native OpenClaw terminal handoff through the ASB CLI."""
 
 import json
+import os
 import re
 import termios
+from pathlib import Path
 
 import pytest
 
@@ -23,7 +25,7 @@ def docker_tui(status_inventory):
 
 
 def test_docker_tui_opens_as_agent_in_the_calling_terminal(docker_tui):
-    tui, docker, _ = docker_tui
+    tui, docker, state = docker_tui
     with tui(docker.name) as terminal:
         mode = termios.tcgetattr(terminal.master)
         terminal.wait_for("OpenClaw chat as agent")
@@ -31,6 +33,30 @@ def test_docker_tui_opens_as_agent_in_the_calling_terminal(docker_tui):
         terminal.wait_for("Guest received hello")
         assert terminal.process.wait(timeout=5) == 0
         assert termios.tcgetattr(terminal.master) == mode
+    assert b"Timing  " not in terminal.output
+    assert (state.parent / "gateway-checks").read_text().splitlines() == ["connection"]
+
+
+def test_verbose_tui_times_handoff_and_diagnoses_failed_exit(docker_tui):
+    tui, docker, state = docker_tui
+    with tui(docker.name, "--verbose", capture_stderr=True) as terminal:
+        terminal.wait_for("OpenClaw chat as agent")
+        assert b"Timing  " not in terminal.output
+        terminal.send(b"/fail\r")
+        terminal.wait_for("Guest received /fail")
+        assert terminal.process.wait(timeout=5) == 7
+        timings = terminal.process.stderr.read().decode()
+    for stage in (
+        "Power check",
+        "Gateway check",
+        "Terminal handoff",
+        "Full gateway diagnostics",
+    ):
+        assert re.search(rf"Timing  {stage}  [0-9]+\.[0-9]{{3}}s", timings)
+    assert (state.parent / "gateway-checks").read_text().splitlines() == [
+        "connection",
+        "full",
+    ]
 
 
 def test_slow_chat_handoff_discards_input_from_the_gateway_check(
@@ -65,6 +91,10 @@ def test_tui_log_inspection_does_not_authorize_recovery(
         choices = terminal.wait_for(
             "Gateway health check failed", "Restore gateway", frame=True
         )
+        assert (state.parent / "gateway-checks").read_text().splitlines() == [
+            "connection",
+            "full",
+        ]
         assert "View gateway logs" in choices
         assert "Change release" not in choices
         terminal.click("View gateway logs")
@@ -142,15 +172,129 @@ def test_tui_installs_selected_release_then_enters_chat(ready_hetzner, tmp_path)
     assert (tmp_path / ".openclaw/bin/openclaw").read_text() == "2026.11.12"
 
 
-def test_tui_selects_the_only_eligible_hetzner_guest(ready_hetzner):
-    asb, _, _, _ = ready_hetzner
-    with asb.dashboard("tui", group="openclaw") as terminal:
+def test_tui_checks_readiness_and_runs_full_diagnostics_on_failure(
+    ready_hetzner, tmp_path
+):
+    asb, _, guest, machine_id = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "fresh_openclaw": True})
+    )
+    with asb.dashboard(
+        "install", machine_id, "--version", "2026.11.12", group="oc"
+    ) as tty:
+        tty.wait_for("gateway is ready.")
+        assert tty.process.wait(timeout=5) == 0
+
+    for name in ("health", "logs", "readiness-checks"):
+        (tmp_path / name).unlink()
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    with asb.dashboard("tui", machine_id, group="oc") as tty:
+        tty.wait_for("OpenClaw chat as agent")
+        tty.send(b"hello\r")
+        tty.wait_for("Guest received hello")
+        assert tty.process.wait(timeout=5) == 0
+    assert requests.read_text() == ""
+    readiness = tmp_path / "readiness-checks"
+    assert readiness.read_text().splitlines() == ["http://127.0.0.1:18789/readyz"]
+    assert not (tmp_path / "health").exists()
+    assert not (tmp_path / "logs").exists()
+
+    code, stdout, stderr = asb("status", machine_id, "--json")
+    assert code == 0, stderr
+    assert json.loads(stdout)["openclaw"]["gateway"] == "healthy"
+    assert (tmp_path / "health").exists()
+    assert (tmp_path / "logs").exists()
+
+    readiness.unlink()
+    requests.write_text("")
+    (tmp_path / "unhealthy").touch()
+    with asb.dashboard("tui", machine_id, group="oc") as tty:
+        tty.wait_for("readiness endpoint is unhealthy", "Restore gateway", frame=True)
+        assert requests.read_text()
+        assert (
+            readiness.read_text().splitlines() == ["http://127.0.0.1:18789/readyz"] * 2
+        )
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=5) == 0
+        assert b"OpenClaw chat" not in tty.output
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("cloud_access", [False, True])
+def test_tui_reuses_verified_hetzner_ssh(ready_hetzner, tmp_path, named, cloud_access):
+    asb, _, guest, _ = ready_hetzner
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    if not cloud_access:
+        asb.environment.pop("HCLOUD_TOKEN")
+    before = json.loads(guest.read_text())["commands"].count("agent-policy")
+    selector = ("sandbox",) if named else ()
+    with asb.dashboard("tui", *selector, group="openclaw") as terminal:
         mode = termios.tcgetattr(terminal.master)
         terminal.wait_for("OpenClaw chat as agent")
+        control = Path((tmp_path / "ssh-control-path").read_text())
+        master = int((tmp_path / "active-master").read_text())
+        assert control.is_socket()
+        assert control.parent.stat().st_mode & 0o777 == 0o700
+        os.kill(master, 0)
+        assert requests.read_text() == ""
+        assert (tmp_path / "ssh-relays").read_text().splitlines() == ["master", "tui"]
+        assert (
+            json.loads(guest.read_text())["commands"].count("agent-policy")
+            == before + 1
+        )
         terminal.send(b"hi cloud\r")
         terminal.wait_for("Guest received hi cloud")
         assert terminal.process.wait(timeout=5) == 0
         assert termios.tcgetattr(terminal.master) == mode
+    assert requests.read_text() == ""
+    assert not control.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(master, 0)
+
+
+def test_failed_native_tui_preserves_exit_and_does_not_relaunch(
+    ready_hetzner, tmp_path
+):
+    asb, _, _, machine_id = ready_hetzner
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    with asb.dashboard(
+        "tui", machine_id, "--verbose", group="oc", capture_stderr=True
+    ) as tty:
+        tty.wait_for("OpenClaw chat as agent")
+        assert requests.read_text() == ""
+        tty.send(b"/fail\r")
+        tty.wait_for("Guest received /fail")
+        assert tty.process.wait(timeout=8) == 7
+        timings = tty.process.stderr.read().decode()
+    assert "Timing  SSH login and gateway check" in timings
+    assert "Timing  Full gateway diagnostics" in timings
+    assert requests.read_text()
+    assert (tmp_path / "ssh-relays").read_text().splitlines() == ["master", "tui"]
+
+
+def test_tui_refuses_hetzner_host_key_mismatch_and_checks_provider(
+    ready_hetzner, tmp_path
+):
+    asb, _, guest, machine_id = ready_hetzner
+    guest.write_text(
+        json.dumps({**json.loads(guest.read_text()), "host_key": "changed"})
+    )
+    requests = tmp_path / "provider-requests"
+    requests.write_text("")
+    with asb.dashboard("tui", machine_id, group="oc") as terminal:
+        terminal.wait_for(
+            "Cannot open the terminal UI", "Host key verification failed", frame=True
+        )
+        assert requests.read_text()
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"OpenClaw chat" not in terminal.output
+    commands = json.loads(guest.read_text())["commands"]
+    assert commands.count("host-key-rejected") >= 2
+    assert not (tmp_path / "ssh-relays").exists()
 
 
 def test_tui_does_not_start_a_replacement_after_consent(docker_tui, replace_target):

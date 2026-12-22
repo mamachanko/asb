@@ -199,6 +199,9 @@ def simulate(args, **options):
             or args[:3] == ["gateway", "call", "models.list"]
         ):
             return codex_setup(args, options)
+        if (home / "trace-cli").exists():
+            with (home / "trace-cli").open("a") as trace:
+                print(args[0], file=trace)
         if args[:3] == ["gateway", "call", "agents.list"]:
             import json
 
@@ -367,6 +370,8 @@ def simulate(args, **options):
             return "LISTEN 0 128 127.0.0.1:8081" if (home / "occupied").exists() else ""
         if not (home / "starts").exists():
             return ""
+        if (home / "public-gateway").exists():
+            return 'LISTEN 0 128 0.0.0.0:18789 0.0.0.0:* users:(("node",pid=123,fd=8))'
         if (home / "shared").exists():
             other = home / "proc/321"
             other.mkdir(exist_ok=True)
@@ -426,6 +431,8 @@ class Ready(BytesIO):
     status = 200
 
     def open(self, url, timeout):
+        with (home / "readiness-checks").open("a") as trace:
+            print(url, file=trace)
         if (home / "unhealthy").exists():
             return Ready(b'{"ready":false}')
         return Ready(b'{"ready":true}')

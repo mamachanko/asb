@@ -8,7 +8,9 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-simulated = sys.argv[2:] == ["--simulated"]
+(mode,) = sys.argv[2:]
+assert mode in {"--simulated", "--plain", "--pair"}
+simulated = mode == "--simulated"
 if simulated:
     Path("attempted").touch()
     if Path("fail-launch").exists():
@@ -27,10 +29,14 @@ with browser.open(sys.argv[1]) as page:
 target = urlsplit(url)
 fields = parse_qs(target.fragment)
 assert target.hostname == "127.0.0.1"
-assert fields["bootstrapToken"] and fields["bootstrapProfile"] == ["owner"]
-assert fields["gatewayUrl"] == [
-    f"ws://127.0.0.1:{target.port}{target.path.rstrip('/')}"
-]
+assert not target.query
+if mode == "--plain" or (simulated and not target.fragment):
+    assert not target.fragment
+else:
+    assert fields["bootstrapToken"] and fields["bootstrapProfile"] == ["owner"]
+    assert fields["gatewayUrl"] == [
+        f"ws://127.0.0.1:{target.port}{target.path.rstrip('/')}"
+    ]
 with browser.open(url, timeout=10) as page:
     assert page.status == 200 and page.read()
 
