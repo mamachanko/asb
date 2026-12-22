@@ -147,7 +147,9 @@ def _interface_task(ctx: typer.Context, title: str, command: str, launch) -> Tas
 
     connect = partial(_menu_interface, launch)
     return Task(
-        title, command, lambda: _with_machine(ctx, picker, None, False, connect)
+        title,
+        command,
+        lambda: _with_machine(ctx, picker, None, False, connect, quick_connect=True),
     )
 
 
@@ -169,6 +171,7 @@ def select_machine(
     changed: bool = False,
     installing: bool = False,
     interface: bool = False,
+    quick_connect: bool = False,
 ) -> tuple[MachineRecord | None, bool]:
     if selector is None and not machine_cli._terminal():
         raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
@@ -193,7 +196,7 @@ def select_machine(
             )
         return record, corrected
 
-    if interface and not changed and picker.selected_id is None:
+    if quick_connect and not changed and picker.selected_id is None:
         errors = []
         candidates = [r for r in inventory.records(errors=errors) if eligible(r)]
         if len(candidates) == 1 and not errors:
@@ -747,6 +750,7 @@ def tui(
             selector,
             start,
             partial(open_tui, verbose=verbose),
+            quick_connect=True,
         )
     except BackToMenu:
         typer.echo("Cancelled.", err=True)
@@ -958,12 +962,18 @@ def _with_machine(
     action,
     *,
     interface: bool = True,
+    quick_connect: bool = False,
 ) -> None:
     with _report_error():
         changed = False
         while True:
             record, corrected = select_machine(
-                ctx, selector, picker, changed=changed, interface=interface
+                ctx,
+                selector,
+                picker,
+                changed=changed,
+                interface=interface,
+                quick_connect=quick_connect,
             )
             if corrected:
                 start = False
@@ -1059,6 +1069,7 @@ def ui(
             selector,
             start,
             partial(show_ui, verbose=verbose, pair=pair),
+            quick_connect=True,
         )
     except BackToMenu:
         typer.echo("Cancelled.", err=True)
