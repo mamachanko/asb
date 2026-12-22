@@ -24,6 +24,9 @@ def gateway():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self.server.requests.append(self.path)
+            if self.path == "/readyz" and self.server.disconnect:
+                self.server.disconnect()
+                return
             if self.headers.get("Upgrade") == "websocket":
                 self.protocol_version = "HTTP/1.1"
                 self.send_response(101)
@@ -45,6 +48,7 @@ def gateway():
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.disconnected = threading.Event()
         server.requests = []
+        server.disconnect = None
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -755,6 +759,24 @@ def unhealthy_web_ui(web_ui, tmp_path):
         json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
     )
     return asb, docker, state
+
+
+def test_disconnect_during_initial_readiness_offers_recovery(web_ui, gateway, tmp_path):
+    asb, docker = web_ui
+    state = tmp_path / "docker-status.json"
+
+    def disconnect():
+        state.write_text(
+            json.dumps({**json.loads(state.read_text()), "failed_gateway": True})
+        )
+        gateway.disconnect = None
+
+    gateway.disconnect = disconnect
+    with asb.dashboard("-p", str(docker.root), "ui", docker.name, group="oc") as tty:
+        tty.wait_for("Gateway health check failed", "Restore gateway", frame=True)
+        assert not (tmp_path / "attempted").exists()
+        tty.send(b"\x1b")
+        assert tty.process.wait(timeout=4) == 0
 
 
 def test_ui_stops_when_recovery_fails(unhealthy_web_ui, tmp_path):

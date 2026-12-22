@@ -54,7 +54,9 @@ def saved_dashboard_path(record: MachineRecord) -> str | None:
         return None
 
 
-def _check_ready(port: int, *, initial: bool = False) -> None:
+def _check_ready(
+    port: int, *, initial: bool = False, trying_direct: bool = False
+) -> None:
     connection = http.client.HTTPConnection(_HOST, port, timeout=5)
     try:
         connection.request("GET", "/readyz")
@@ -67,8 +69,10 @@ def _check_ready(port: int, *, initial: bool = False) -> None:
                     pass
             if initial:
                 raise NeedsGatewayCheck
-    except (OSError, http.client.HTTPException):
-        pass
+    except (OSError, http.client.HTTPException) as error:
+        # Give a denied direct channel its exec fallback before full diagnostics.
+        if initial and not trying_direct:
+            raise NeedsGatewayCheck from error
     finally:
         connection.close()
     raise MachineError("Could not reach the OpenClaw gateway through the tunnel.")
@@ -260,7 +264,9 @@ async def _forward(
                 require_interface_target(record)
                 issue_link = request_link
                 try:
-                    await asyncio.to_thread(_check_ready, port, initial=initial)
+                    await asyncio.to_thread(
+                        _check_ready, port, initial=initial, trying_direct=trying_direct
+                    )
                 except MachineError:
                     if not trying_direct or failed:
                         raise
