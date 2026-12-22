@@ -183,6 +183,8 @@ def test_help_uses_the_console_script_symlink(tmp_path: Path, width: int) -> Non
         (("machine", "doctor"), "Machine name or ID."),
         (("openclaw",), "Commands"),
         (("openclaw", "install"), "Recorded machine name or ID."),
+        (("openclaw", "ui"), "Use machine status for a live check"),
+        (("openclaw", "tui"), "Use machine status for a live check"),
         (("doctor",), "--json"),
     ],
 )

@@ -61,7 +61,7 @@ def recovery_command(
         if not isinstance(record, MachineRecord)
         else record.qualified_id
     )
-    group = "openclaw" if action in ("install", "logs") else "machine"
+    group = "openclaw" if action in ("install", "logs", "ui") else "machine"
     command = ("create", "--resume") if action == "resume" else (action,)
     return asb_command(group, "--project", str(record.root), *command, target, *options)
 
