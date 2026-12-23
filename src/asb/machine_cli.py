@@ -90,6 +90,7 @@ from asb.terminal_ui import (
     discard_terminal_input,
     draw_frame,
     interactive_screen,
+    mouse_enabled,
     output_size,
     preserve_terminal,
     read_frame_event,
@@ -465,7 +466,7 @@ def _setup_result(record: MachineRecord) -> str:
     return f"{record.name} is ready. {host} and agent environment verified."
 
 
-def _show_setup_ready(record: MachineRecord) -> bool:
+def _show_setup_ready(record: MachineRecord, screen: ExitStack | None = None) -> bool:
     # Setup has succeeded. Interrupting the optional handoff means Finish.
     while True:
         try:
@@ -473,6 +474,8 @@ def _show_setup_ready(record: MachineRecord) -> bool:
                 action = _choose_ready_action(record, fd)
             if action != "signal":
                 return action == "shell"
+            if screen:
+                screen.close()
             _signal_link(record)
         except BackToMenu:
             continue
@@ -486,11 +489,8 @@ def _choose_ready_action(record: MachineRecord, fd: int) -> str:
     clear_screen_input(fd)
     console = Console(force_terminal=True)
     user = "agent" if record.backend == "hetzner" else record.shell_user
-    buttons = (
-        ("shell", button(f"[Enter] Open {user} shell", True)),
-        ("signal", button("[L] Link Signal", False)),
-        ("finish", button("[Esc] Finish", False)),
-    )
+    actions = ("shell", "signal", "finish")
+    focus = 0
     while True:
         size = output_size()
         lines = [Text(), heading(f"{record.name} is ready"), Text()]
@@ -507,7 +507,11 @@ def _choose_ready_action(record: MachineRecord, fd: int) -> str:
         if size.lines < 7:
             lines = lines[:1] if size.lines >= 5 else []
         hits = []
-        for action, label in buttons:
+        labels = (f"Open {user} shell", "[L] Link Signal", "[Esc] Finish")
+        for index, (action, text) in enumerate(zip(actions, labels, strict=True)):
+            if index == focus:
+                text = "[Enter] " + text
+            label = button(text, index == focus)
             if not hits or lines[-1].cell_len + 2 + label.cell_len > size.columns:
                 lines.append(Text())
             else:
@@ -515,10 +519,19 @@ def _choose_ready_action(record: MachineRecord, fd: int) -> str:
             left = lines[-1].cell_len + 1
             lines[-1].append_text(label)
             hits.append((action, len(lines), left, lines[-1].cell_len))
+        if len(lines) + 1 < size.lines:
+            hint = "Tab / Shift-Tab to focus"
+            if mouse_enabled():
+                hint = "Click or use Tab / Shift-Tab"
+            lines.append(Text(hint))
         draw_frame(console, lines, size)
         event = read_frame_event(fd, size, text=True)
-        if event in ("activate", TypedText(" ")):
-            return "shell"
+        if event in ("next", "right"):
+            focus = (focus + 1) % len(actions)
+        elif event in ("previous", "left"):
+            focus = (focus - 1) % len(actions)
+        elif event in ("activate", TypedText(" ")):
+            return actions[focus]
         if event in ("cancel", TypedText("q")):
             return "finish"
         if event in (TypedText("l"), TypedText("L")):
@@ -842,9 +855,9 @@ def create(
             screen.close()
             _show_setup_error(error, host_key_console, visual=visual)
             raise typer.Exit(1) from error
+        open_shell = visual and _show_setup_ready(record, screen)
         screen.close()
         if visual:
-            open_shell = _show_setup_ready(record)
             typer.echo(_setup_result(record))
             if open_shell:
                 raise typer.Exit(
