@@ -14,7 +14,7 @@ from urllib import request
 
 import _guest_openclaw as gateway
 from _guest_model_config import ModelError, enable_plugin, read_config, replace_config
-from _guest_signal_state import HOME, RECEIPT, account_files, device_state, live_device
+from _guest_signal_state import HOME, RECEIPT, device_state, has_account_data, live_device
 
 
 def channel_settings(number):
@@ -172,7 +172,7 @@ def channel_status(workload):
 
 def connect(workload, link):
     if link is None:
-        if RECEIPT.exists() or account_files() != []:
+        if RECEIPT.exists() or has_account_data():
             return "manual"
         return "skip"
     if not workload.marker.is_file():

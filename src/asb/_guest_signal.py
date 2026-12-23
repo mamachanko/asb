@@ -15,9 +15,9 @@ from _guest_signal_channel import managed_account
 from _guest_signal_state import (
     HOME,
     RECEIPT,
-    account_files,
     account_state,
     device_state,
+    has_account_data,
     live_device,
 )
 
@@ -36,7 +36,7 @@ def read_reply(process, method):
             if grace <= 0:
                 # A profile saved before sync completes buys time for the
                 # authoritative finishLink reply. It cannot prove ownership.
-                if not account_files():
+                if not has_account_data():
                     break
                 cancelled = None
             else:
@@ -120,7 +120,7 @@ def setup(process, link, mode):
             return "uncertain"
         account = accounts[0]
     else:
-        if accounts or account_files():
+        if accounts or has_account_data():
             return "uncertain" if mode in ("retry", "reuse") else "manual"
         if mode in ("check", "reuse"):
             return "terminal"
@@ -169,7 +169,7 @@ def main(lock, link, mode):
             return "uncertain"
     elif receipt is not None:
         return "manual"
-    if link["account_id"] is None and account_files() != []:
+    if link["account_id"] is None and has_account_data():
         return "uncertain" if mode in ("retry", "reuse") else "manual"
     with subprocess.Popen(
         ["signal-cli", "jsonRpc", "--receive-mode=manual"],

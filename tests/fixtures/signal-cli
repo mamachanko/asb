@@ -14,7 +14,8 @@ if sys.argv[1:] == ["--version"]:
     sys.exit(0)
 
 assert sys.argv[1:] == ["jsonRpc", "--receive-mode=manual"]
-if (home / ".local/share/signal-cli/data/accounts.json").exists():
+data = home / ".local/share/signal-cli/data"
+if (data / "accounts.json").exists() or (data / "+12025550123").exists():
     (home / "opened-profile").touch()
 account = {"number": "+12025550123", "aci": "11111111-2222-4333-8444-555555555555"}
 device = home / "phone-device"
