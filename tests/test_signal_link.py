@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 
 def test_missing_signal_cli_leaves_machine_ready(ready_hetzner):
     asb, cloud, _, machine_id = ready_hetzner
@@ -84,6 +86,13 @@ def test_reuse_only_the_verified_signal_device(ready_hetzner):
     assert code == 0, stderr
     assert label in stdout and "█" not in stdout
 
+    receipt = cloud.parent / ".local/state/asb/signal.json"
+    original = receipt.read_bytes()
+    receipt.write_text(json.dumps({**json.loads(original), "device_id": 2.0}))
+    code, stdout, stderr = asb("signal-link", machine_id)
+    assert code == 1 and not stdout and label in stderr
+    receipt.write_bytes(original)
+
     # A different guest device can still see the original in the bot's device list.
     account = cloud.parent / ".local/share/signal-cli/data/100001"
     account.write_text(json.dumps({**json.loads(account.read_text()), "deviceId": 3}))
@@ -91,8 +100,15 @@ def test_reuse_only_the_verified_signal_device(ready_hetzner):
     assert code == 1 and stdout == "" and "cannot verify" in stderr
     assert device.read_text() == label
 
+    # A new phone approval with the same label and ACI is still another device.
+    (cloud.parent / "relinked").touch()
+    code, stdout, stderr = asb("signal-link", machine_id)
+    assert code == 1 and not stdout and label in stderr
+    assert device.read_text() == label
 
-def test_cancel_closes_pending_attempt(ready_hetzner):
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_cancel_closes_pending_attempt(ready_hetzner, partial):
     import signal
     import time
 
@@ -100,6 +116,8 @@ def test_cancel_closes_pending_attempt(ready_hetzner):
     home = cloud.parent
     install_signal_cli(home)
     (home / "defer-scan").touch()
+    if partial:
+        (home / "partial-reply").touch()
     record = home / ".asb/machines" / f"{machine_id}.json"
     before = record.read_bytes()
     with asb.dashboard("signal-link", "sandbox") as terminal:
@@ -135,12 +153,206 @@ def test_start_consent_does_not_transfer_to_replacement(
     assert "container start" not in requests and " exec" not in requests
 
 
-def test_incompatible_cli_cannot_display_untrusted_data(ready_hetzner):
+@pytest.mark.parametrize("problem", ["bad-link", "oversized-link"])
+def test_incompatible_cli_cannot_display_untrusted_data(ready_hetzner, problem):
     asb, cloud, _, machine_id = ready_hetzner
     install_signal_cli(cloud.parent)
-    (cloud.parent / "bad-link").touch()
+    (cloud.parent / problem).touch()
     with asb.dashboard("signal-link", machine_id) as terminal:
         terminal.wait_for("signal-cli", "JSON-RPC", timeout=4)
         assert terminal.process.wait(timeout=5) == 1
         assert "█" not in terminal.output.decode() and b"private" not in terminal.output
     assert not (cloud.parent / ".asb/signal").exists()
+
+
+def test_expired_code_is_replaced_after_checking_for_approval(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "expire-scan").touch()
+    with asb.dashboard("signal-link", machine_id, height=45) as terminal:
+        output = terminal.wait_for("Signal device linked")
+        assert terminal.process.wait(timeout=5) == 0
+    assert "mock-secret" not in output
+    assert decode_qr(output.split("Device:")[-1]) == (
+        "sgnl://linkdevice?uuid=refreshed-bot&pub_key=mock-secret"
+    )
+    assert (home / "phone-device").read_text() in output
+
+
+def test_late_approval_after_disconnect_resumes_without_another_scan(ready_hetzner):
+    import time
+
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    pause = home / "defer-scan"
+    pause.touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for("Ctrl+C", "█")
+        terminal.process.kill()
+        terminal.process.wait(timeout=5)
+        time.sleep(0.1)
+        pause.unlink()
+    code, stdout, stderr = asb("signal-link", machine_id)
+    assert code == 0, stderr
+    name = (home / "phone-device").read_text()
+    assert name in output and name in stdout and "█" not in stdout
+    assert "mock-secret" not in stdout + stderr
+
+
+def test_disconnect_after_approval_identifies_device_and_recovers(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "disconnect-after-approval").touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for("Linked devices", "check", "again", timeout=4)
+        assert terminal.process.wait(timeout=5) == 1
+    name = (home / "phone-device").read_text()
+    assert name in output and "mock-secret" not in output
+    with asb.dashboard("signal-link", machine_id) as terminal:
+        output = terminal.wait_for("Signal device linked", name)
+        assert terminal.process.wait(timeout=5) == 0
+    assert "█" not in output and "mock-secret" not in output
+
+
+def test_disconnect_before_approval_prevents_overlapping_retries(ready_hetzner):
+    import shutil
+    import time
+
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "defer-scan").touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for("Ctrl+C", "█")
+        # A second checkout has the same guest but a separate local lock.
+        other = home / "other"
+        shutil.copytree(home / ".asb", other / ".asb")
+        code, stdout, stderr = asb("--project", str(other), "signal-link", machine_id)
+        assert code == 1 and not stdout and "still running" in stderr
+        terminal.process.kill()
+        terminal.process.wait(timeout=5)
+    for _ in range(60):
+        if not (home / "phone-waiting").exists():
+            break
+        time.sleep(0.05)
+    assert not (home / "phone-waiting").exists()
+    association = home / ".asb/signal" / f"{machine_id}.json"
+    before = association.read_bytes()
+    label = json.loads(before)["device_name"]
+    assert label in output
+    with asb.dashboard("signal-link", machine_id) as terminal:
+        retry = terminal.wait_for("cannot verify", label, "Linked devices", timeout=4)
+        assert terminal.process.wait(timeout=5) == 1
+        assert "█" not in retry and "mock-secret" not in retry
+    assert association.read_bytes() == before and not (home / "phone-device").exists()
+
+
+def test_revoked_device_is_not_relinked(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        terminal.wait_for("Signal device linked")
+        assert terminal.process.wait(timeout=5) == 0
+    device = home / "phone-device"
+    label = device.read_text()
+    device.unlink()
+    profile = home / ".local/share/signal-cli/data/100001"
+    profile.write_text(
+        json.dumps({**json.loads(profile.read_text()), "registered": False})
+    )
+    before = profile.read_bytes()
+    with asb.dashboard("signal-link", machine_id) as terminal:
+        retry = terminal.wait_for("revoked", label, "Linked devices", timeout=4)
+        assert terminal.process.wait(timeout=5) == 1
+        assert "█" not in retry and "mock-secret" not in retry
+    assert not device.exists() and profile.read_bytes() == before
+
+
+def test_mismatched_account_never_becomes_an_association(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "mismatched-account").touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for("mismatch", "Remove", "Linked devices", timeout=4)
+        assert terminal.process.wait(timeout=5) == 1
+    device = home / "phone-device"
+    label = device.read_text()
+    assert label in output and "+12025550123" not in output
+    profile = home / ".local/share/signal-cli/data/100001"
+    before = profile.read_bytes()
+    code, stdout, stderr = asb("signal-link", machine_id)
+    assert code == 1 and not stdout and label in stderr
+    association = home / ".asb/signal" / f"{machine_id}.json"
+    assert json.loads(association.read_text())["account_id"] is None
+    assert device.read_text() == label and profile.read_bytes() == before
+
+
+def test_full_device_list_requires_operator_to_free_a_slot(ready_hetzner):
+    asb, cloud, _, _ = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    full = home / "full-device-list"
+    full.write_text("Personal desktop")
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for(
+            "limit", "bot phone", "Linked devices", "Retry", timeout=4
+        )
+        assert not (home / "phone-device").exists()
+        assert full.read_text() == "Personal desktop"
+        full.unlink()
+        terminal.send(b"y\n")
+        result = terminal.wait_for("Signal device linked")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (home / "phone-device").read_text() in result
+    assert "mock-secret" not in output + result
+
+
+def test_late_approval_cannot_attach_to_a_replacement(ready_hetzner, replace_target):
+    from asb.machine import Inventory
+
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    pause = home / "defer-scan"
+    pause.touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        terminal.wait_for("Ctrl+C", "█")
+        replace_target(Inventory(home).resolve(machine_id))
+        pause.unlink()
+        error = terminal.wait_for(
+            "changed", "Linked devices", from_byte=len(terminal.output), timeout=4
+        )
+        assert terminal.process.wait(timeout=5) == 1
+        assert (home / "phone-device").read_text() in error
+    [association] = (home / ".asb/signal").glob("*.json")
+    assert association.stem == machine_id
+    assert json.loads(association.read_text())["account_id"] is None
+
+
+def test_expiry_with_an_unverified_account_stops_before_refresh(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "expire-scan").touch()
+    pause = home / "defer-scan"
+    pause.touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        terminal.wait_for("Ctrl+C", "█")
+        start = len(terminal.output)
+        association = home / ".asb/signal" / f"{machine_id}.json"
+        name = json.loads(association.read_text())["device_name"]
+        device = home / "phone-device"
+        device.write_text(name)
+        pause.unlink()
+        error = terminal.wait_for(
+            "cannot verify", "Linked devices", name, from_byte=start, timeout=4
+        )
+        assert terminal.process.wait(timeout=5) == 1
+        assert "█" not in error
+    assert device.read_text() == name
+    assert json.loads(association.read_text())["account_id"] is None

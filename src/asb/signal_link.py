@@ -22,6 +22,10 @@ from asb.machine import (
 )
 
 
+class SignalDeviceLimit(MachineError):
+    pass
+
+
 @dataclass(frozen=True)
 class SignalLink:
     inventory_id: str
@@ -82,13 +86,25 @@ def link_signal(
         program,
         "signal-setup",
         json.dumps(asdict(link)),
-        "reuse" if saved else "link" if show_qr else "check",
     )
 
-    def event(line: str) -> None:
-        if not saved and show_qr and line.startswith("sgnl://linkdevice?"):
+    def check_target() -> None:
+        try:
             Inventory(record.root).require_unchanged(record)
+            if read_link(record) != saved:
+                raise MachineError("The saved Signal association changed.")
+        except MachineError as error:
+            raise MachineError(
+                f"{error} Check {link.device_name} on the bot phone under "
+                "Signal → Settings → Linked devices."
+            ) from None
+
+    def event(line: str) -> None:
+        nonlocal saved
+        if not link.account_id and show_qr and line.startswith("sgnl://linkdevice?"):
+            check_target()
             _atomic_json(path, asdict(link))
+            saved = link
             show_qr(link.device_name, line)
 
     outcome = ""
@@ -102,9 +118,43 @@ def link_signal(
         return result.returncode
 
     try:
-        code = session.stream_command("agent", command, terminal=False, run=run)
+        while True:
+            if saved:
+                mode = "retry" if show_qr else "reuse"
+            else:
+                mode = "link" if show_qr else "check"
+            code = session.stream_command(
+                "agent", (*command, mode), terminal=False, run=run
+            )
+            if code or outcome != "expired" or not show_qr:
+                break
+            check_target()
     except (OSError, subprocess.TimeoutExpired):
-        raise MachineError("The Signal setup connection was interrupted.") from None
+        code = 1
+    if outcome == "limit":
+        raise SignalDeviceLimit(
+            "Signal reached its device limit. On the primary bot phone, open "
+            "Signal → Settings → Linked devices and remove an unused device."
+        )
+    if outcome == "busy":
+        raise MachineError("Signal setup is still running on the guest. Retry shortly.")
+    if outcome == "mismatch":
+        raise MachineError(
+            "Signal account mismatch. OpenClaw was left unchanged. "
+            f"Remove {link.device_name} on the phone used to scan the code "
+            "under Signal → Settings → Linked devices."
+        )
+    if outcome == "revoked":
+        raise MachineError(
+            f"Signal device {link.device_name} is no longer registered and may have "
+            "been revoked. Check Signal → Settings → Linked devices on the bot phone."
+        )
+    if (code or outcome == "uncertain") and saved:
+        raise MachineError(
+            "ASB cannot verify the Signal link. On the bot phone, check "
+            f"Signal → Settings → Linked devices for {link.device_name}. "
+            "Run Signal linking again to check the guest."
+        )
     if code:
         raise MachineError(
             "The guest agent needs a working signal-cli with JSON-RPC support."
@@ -122,7 +172,7 @@ def link_signal(
         raise MachineError("Could not verify the Signal link.") from None
     if link.account_id and account != link.account_id:
         raise MachineError("The Signal account changed. Check the linked device.")
-    Inventory(record.root).require_unchanged(record)
+    check_target()
     linked = replace(link, account_id=account)
     _atomic_json(path, asdict(linked))
     return linked

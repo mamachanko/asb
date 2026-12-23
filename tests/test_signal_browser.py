@@ -86,6 +86,34 @@ def test_cancel_replaces_browser_qr_and_closes_listener(browser):
     assert not (home / "phone-device").exists()
 
 
+def test_expiry_refreshes_open_page_before_approval(browser):
+    asb, home = browser
+    (home / "expire-scan").touch()
+    (home / "defer-refresh").touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        terminal.wait_for("browser", "Ctrl+C")
+        url = (home / "opened").read_text()
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with client.open(url + "updates", timeout=5) as updates:
+            assert "simulated-bot" in decode_svg(updates.readline().decode())
+            updates.readline()
+            (home / "defer-scan").unlink()
+            assert (
+                decode_svg(updates.readline().decode())
+                == "sgnl://linkdevice?uuid=refreshed-bot&pub_key=mock-secret"
+            )
+            (home / "defer-refresh").unlink()
+            result = updates.read().decode()
+            assert "Signal device linked" in result and "<svg" not in result
+        output = terminal.wait_for("Signal device linked")
+        assert "█" not in output and "mock-secret" not in output
+        assert terminal.process.wait(timeout=5) == 0
+    assert (home / "opened").read_text() == url
+    assert (home / "phone-device").read_text() in output
+    with pytest.raises(URLError):
+        get_page(url)
+
+
 def test_signal_link_help_explains_browser_and_fallback(subprocess_cloud):
     asb, _ = subprocess_cloud
     code, output, _ = asb("signal-link", "--help")

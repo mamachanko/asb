@@ -14,8 +14,12 @@ device = home / "phone-device"
 
 uri = "sgnl://linkdevice?uuid=simulated-bot&pub_key=mock-secret"
 pending = False
+if (home / "refreshed-scan").exists():
+    uri = uri.replace("simulated-bot", "refreshed-bot")
 if (home / "bad-link").exists():
     uri = "sgnl://linkdevice?bad=private"
+if (home / "oversized-link").exists():
+    uri += "&private=" + "🚀" * 800
 for line in sys.stdin:
     call = json.loads(line)
     assert call["jsonrpc"] == "2.0"
@@ -27,15 +31,46 @@ for line in sys.stdin:
         result = {"deviceLinkUri": uri}
     elif call["method"] == "finishLink":
         assert pending and call["params"]["deviceLinkUri"] == uri
-        if (home / "defer-scan").exists():
+        pause = home / (
+            "defer-refresh" if (home / "refreshed-scan").exists() else "defer-scan"
+        )
+        if pause.exists():
             active = home / "phone-waiting"
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+            if (home / "partial-reply").exists():
+                print('{"jsonrpc":"2.0","id":"finishLink",', end="", flush=True)
             active.touch()
             try:
-                time.sleep(10)
+                for _ in range(500):
+                    if not pause.exists():
+                        break
+                    time.sleep(0.02)
+                else:
+                    sys.exit(1)
             finally:
                 active.unlink()
-            sys.exit(1)
+        expiry = home / "expire-scan"
+        if expiry.exists() or (home / "full-device-list").exists():
+            if expiry.exists():
+                expiry.rename(home / "refreshed-scan")
+                error = {
+                    "code": -1,
+                    "message": "Link request timed out, please try again.",
+                }
+            else:
+                error = {
+                    "code": -3,
+                    "message": (
+                        "Link request error: Account has reached its "
+                        "linked device limit (IOException)"
+                    ),
+                }
+            print(
+                json.dumps({"jsonrpc": "2.0", "id": call["id"], "error": error}),
+                flush=True,
+            )
+            pending = False
+            continue
         device.write_text(call["params"]["deviceName"])
         data = home / ".local/share/signal-cli/data"
         data.mkdir(parents=True, exist_ok=True)
@@ -53,9 +88,18 @@ for line in sys.stdin:
             )
         )
         result = account
+        if (home / "mismatched-account").exists():
+            result = dict(account, aci="a1111111-2222-4333-8444-555555555555")
     elif call["method"] == "listDevices":
         assert call["params"] == {"account": account["number"]}
-        result = [{"id": 2, "name": device.read_text(), "createdTimestamp": 100}]
+        disconnect = home / "disconnect-after-approval"
+        if disconnect.exists():
+            disconnect.unlink()
+            sys.exit(1)
+        identifier = 3 if (home / "relinked").exists() else 2
+        result = [
+            {"id": identifier, "name": device.read_text(), "createdTimestamp": 100}
+        ]
     else:
         sys.exit(1)
     print(

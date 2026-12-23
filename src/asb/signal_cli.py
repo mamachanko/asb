@@ -7,6 +7,7 @@ import typer
 
 from asb.machine import MachineError
 from asb.signal_browser import signal_page
+from asb.signal_link import SignalDeviceLimit, link_signal
 from asb.terminal_ui import output_size
 
 
@@ -56,3 +57,15 @@ def show_qr(device_name: str, uri: str) -> None:
         cells = "".join(" ▀▄█"[a + 2 * b] for a, b in zip(top, bottom, strict=True))
         typer.echo(f"\x1b[30;107m{cells}\x1b[0m", color=True)
     typer.echo("Waiting for approval. Ctrl+C cancels.")
+
+
+def link_interactively(record, session, show_qr):
+    while True:
+        try:
+            return link_signal(record, session, show_qr)
+        except SignalDeviceLimit as error:
+            if not show_qr:
+                raise
+            typer.echo(str(error))
+            if not typer.confirm("Retry Signal linking?", default=False):
+                raise MachineError("Signal was not linked.") from None
