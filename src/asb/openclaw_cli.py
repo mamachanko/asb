@@ -682,18 +682,21 @@ def _install_on(
                     finally:
                         show_request()
                     session = recheck(installation)
+            message = ""
             if not resume or installation.version is None:
                 progress.step("Checking for a Codex sign-in")
                 message = connect_codex(
                     session, lambda line: progress.output(line, immediate=True)
                 )
                 progress.complete("Checked Codex setup")
-                signal = connect_saved_signal(record, session)
-                messages = "\n".join(filter(None, (message, signal)))
-                if messages:
-                    if visual:
-                        return f"{check.detail}\n{messages}"
-                    typer.echo(messages, err=True)
+            progress.step("Checking the Signal channel")
+            signal = connect_saved_signal(record, session)
+            progress.complete("Checked the Signal channel")
+            messages = "\n".join(filter(None, (message, signal)))
+            if messages:
+                if visual:
+                    return f"{check.detail}\n{messages}"
+                typer.echo(messages, err=True)
     except (KeyboardInterrupt, typer.Abort) as error:
         last_verified = (
             progress and progress.last_completed
