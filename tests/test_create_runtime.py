@@ -223,7 +223,10 @@ def test_resize_preserves_docker_review_before_choices(create_terminal, tmp_path
         )
         terminal.click("\u203a  Runtime")
         terminal.wait_for(
-            "Review Docker machine", frame=True, from_byte=len(terminal.output)
+            "Review Docker machine",
+            "Cancel",
+            frame=True,
+            from_byte=len(terminal.output),
         )
         terminal.click("Cancel")
         terminal.wait_for("Cancelled.")
