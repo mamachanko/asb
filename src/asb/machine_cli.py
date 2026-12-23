@@ -1619,6 +1619,8 @@ def _authorize_start(
     intent = "open an admin shell" if admin else "open a shell"
     if command == "codex-login":
         intent = "sign in to Codex"
+    elif command == "signal-link":
+        intent = "link Signal"
     if not confirm_machine_start(
         f"Start {record.name} and {intent}?", "Start and connect"
     ):
@@ -1697,6 +1699,45 @@ def shell(
             picker = _access_picker(login=False, admin=admin)
             code = _pick_and_connect(ctx, inventory, picker, admin=admin, start=start)
     raise typer.Exit(code)
+
+
+@machine_app.command("signal-link", cls=HelpCommand)
+def signal_link(
+    ctx: typer.Context,
+    selector: Selector,
+    start: Annotated[
+        bool, typer.Option("-s", "--start", help="Start a stopped machine.")
+    ] = False,
+) -> None:
+    """Link the machine to Signal with the bot phone.
+
+    Scan the QR in an interactive terminal. The guest agent needs signal-cli
+    with JSON-RPC support. Repeat the command to verify an existing ASB link.
+    """
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        record, corrected = resolve_target(inventory, selector, "Link Signal")
+        _signal_link(record, start=start and not corrected)
+
+
+def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
+    from asb.signal_cli import show_qr
+    from asb.signal_link import link_signal, signal_session
+
+    _check_reboot(record)
+    if not record.setup_complete or not record.shell_allowed:
+        raise MachineError(
+            f"Finish setting up {record.name} first. {_setup_action(record)}"
+        )
+    start = _authorize_start(record, command="signal-link", start=start)
+    with Inventory(record.root).locked_record(record, "link Signal on") as current:
+        session = signal_session(current, start=start)
+        try:
+            link = link_signal(current, session, show_qr if _terminal() else None)
+        except KeyboardInterrupt:
+            typer.echo("Cancelled.")
+            return
+        typer.echo(f"Signal device linked: {link.device_name}")
 
 
 @machine_app.command("codex-login", cls=HelpCommand)

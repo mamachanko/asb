@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from asb.command_stream import stream_command
 from asb.machine import (
+    CommandRunner,
     MachineError,
     MachineRecord,
     _docker,
@@ -39,6 +40,40 @@ def check_guest(record: MachineRecord, *, start: bool = False) -> None:
 class DockerGuest:
     record: MachineRecord
 
+    def _command(self, user: str, *options: str) -> list[str]:
+        record = self.record
+        check_guest(record)
+        if user != "agent" or not record.provisioned:
+            raise MachineError(
+                "Docker workload access requires a provisioned agent account."
+            )
+        return [
+            "docker",
+            "--context",
+            record.context,
+            "exec",
+            *options,
+            "--user",
+            user,
+            "--env",
+            "HOME=/home/agent",
+            "--workdir",
+            "/home/agent",
+            record.provider_id,
+        ]
+
+    def stream_command(
+        self,
+        user: str,
+        argv: tuple[str, ...],
+        *,
+        terminal: bool,
+        run: CommandRunner,
+    ) -> int:
+        options = ["--interactive", "--tty"] if terminal else ["--interactive"]
+        command = self._command(user, *options)
+        return run([*command, *argv], _docker_env())
+
     def run(
         self,
         user: str,
@@ -47,28 +82,7 @@ class DockerGuest:
         timeout: int,
         output: Callable[[str], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        record = self.record
-        check_guest(record)
-        if user != "agent" or not record.provisioned:
-            raise MachineError(
-                "Docker workload access requires a provisioned agent account."
-            )
-        argv = [
-            "docker",
-            "--context",
-            record.context,
-            "exec",
-            "--user",
-            user,
-            "--env",
-            "HOME=/home/agent",
-            "--workdir",
-            "/home/agent",
-            record.provider_id,
-            "/bin/sh",
-            "-c",
-            command,
-        ]
+        argv = [*self._command(user), "/bin/sh", "-c", command]
         try:
             if output is not None:
                 return stream_command(argv, output, timeout=timeout, env=_docker_env())

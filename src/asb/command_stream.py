@@ -27,6 +27,7 @@ def stream_command(
             stderr=subprocess.PIPE,
             env=env,
             cwd=cwd,
+            start_new_session=stdin == subprocess.PIPE,
         ) as process,
         selectors.DefaultSelector() as streams,
     ):
@@ -38,6 +39,8 @@ def stream_command(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(args[0], timeout)
+                if process.stdin:
+                    remaining = min(remaining, 0.25)
                 for key, _ in streams.select(remaining):
                     chunk = os.read(key.fd, 8192)
                     captured[key.fileobj].extend(chunk)
@@ -53,7 +56,14 @@ def stream_command(
                             output(line.decode(errors="replace"))
             returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
         finally:
-            if process.poll() is None:
+            # A guest watching stdin can close its own subprocesses on EOF.
+            if process.stdin and process.poll() is None:
+                process.stdin.close()
+                try:
+                    process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            elif process.poll() is None:
                 process.kill()
     return subprocess.CompletedProcess(
         args,
