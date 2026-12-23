@@ -150,6 +150,19 @@ def test_failed_signal_probe_requires_a_choice_before_start(signal_machines):
     assert not (home / ".asb/signal").exists()
 
 
+def test_ready_screen_activates_focused_action_in_both_directions(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    install_signal_cli(cloud.parent)
+    with asb.dashboard("create", "--resume", machine_id) as terminal:
+        terminal.wait_for("[Enter] Open agent shell", "Click", frame=True)
+        terminal.send(b"\t\r")
+        terminal.wait_for("Signal device linked")
+        terminal.wait_for("[Enter] Open agent shell", frame=True)
+        terminal.send(b"\x1b[Z\r")
+        assert terminal.process.wait(timeout=5) == 0
+        assert b"agent /home/agent" not in terminal.output
+
+
 def test_cancel_signal_after_resume_keeps_setup_and_shell(ready_hetzner):
     import signal
 
