@@ -83,7 +83,7 @@ On **Review machine**, check the estimate and choose **Create machine** to autho
 
 New Hetzner machines reserve 2 GiB of disk space for swap on first boot and set `vm.swappiness=10`. ASB preserves existing swap if it is active or listed in `/etc/fstab`. Resuming an existing machine or installing OpenClaw does not change its swap settings.
 
-After you choose **Create machine**, ASB checks the Hetzner allocation, then records the first Ed25519 SSH host key before it signs in to verify cloud-init and furnish the agent environment. ASB stops if the host key changes. Create and resume show verified milestones beside the current operation. Once ASB verifies the host and agent environment, press **Enter** to open the agent shell or **Esc** to finish without connecting. You can also click either action. In a text-only terminal, ASB prints the `asb machine shell` command and exits. For an agent key, ASB saves the selected public key after confirmation. Keep that key available in your configured agent for resume and shell access. The SSH agent stays on your computer. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
+After you choose **Create machine**, ASB checks the Hetzner allocation, then records the first Ed25519 SSH host key before it signs in to verify cloud-init and furnish the agent environment. ASB stops if the host key changes. Create and resume show verified milestones beside the current operation. Once ASB verifies the host and agent environment, press **Enter** to open the agent shell, **L** to [link Signal](#link-a-machine-to-signal) or **Esc** to finish. You can also click an action. In a text-only terminal, ASB prints both commands and exits. For an agent key, ASB saves the selected public key after confirmation. Keep that key available in your configured agent for resume and shell access. The SSH agent stays on your computer. [Verify the Ubuntu guest](docs/hetzner-guest.md) and [see the agent environment](docs/hetzner-agent-environment.md).
 
 If OpenTofu fails, ASB shows the first error summary and the first line of detail when available. Run `asb machine status NAME_OR_ID` to see the saved failure in the same project. The JSON field `setup_detail` contains a shortened version. ASB filters credentials and URLs and omits configuration snippets. A failed apply can still leave a billable server. Check the original Hetzner project before starting another purchase.
 
@@ -225,7 +225,9 @@ If your scripts used `asb openclaw status`, switch to `asb machine status sandbo
 
 ## Link a machine to Signal
 
-Run `asb machine signal-link sandbox` or `asb m signal-link MACHINE_ID` in a private terminal. ASB opens a temporary QR page in your browser. If it cannot open the page, the same QR appears in the terminal. With the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**. Scan the QR and approve the device name. That machine can now send and receive messages as the bot.
+Choose **Link Signal** after guided setup or on the machine dashboard. In a private terminal, run `asb machine signal-link` to choose a machine or `asb m signal-link sandbox` to target one by name or ID.
+
+ASB opens a temporary QR page in your browser. If it cannot open the page, the same QR appears in the terminal. With the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**. Scan the QR and approve the device name. That machine can now send and receive messages as the bot.
 
 The guest agent needs a working `signal-cli` with JSON-RPC support. New Hetzner machines include it. ASB verifies the [device association](docs/signal-linking.md) on subsequent runs and leaves manual links alone. Add `--start` to authorize startup of a stopped machine.
 
@@ -252,7 +254,7 @@ For more detail, run `asb machine shell sandbox` and check `codex login status`,
 Run `asb machine shell NAME_OR_ID` for the agent shell. In a terminal, omit the
 selector to choose a machine. Type `exit` or press Ctrl+D to leave the shell.
 
-Shell and Codex login both use the sole eligible guest when all checks finish.
+Shell, Codex login and Signal linking use the sole eligible guest when all checks finish.
 If a check fails, you can still select a verified guest. Type to filter, press
 **A** to see unavailable machines and **R** to retry. In a text-only terminal,
 enter a number or **0** to cancel.
@@ -270,7 +272,7 @@ inside the selected container. Its access is scoped to the container.
 
 Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓ and use Tab and Enter to run an action. With `ASB_MOUSE=1`, you can also click a row or action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
 
-For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, or **Sign in to Codex** on a furnished machine.
+For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, **Sign in to Codex** or **Link Signal** on a furnished machine.
 
 Status, readiness reports and requested gateway logs stay in terminal scrollback. Press Enter to return to the same machine and filter, or Esc to exit to the shell even when you started from Home. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
 

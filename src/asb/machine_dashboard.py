@@ -275,7 +275,11 @@ class _Dashboard:
                     *actions,
                 )
             if self.record.setup_complete:
-                actions = (("login", "Sign in to Codex"), *actions)
+                actions = (
+                    ("login", "Sign in to Codex"),
+                    ("signal-link", "Link Signal"),
+                    *actions,
+                )
             return (
                 ("shell", "Open agent shell"),
                 ("admin", "Open admin shell"),
@@ -393,13 +397,14 @@ class _Dashboard:
 
     def _action_rows(self, width: int, limit: int) -> tuple[list[Text], list[_Hit]]:
         rows = [Text("  ")]
+        gap = " " if width < 96 else "  "
         buttons = []
         for index, (action, label) in enumerate(self._actions()):
             if index:
-                if rows[-1].cell_len + 6 + len(label) > width:
+                if rows[-1].cell_len + len(gap) + 4 + len(label) > width:
                     rows.append(Text("  "))
                 else:
-                    rows[-1].append("  ")
+                    rows[-1].append(gap)
             row = rows[-1]
             first = row.cell_len + 1
             row.append_text(

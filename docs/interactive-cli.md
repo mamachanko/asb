@@ -18,7 +18,7 @@ Pickers and shell completion use the local inventory. By default ASB searches th
 
 A matching name or ID skips machine selection. For a mistyped name in a terminal, suggest close matches and require a deliberate choice even for a single suggestion. Correcting a deletion target discards `-y` and requires the normal review. Scripts never guess a replacement.
 
-When the target is omitted, use the only eligible machine for ordinary tasks, including `machine codex-login`, once every candidate has been checked. If some checks fail, keep verified choices available and require explicit selection. Require a deliberate selection even for one candidate when resuming work or [deleting with --yes](adr/0003-deletion-by-picked-machine-id.md). Ordinary deletion still includes a review.
+When the target is omitted, use the only eligible machine for ordinary tasks, including `machine codex-login` and `machine signal-link`, once every candidate has been checked. If some checks fail, keep verified choices available and require explicit selection. Require a deliberate selection even for one candidate when resuming work or [deleting with --yes](adr/0003-deletion-by-picked-machine-id.md). Ordinary deletion still includes a review.
 
 Show the machine name, backend, location or Docker context and the information needed for the action. Show eligible choices by default. Keep the selection tied to its machine ID as results arrive. Before acting, check that the machine, eligibility and relevant state still match the selection. If they changed, refresh and explain why. Authorization never transfers to another machine.
 
@@ -33,6 +33,14 @@ Follow the [terminal conventions](terminal-style.md) for arrows, Enter, Tab and 
 Esc clears an active filter first. Otherwise, go back one choice, preserving previous selections and filters. Skip choices supplied by flags. Esc at the entry point exits. At a ready screen, Ctrl+C finishes and keeps the verified result. During an operation Ctrl+C cancels it, preserving the existing interruption and recovery behavior during setup and installation.
 
 In text-only terminals, offer numbered choices with explicit cancellation. Keep redirected input and output compatible with existing scripts.
+
+## Link Signal
+
+After guided creation or resume, press **L** for [**Link Signal**](signal-linking.md), **Enter** for the agent shell or **Esc** to finish. Linking is optional. Press **Ctrl+C** during a scan to return to the ready screen. Text-only setup prints the commands and exits.
+
+On the dashboard, choose **Link Signal** for the selected machine. Press **Enter** after the result to refresh the dashboard with the same machine and filter, or **Esc** to exit.
+
+Run `asb m signal-link` to choose from this project. ASB checks the guest agent’s `signal-cli` on running machines. Stopped machines are checked only after you select one and authorize startup. Scripts must supply a name or ID. A new scan needs an interactive terminal.
 
 ## Resuming work
 
@@ -68,6 +76,7 @@ Show aliases in help and shell completion. Complete machine names and IDs from l
 | `machine create` | `m create` | `create` |
 | `machine create --resume` | `m create -r` | `resume` |
 | `machine codex-login` | `m login` | — |
+| `machine signal-link` | `m signal-link` | — |
 
 | Short | Long | Short | Long |
 | --- | --- | --- | --- |
@@ -79,7 +88,7 @@ Show aliases in help and shell completion. Complete machine names and IDs from l
 | `-i` | `--ids` | `-s` | `--start` |
 | `-a` | `--admin` | `-h` | `--help` |
 
-Only deletion accepts `-y`. For shell access, Codex login, OpenClaw installation, terminal and browser access, gateway logs and local model commands, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
+Only deletion accepts `-y`. For shell access, Codex login, Signal linking, OpenClaw installation, terminal and browser access, gateway logs and local model commands, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
 
 ## OpenClaw access
 

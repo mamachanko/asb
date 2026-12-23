@@ -69,6 +69,19 @@ def signal_session(record: MachineRecord, *, start: bool) -> DockerGuest | Guest
     return session
 
 
+def signal_unavailable(record: MachineRecord) -> str:
+    """Check the executable without opening accounts or requesting a link."""
+    session = signal_session(record, start=False)
+    result = session.run(
+        "agent", 'PATH="$HOME/.local/bin:$PATH" signal-cli --version', timeout=15
+    )
+    if result.returncode == 127:
+        return "The guest agent needs a working signal-cli."
+    if result.returncode:
+        raise MachineError("Could not check the guest agent's signal-cli version.")
+    return ""
+
+
 def link_signal(
     record: MachineRecord,
     session: DockerGuest | GuestSSH,

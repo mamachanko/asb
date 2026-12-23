@@ -244,12 +244,12 @@ def test_demo_starts_only_after_consent_and_reports_the_new_state(tmp_path):
         tty.send(b"exit\n")
         tty.wait_for("Disconnected")
         tty.wait_for("Running", "Install OpenClaw", frame=True)
-        tty.send(b"\t" * 6 + b"\r")
+        tty.send(b"\t" * 7 + b"\r")
         tty.wait_for("Machine status", "Last readiness check", "[Enter] Dashboard")
         tty.send(b"\r")
         tty.wait_for("Filter: sleepy", "Running", "▸ Open agent shell", frame=True)
         start = len(tty.output)
-        tty.send(b"\t" * 7 + b"\r")
+        tty.send(b"\t" * 8 + b"\r")
         tty.wait_for(
             "Readiness checks for sleepy",
             "PASS",
@@ -295,7 +295,8 @@ def test_demo_deletion_resets_on_restart(tmp_path):
 def test_demo_blocks_sign_in_and_external_apps(tmp_path):
     with demo(tmp_path, "m") as tty:
         for index, label in enumerate(
-            ("Sign in to Codex", "Open terminal UI", "Open web UI"), start=2
+            ("Sign in to Codex", "Link Signal", "Open terminal UI", "Open web UI"),
+            start=2,
         ):
             tty.wait_for("▸ Open agent shell", label, frame=True)
             tty.send(b"\t" * index)

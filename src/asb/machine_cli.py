@@ -77,6 +77,7 @@ from asb.status_report import model_guidance, model_summary, next_step, show_sta
 from asb.task_menu import BackToMenu, Task
 from asb.terminal_ui import (
     Click,
+    TypedText,
     clear_screen_input,
     current_screen_fd,
     discard_terminal_input,
@@ -457,20 +458,32 @@ def _setup_result(record: MachineRecord) -> str:
     return f"{record.name} is ready. {host} and agent environment verified."
 
 
-def _show_setup_ready(record: MachineRecord, fd: int) -> bool:
+def _show_setup_ready(record: MachineRecord) -> bool:
     # Setup has succeeded. Interrupting the optional handoff means Finish.
-    try:
-        return _choose_shell(record, fd)
-    except KeyboardInterrupt:
-        return False
+    while True:
+        try:
+            with interactive_screen() as fd:
+                action = _choose_ready_action(record, fd)
+            if action != "signal":
+                return action == "shell"
+            _signal_link(record)
+        except BackToMenu:
+            continue
+        except MachineError as error:
+            typer.echo(f"Error: {error}", err=True)
+        except KeyboardInterrupt:
+            return False
 
 
-def _choose_shell(record: MachineRecord, fd: int) -> bool:
+def _choose_ready_action(record: MachineRecord, fd: int) -> str:
     clear_screen_input(fd)
     console = Console(force_terminal=True)
     user = "agent" if record.backend == "hetzner" else record.shell_user
-    shell = button(f"[Enter] Open {user} shell", True)
-    finish = button("[Esc] Finish", False)
+    buttons = (
+        ("shell", button(f"[Enter] Open {user} shell", True)),
+        ("signal", button("[L] Link Signal", False)),
+        ("finish", button("[Esc] Finish", False)),
+    )
     while True:
         size = output_size()
         lines = [Text(), heading(f"{record.name} is ready"), Text()]
@@ -482,31 +495,31 @@ def _choose_shell(record: MachineRecord, fd: int) -> bool:
                     Text(),
                 ]
             )
-        if size.lines < 9:
+        if size.lines < 10:
             lines = [line for line in lines if line]
-        if size.lines < 6:
-            lines = lines[:1] if size.lines >= 4 else []
-        shell_row = len(lines) + 1
-        if shell.cell_len + 2 + finish.cell_len <= size.columns:
-            lines.append(Text.assemble(shell, "  ", finish))
-            finish_start = shell.cell_len + 3
-        else:
-            lines.extend((shell, finish))
-            finish_start = 1
+        if size.lines < 7:
+            lines = lines[:1] if size.lines >= 5 else []
+        hits = []
+        for action, label in buttons:
+            if not hits or lines[-1].cell_len + 2 + label.cell_len > size.columns:
+                lines.append(Text())
+            else:
+                lines[-1].append("  ")
+            left = lines[-1].cell_len + 1
+            lines[-1].append_text(label)
+            hits.append((action, len(lines), left, lines[-1].cell_len))
         draw_frame(console, lines, size)
-        event = read_frame_event(fd, size)
-        if event == "activate":
-            return True
-        if event == "cancel":
-            return False
+        event = read_frame_event(fd, size, text=True)
+        if event in ("activate", TypedText(" ")):
+            return "shell"
+        if event in ("cancel", TypedText("q")):
+            return "finish"
+        if event in (TypedText("l"), TypedText("L")):
+            return "signal"
         if isinstance(event, Click):
-            if event.y == shell_row and 1 <= event.x <= shell.cell_len:
-                return True
-            if (
-                event.y == len(lines)
-                and finish_start <= event.x < finish_start + finish.cell_len
-            ):
-                return False
+            for action, row, left, right in hits:
+                if event.y == row and left <= event.x <= right:
+                    return action
 
 
 def _show_setup_error(
@@ -718,7 +731,8 @@ def create(
     """Create and verify a machine, or resume its setup.
 
     When guided setup completes in an interactive screen, choose to open
-    the agent shell or finish. A text-only terminal prints the shell command.
+    the agent shell, link Signal or finish. A text-only terminal prints
+    both commands.
     Use -r -v to choose an unfinished setup with verbose output.
     Press Ctrl+C during setup to pause.
     """
@@ -772,7 +786,8 @@ def create(
         elif visual:
             visual = guided or backend == Backend.hetzner
         try:
-            fd = screen.enter_context(interactive_screen()) if visual else None
+            if visual:
+                screen.enter_context(interactive_screen())
             if resume is not None:
                 if not visual:
                     typer.echo(f"Resuming setup for {resume}.", err=True)
@@ -810,7 +825,6 @@ def create(
                 not record.setup_complete or assess(record).readiness != "ready"
             ):
                 raise ProvisionError(record, "Guest readiness could not be verified.")
-            open_shell = fd is not None and _show_setup_ready(record, fd)
         except (CancelCreation, KeyboardInterrupt) as error:
             if isinstance(error, KeyboardInterrupt) and current_screen_fd() is None:
                 raise
@@ -823,6 +837,7 @@ def create(
             raise typer.Exit(1) from error
         screen.close()
         if visual:
+            open_shell = _show_setup_ready(record)
             typer.echo(_setup_result(record))
             if open_shell:
                 raise typer.Exit(
@@ -837,6 +852,8 @@ def create(
                 show_allocation(record)
         else:
             _ready(record)
+        if terminal and not visual:
+            typer.echo(f"Link Signal with: {recovery_command(record, 'signal-link')}")
 
 
 _DOCKER_STATES = {"exited": "Stopped", "dead": "Dead", "missing": "Missing"}
@@ -932,11 +949,18 @@ def _script_target(
 
 
 def _access_choice(
-    record: MachineRecord, *, admin: bool, interactive: bool
+    record: MachineRecord,
+    *,
+    admin: bool,
+    interactive: bool,
+    check_running: Callable[[MachineRecord], str] | None,
 ) -> MachineChoice:
     try:
         state = observe_machine(record)
-        if interactive and record.backend == "hetzner" and state == "running":
+        if state == "running" and check_running:
+            if reason := check_running(record):
+                return MachineChoice(record, unavailable=reason)
+        elif interactive and record.backend == "hetzner" and state == "running":
             verify_hetzner_login(record, admin=admin)
     except GuestSSHIdentityError as error:
         return MachineChoice(
@@ -959,11 +983,14 @@ def access_choices(
     terminal: bool,
     eligible: Callable[[MachineRecord], bool],
     admin: bool = False,
+    check_running: Callable[[MachineRecord], str] | None = None,
 ) -> list[MachineChoice]:
     errors = []
     with waiting("Checking machine access…"):
         choices = [
-            _access_choice(record, admin=admin, interactive=terminal)
+            _access_choice(
+                record, admin=admin, interactive=terminal, check_running=check_running
+            )
             if eligible(record)
             else MachineChoice(
                 record, unavailable=f"Needs setup · {record.setup_detail}"
@@ -980,7 +1007,8 @@ def _choose_access(
     ctx: typer.Context,
     inventory: Inventory,
     *,
-    login: bool = False,
+    require_setup: bool = False,
+    check_running: Callable[[MachineRecord], str] | None = None,
     admin: bool = False,
     start: bool = False,
     picker: MachinePicker,
@@ -992,9 +1020,10 @@ def _choose_access(
             inventory,
             terminal=terminal,
             eligible=lambda record: (
-                record.shell_allowed and (not login or record.setup_complete)
+                record.shell_allowed and (not require_setup or record.setup_complete)
             ),
             admin=admin,
+            check_running=check_running,
         )
 
     choices = load()
@@ -1024,7 +1053,7 @@ def _choose_access(
     record = picker.pick(
         inventory,
         load,
-        allow_sole=True,
+        allow_sole=picker.selected_id is None,
         recheck=inventory.require_unchanged,
         initial=choices,
     )
@@ -1646,7 +1675,7 @@ def _pick_and_connect(
 ) -> int:
     while True:
         record = _choose_access(
-            ctx, inventory, login=login, admin=admin, start=start, picker=picker
+            ctx, inventory, require_setup=login, admin=admin, start=start, picker=picker
         )
         try:
             return _access(record, start=start, login=login, admin=admin)
@@ -1704,21 +1733,45 @@ def shell(
 @machine_app.command("signal-link", cls=HelpCommand)
 def signal_link(
     ctx: typer.Context,
-    selector: Selector,
+    selector: Selector = None,
     start: Annotated[
         bool, typer.Option("-s", "--start", help="Start a stopped machine.")
     ] = False,
 ) -> None:
     """Link the machine to Signal with the bot phone.
 
+    Omit the name or ID in a terminal to choose a machine.
     Scan the QR in your browser. If the page cannot open, ASB shows the
     same QR in your interactive terminal. The guest agent needs signal-cli
     with JSON-RPC support. Repeat the command to verify an existing ASB link.
     """
     with _report_error():
+        if selector is None and not _terminal():
+            raise typer.BadParameter("Provide a machine name or ID outside a terminal.")
         inventory = Inventory.discover(ctx.obj)
-        record, corrected = resolve_target(inventory, selector, "Link Signal")
-        _signal_link(record, start=start and not corrected)
+        if selector is not None:
+            record, corrected = resolve_target(inventory, selector, "Link Signal")
+            return _signal_link(record, start=start and not corrected)
+        from asb.signal_link import signal_unavailable
+
+        picker = MachinePicker(
+            "Link Signal",
+            "Link",
+            empty="No machine can link Signal. Check setup and signal-cli.",
+        )
+        while True:
+            record = _choose_access(
+                ctx,
+                inventory,
+                picker=picker,
+                require_setup=True,
+                check_running=signal_unavailable,
+            )
+            try:
+                return _signal_link(record, start=start)
+            except BackToMenu:
+                if picker.selected_id is None:
+                    raise
 
 
 def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
@@ -1957,6 +2010,9 @@ def _dashboard_action(
                 plan=False,
                 yes=False,
             )
+    if action == "signal-link":
+        _signal_link(record)
+        return None
     if action in ("shell", "admin", "login"):
         code = _access(
             record,
@@ -1992,7 +2048,7 @@ def _dashboard_action(
         visual = supports_interactive_screen()
         title = f"Setting up {record.backend.capitalize()} machine · {record.name}"
         try:
-            with interactive_screen() if visual else nullcontext() as fd:
+            with interactive_screen() if visual else nullcontext():
                 _set_resume_choices(record)
                 with setup_display(False, screen_title=title) as progress:
                     resumed = resume_machine(
@@ -2005,13 +2061,12 @@ def _dashboard_action(
                         raise ProvisionError(
                             resumed, "Guest readiness could not be verified."
                         )
-                open_shell = fd is not None and _show_setup_ready(resumed, fd)
         except ProvisionError as error:
             _show_setup_error(error, None, visual=visual)
             return None
         if not visual:
             return f"{resumed.name} is ready."
-        if not open_shell:
+        if not _show_setup_ready(resumed):
             return _setup_result(resumed)
         typer.echo(_setup_result(resumed))
         return _shell_result(_open_machine_shell(resumed, start=False, terminal=True))

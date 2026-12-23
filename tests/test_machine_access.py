@@ -283,7 +283,7 @@ def test_text_shell_discards_typeahead_and_restores_input_after_exit(ready_hetzn
         assert termios.tcgetattr(terminal.master) == mode
 
 
-@pytest.mark.parametrize("command", ["sh", "login", "rm"])
+@pytest.mark.parametrize("command", ["sh", "login", "signal-link", "rm"])
 def test_direct_escape_returns_to_filtered_target(status_inventory, command):
     asb, cloud, docker, other = status_inventory
     if command != "rm":

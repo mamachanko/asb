@@ -365,9 +365,11 @@ class Demo:
         openclaw_cli.connect_codex = lambda *a: (
             "Codex sign-in is disabled in this demo."
         )
+        openclaw_cli.connect_saved_signal = lambda record, session: ""
         openclaw_cli.show_ui = openclaw_cli.open_tui = unavailable
         openclaw_cli.guided_local_model = unavailable
         machine_cli.run_machine_command = unavailable
+        machine_cli._signal_link = unavailable
 
 
 def unavailable(*args, **kwargs):

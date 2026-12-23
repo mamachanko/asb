@@ -1757,7 +1757,10 @@ def test_text_setup_points_to_the_agent_shell_without_prompting(ready_hetzner):
     asb, _, guest, _ = ready_hetzner
     with asb.dashboard("create", "--resume", "sandbox", term="dumb") as terminal:
         transcript = terminal.wait_for(
-            "Agent environment ready", f"shell {recovery_id(guest.parent)}"
+            "Agent environment ready",
+            f"shell {recovery_id(guest.parent)}",
+            "Link Signal",
+            f"signal-link {recovery_id(guest.parent)}",
         )
         assert "Server ID" not in transcript
         assert "OpenTofu" not in transcript
