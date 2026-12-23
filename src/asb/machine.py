@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289"
 HETZNER_IMAGE = "ubuntu-24.04"
-CODEX_VERSION = "0.172.0"
+CODEX_VERSION = "0.180.0"
 LEGACY_BASELINE = "ubuntu24-operator-v1"
 BASELINE = "ubuntu24-agent-v2"
 HETZNER_BASELINE = "ubuntu24-hetzner-agent-v1"

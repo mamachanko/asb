@@ -62,14 +62,14 @@ _ASSETS = {
     ),
     "codex": (
         # renovate: datasource=github-releases depName=openai/codex
-        "0.172.0",
-        "openai/codex/releases/download/rust-v0.172.0/codex-package-{arch}"
+        "0.180.0",
+        "openai/codex/releases/download/rust-v0.180.0/codex-package-{arch}"
         "-unknown-linux-musl.tar.gz",
         "bin/codex",
         ("x86_64", "aarch64"),
         (
-            "63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991",
-            "faf17b8071927f33346a805dc8cb45de4e08c0d75cf0e5e68cecddca28b8861e",
+            "2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2",
+            "bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8",
         ),
     ),
 }
