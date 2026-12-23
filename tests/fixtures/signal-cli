@@ -33,6 +33,8 @@ for line in sys.stdin:
     call = json.loads(line)
     assert call["jsonrpc"] == "2.0"
     if call["method"] == "version":
+        if (home / "slow-verification").exists():
+            time.sleep(1.3)
         result = {"version": version}
     elif call["method"] == "listAccounts":
         result = [account] if device.exists() else []

@@ -1871,7 +1871,7 @@ def signal_link(
 def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
     from asb.signal_browser import CANCELLED
     from asb.signal_channel import connect_signal
-    from asb.signal_cli import link_interactively, qr_presentation
+    from asb.signal_cli import link_interactively
     from asb.signal_link import signal_session
 
     _check_reboot(record)
@@ -1881,17 +1881,17 @@ def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
         )
     start = _authorize_start(record, command="signal-link", start=start)
     with Inventory(record.root).locked_record(record, "link Signal on") as current:
-        session = signal_session(current, start=start)
+        with waiting(f"Connecting to {current.name}…"):
+            session = signal_session(current, start=start)
         try:
-            with qr_presentation(current.name) as show_qr:
-                link = link_interactively(
-                    current, session, show_qr if _terminal() else None
-                )
+            link = link_interactively(current, session, _terminal())
         except KeyboardInterrupt:
             typer.echo(CANCELLED)
             return
         typer.echo(f"Signal device linked: {link.device_name}")
-        typer.echo(connect_signal(current, session, link), err=True)
+        with waiting("Connecting the Signal channel…"):
+            message = connect_signal(current, session, link)
+        typer.echo(message, err=True)
 
 
 @machine_app.command("codex-login", cls=HelpCommand)

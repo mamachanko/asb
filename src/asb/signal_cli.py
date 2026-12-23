@@ -1,25 +1,44 @@
 """Present a Signal QR in a local browser or interactive terminal."""
 
+import select
 from contextlib import ExitStack, contextmanager, suppress
 
 import qrcode
 import typer
+from rich.console import Console
+from rich.text import Text
 
 from asb.machine import MachineError
 from asb.signal_browser import signal_page
 from asb.signal_link import SignalDeviceLimit, link_signal
-from asb.terminal_ui import output_size
+from asb.terminal_ui import draw_frame, interactive_screen, output_size, read_event
+from asb.waiting import waiting
 
 
 @contextmanager
-def qr_presentation(name: str):
+def qr_presentation(name: str, stop):
     with ExitStack() as stack:
         refresh = None
         first = True
+        pending = None
+
+        def on_idle():
+            nonlocal pending
+            if pending is None:
+                return
+            fd, device, rows = pending
+            if select.select([fd], [], [], 0)[0] and read_event(fd) == "cancel":
+                raise KeyboardInterrupt
+            if len(rows) <= output_size().columns:
+                stack.close()
+                pending = None
+                show_qr(device, rows)
 
         def present(device: str, uri: str) -> None:
-            nonlocal first, refresh
+            nonlocal first, refresh, pending
             if first:
+                if stop:
+                    stop()
                 first = False
                 with suppress(OSError):
                     refresh = stack.enter_context(signal_page(name, device, uri))
@@ -36,17 +55,30 @@ def qr_presentation(name: str):
                 refresh(uri)
                 typer.echo("QR refreshed in your browser.")
             else:
-                show_qr(device, uri)
+                stack.close()
+                pending = None
+                code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L)
+                code.add_data(uri)
+                rows = code.get_matrix()
+                size = output_size()
+                if len(rows) <= size.columns:
+                    show_qr(device, rows)
+                    return
+                fd = stack.enter_context(interactive_screen())
+                pending = fd, device, rows
+                draw_frame(
+                    Console(),
+                    [
+                        Text(f"Resize to {len(rows)} columns for QR"),
+                        Text("[Esc] Cancel"),
+                    ],
+                    size,
+                )
 
-        yield present
+        yield present, on_idle
 
 
-def show_qr(device_name: str, uri: str) -> None:
-    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L)
-    code.add_data(uri)
-    rows = code.get_matrix()
-    if len(rows) > output_size().columns:
-        raise MachineError("Widen the terminal to show the Signal QR code.")
+def show_qr(device_name: str, rows: list[list[bool]]) -> None:
     typer.echo(f"Device: {device_name}")
     typer.echo(
         "Use the bot phone. This device can send and receive messages as the bot."
@@ -59,12 +91,18 @@ def show_qr(device_name: str, uri: str) -> None:
     typer.echo("Waiting for approval. Ctrl+C cancels.")
 
 
-def link_interactively(record, session, show_qr):
+def link_interactively(record, session, interactive):
     while True:
         try:
-            return link_signal(record, session, show_qr)
+            with (
+                waiting("Checking the Signal device…") as stop,
+                qr_presentation(record.name, stop) as (show_qr, on_idle),
+            ):
+                return link_signal(
+                    record, session, show_qr if interactive else None, on_idle
+                )
         except SignalDeviceLimit as error:
-            if not show_qr:
+            if not interactive:
                 raise
             typer.echo(str(error))
             if not typer.confirm("Retry Signal linking?", default=False):

@@ -62,6 +62,23 @@ def test_gateway_recovery_connects_signal_without_another_scan(signal_machine):
     assert "█" not in output and "\x1b" not in output
 
 
+def test_slow_steps_show_progress_until_scan_and_channel_result(signal_machine):
+    home, asb, install, _ = signal_machine
+    asb.environment.pop("CI", None)
+    install()
+    (home / "slow-verification").touch()
+    (home / "signal-starting").touch()
+    with asb.dashboard("signal-link", "sandbox", height=45) as terminal:
+        output = terminal.wait_for("Signal channel connected", timeout=10)
+        before, after = output.split("Scan the QR below.")
+        assert "Checking the Signal device" in before and "0:01" in before
+        assert "Checking the Signal device" not in after
+        assert "Connecting the Signal channel" in after
+        assert terminal.process.wait(timeout=5) == 0
+    code, stdout, stderr = asb("signal-link", "sandbox")
+    assert code == 0 and "\x1b" not in stdout + stderr
+
+
 def test_link_without_openclaw_defers_channel(signal_machine):
     home, _, _, link = signal_machine
     assert "Install OpenClaw" in link()
