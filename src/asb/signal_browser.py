@@ -78,7 +78,7 @@ def _launch(url: str) -> bool:
 
 
 @contextmanager
-def signal_page(name: str, device: str, uri: str):
+def signal_page(name: str, device: str, uri: str, requested: threading.Event):
     nonce = secrets.token_urlsafe(24)
     path = "/" + secrets.token_urlsafe(24) + "/"
     content = _scan(uri)
@@ -106,6 +106,7 @@ def signal_page(name: str, device: str, uri: str):
             ):
                 self.send_error(404)
                 return
+            requested.set()
             self.send_response(200)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")

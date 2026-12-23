@@ -121,13 +121,14 @@ def test_signal_link_help_explains_browser_and_fallback(subprocess_cloud):
     assert "browser" in output and "terminal" in output
 
 
-def test_failed_browser_launch_reuses_pending_scan(browser):
+@pytest.mark.parametrize("width", [32, 96])
+def test_failed_browser_launch_reuses_pending_scan(browser, width):
     import time
 
     asb, home = browser
     fail = home / "fail-launch"
     fail.touch()
-    with asb.dashboard("signal-link", "sandbox", height=45) as terminal:
+    with asb.dashboard("signal-link", "sandbox", width=width, height=45) as terminal:
         for _ in range(120):
             if (home / "before-launch-failure").exists():
                 break
@@ -139,11 +140,19 @@ def test_failed_browser_launch_reuses_pending_scan(browser):
             fail.unlink()
             result = updates.read().decode()
             assert "linked" not in result and "terminal" in result
-        output = terminal.wait_for("Could not open", "Ctrl+C", "█")
-        assert "browser-secret" not in output and decode_qr(output) == initial
-        terminal.process.send_signal(signal.SIGINT)
+        if width == 32:
+            terminal.wait_for("Could not open", "Resize", "Esc")
+            terminal.send(b"\x1b")
+        else:
+            output = terminal.wait_for("Could not open", "Ctrl+C", "█")
+            assert "browser-secret" not in output and decode_qr(output) == initial
+            terminal.process.send_signal(signal.SIGINT)
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
+    # The browser already received the QR, even if the terminal never fit it.
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for("cannot verify", "Linked devices")
+        assert "█" not in output and terminal.process.wait(timeout=5) == 1
 
 
 @pytest.mark.parametrize("expire", [False, True])
@@ -184,6 +193,11 @@ def test_narrow_terminal_allows_cancellation_while_waiting_for_resize(browser):
         terminal.wait_for("Cancelled.")
         assert terminal.process.wait(timeout=5) == 0
     assert not (home / "phone-device").exists()
+    (home / "defer-scan").unlink()
+    with asb.dashboard("signal-link", "sandbox", height=45) as terminal:
+        output = terminal.wait_for("█", "Signal device linked", timeout=5)
+        assert terminal.process.wait(timeout=5) == 0
+    assert (home / "phone-device").read_text() in output
 
 
 def test_unverified_guest_and_scripted_link_do_not_open_a_browser(browser):

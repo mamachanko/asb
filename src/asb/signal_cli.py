@@ -2,6 +2,7 @@
 
 import select
 from contextlib import ExitStack, contextmanager, suppress
+from threading import Event
 
 import qrcode
 import typer
@@ -21,6 +22,11 @@ def qr_presentation(name: str, stop):
         refresh = None
         first = True
         pending = None
+        requested = Event()
+
+        def undisplayed():
+            # A failed opener may still have fetched the page before exiting.
+            return pending is not None and not requested.is_set()
 
         def on_idle():
             nonlocal pending
@@ -41,7 +47,9 @@ def qr_presentation(name: str, stop):
                     stop()
                 first = False
                 with suppress(OSError):
-                    refresh = stack.enter_context(signal_page(name, device, uri))
+                    refresh = stack.enter_context(
+                        signal_page(name, device, uri, requested)
+                    )
                 if refresh:
                     typer.echo(f"Device: {device}")
                     typer.echo(
@@ -75,7 +83,7 @@ def qr_presentation(name: str, stop):
                     size,
                 )
 
-        yield present, on_idle
+        yield present, on_idle, undisplayed
 
 
 def show_qr(device_name: str, rows: list[list[bool]]) -> None:
@@ -96,10 +104,14 @@ def link_interactively(record, session, interactive):
         try:
             with (
                 waiting("Checking the Signal device…") as stop,
-                qr_presentation(record.name, stop) as (show_qr, on_idle),
+                qr_presentation(record.name, stop) as (show_qr, on_idle, undisplayed),
             ):
                 return link_signal(
-                    record, session, show_qr if interactive else None, on_idle
+                    record,
+                    session,
+                    show_qr if interactive else None,
+                    on_idle,
+                    undisplayed,
                 )
         except SignalDeviceLimit as error:
             if not interactive:

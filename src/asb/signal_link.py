@@ -168,6 +168,7 @@ def link_signal(
     session: DockerGuest | GuestSSH,
     show_qr: Callable[[str, str], None] | None,
     on_idle: Callable[[], None] | None = None,
+    undisplayed: Callable[[], bool] | None = None,
 ) -> SignalLink:
     attempt = uuid.uuid4().hex
     saved = read_link(record)
@@ -212,7 +213,13 @@ def link_signal(
     def run(args, env):
         nonlocal outcome
         result = stream_command(
-            args, event, timeout=240, env=env, stdin=subprocess.PIPE, on_idle=on_idle
+            args,
+            event,
+            timeout=240,
+            env=env,
+            stdin=subprocess.PIPE,
+            on_idle=on_idle,
+            on_interrupt=lambda: b"x" if undisplayed and undisplayed() else b"",
         )
         outcome = result.stdout.strip().split("\n")[-1]
         return result.returncode
