@@ -269,6 +269,10 @@ else:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
+    elif command.endswith("signal-cli --version"):
+        assert role == "agent" and "-T" in sys.argv
+        os.environ.update(HOME=str(fixture), PATH="/usr/bin:/bin")
+        os.execv("/bin/sh", ["sh", "-c", command])
     elif "signal-setup" in command:
         assert role == "agent" and "-T" in sys.argv
         _, _, program, *args = shlex.split(command.removeprefix("exec "))

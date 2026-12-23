@@ -7,6 +7,10 @@ import sys
 import time
 from pathlib import Path
 
+if sys.argv[1:] == ["--version"]:
+    print("signal-cli 0.14.11")
+    sys.exit(0)
+
 assert sys.argv[1:] == ["jsonRpc", "--receive-mode=manual"]
 home = Path.home()
 account = {"number": "+12025550123", "aci": "11111111-2222-4333-8444-555555555555"}
