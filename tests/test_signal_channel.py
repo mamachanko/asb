@@ -18,8 +18,9 @@ def signal_machine(ready_hetzner):
 
     def link():
         with asb.dashboard("signal-link", "sandbox", height=45) as terminal:
-            terminal.wait_for("Signal device linked", "Signal channel", timeout=10)
+            terminal.wait_for("Signal device linked", timeout=10)
             assert terminal.process.wait(timeout=10) == 0
+            terminal.drain()
             return terminal.output.decode()
 
     def install(*, resume=False, fail=False):
