@@ -146,6 +146,46 @@ def test_failed_browser_launch_reuses_pending_scan(browser):
         assert terminal.process.wait(timeout=5) == 0
 
 
+@pytest.mark.parametrize("expire", [False, True])
+def test_narrow_terminal_waits_for_current_code_after_browser_failure(browser, expire):
+    import termios
+
+    asb, home = browser
+    asb.environment["BROWSER"] = "/usr/bin/false %s"
+    pause = home / "defer-scan"
+    with asb.dashboard("signal-link", "sandbox", width=32, height=45) as terminal:
+        terminal.wait_for("Could not open", "Resize", "Esc", timeout=4)
+        if expire:
+            (home / "expire-scan").touch()
+            (home / "defer-refresh").touch()
+            start = len(terminal.output)
+            pause.unlink()
+            pause = home / "defer-refresh"
+            terminal.wait_for("Resize", "Esc", from_byte=start, timeout=4)
+        termios.tcsetwinsize(terminal.master, (45, 96))
+        output = terminal.wait_for("Ctrl+C", "█")
+        expected = "refreshed-bot" if expire else "simulated-bot"
+        assert (
+            decode_qr(output)
+            == f"sgnl://linkdevice?uuid={expected}&pub_key=mock-secret"
+        )
+        pause.unlink()
+        terminal.wait_for("Signal device linked")
+        assert terminal.process.wait(timeout=5) == 0
+    assert (home / "phone-device").read_text() in output
+
+
+def test_narrow_terminal_allows_cancellation_while_waiting_for_resize(browser):
+    asb, home = browser
+    asb.environment["BROWSER"] = "/usr/bin/false %s"
+    with asb.dashboard("signal-link", "sandbox", width=32) as terminal:
+        terminal.wait_for("Resize", "Esc")
+        terminal.send(b"\x1b")
+        terminal.wait_for("Cancelled.")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (home / "phone-device").exists()
+
+
 def test_unverified_guest_and_scripted_link_do_not_open_a_browser(browser):
     asb, home = browser
     code, stdout, stderr = asb("signal-link", "sandbox")

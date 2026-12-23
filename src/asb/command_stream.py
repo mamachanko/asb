@@ -17,6 +17,7 @@ def stream_command(
     env: Mapping[str, str] | None = None,
     cwd: Path | None = None,
     stdin: int | None = None,
+    on_idle: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     deadline = time.monotonic() + timeout
     with (
@@ -41,7 +42,10 @@ def stream_command(
                     raise subprocess.TimeoutExpired(args[0], timeout)
                 if process.stdin:
                     remaining = min(remaining, 0.25)
-                for key, _ in streams.select(remaining):
+                ready = streams.select(remaining)
+                if not ready and on_idle:
+                    on_idle()
+                for key, _ in ready:
                     chunk = os.read(key.fd, 8192)
                     captured[key.fileobj].extend(chunk)
                     pending = key.data
