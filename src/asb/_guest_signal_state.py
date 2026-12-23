@@ -10,16 +10,28 @@ DATA = Path(os.getenv("XDG_DATA_HOME") or HOME / ".local/share") / "signal-cli/d
 RECEIPT = HOME / ".local/state/asb/signal.json"
 
 
-def account_files():
+def account_entries():
     try:
         return json.loads((DATA / "accounts.json").read_text())["accounts"]
     except FileNotFoundError:
-        return []
+        return None
+
+
+def has_account_data():
+    entries = account_entries()
+    if entries is not None:
+        return entries != []
+    # Without an index signal-cli imports legacy phone-number files on startup.
+    # Treat any unindexed file as ambiguous rather than guessing its format.
+    try:
+        return any(path.is_file() for path in DATA.iterdir())
+    except FileNotFoundError:
+        return False
 
 
 def account_state():
-    entries = account_files()
-    if len(entries) != 1:
+    entries = account_entries()
+    if not entries or len(entries) != 1:
         return None
     entry = entries[0]
     if not re.fullmatch("[0-9]+", entry["path"]):

@@ -41,13 +41,17 @@ def test_old_signal_cli_is_rejected_before_phone_approval(ready_hetzner):
     assert not (home / ".asb/signal").exists()
 
 
-def test_manual_profile_is_not_opened_by_the_client(ready_hetzner):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_manual_profile_is_not_opened_by_the_client(ready_hetzner, legacy):
     asb, cloud, _, machine_id = ready_hetzner
     home = cloud.parent
     install_signal_cli(home)
     data = home / ".local/share/signal-cli/data"
     data.mkdir(parents=True)
-    (data / "accounts.json").write_text('{"accounts":[{"path":"100001"}]}')
+    if legacy:
+        (data / "+12025550123").write_text('{"registered":true}')
+    else:
+        (data / "accounts.json").write_text('{"accounts":[{"path":"100001"}]}')
     code, stdout, stderr = asb("signal-link", machine_id)
     assert code == 1 and not stdout and "existing Signal account" in stderr
     assert not (home / "opened-profile").exists()
