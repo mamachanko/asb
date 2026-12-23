@@ -10,6 +10,15 @@ home = Path.home()
 unit = home / ".config/systemd/user/openclaw-gateway.service"
 
 
+def start_signal():
+    process = home / "proc/678"
+    process.mkdir(exist_ok=True)
+    (process / "cgroup").write_text("0::/gateway")
+    (process / "cmdline").write_bytes(
+        b"signal-cli\0-a\0+12025550123\0daemon\0--http\x00127.0.0.1:8080\0--no-receive-stdout\0"
+    )
+
+
 def signal_setup(args):
     import json
 
@@ -42,6 +51,12 @@ def signal_setup(args):
         assert plugin.read_text() == "disabled"
         plugin.write_text("enabled")
         return ""
+    if args[:4] == ["gateway", "call", "channels.start", "--params"]:
+        assert json.loads(args[4]) == {"channel": "signal", "accountId": "default"}
+        assert not (home / "proc/678").exists()
+        assert not (home / "failed-signal-start").exists()
+        start_signal()
+        return '{"started":true}'
     if args == ["channels", "status", "--channel", "signal", "--probe", "--json"]:
         assert plugin.read_text() == "enabled"
         if (home / "signal-starting").exists():
@@ -49,20 +64,19 @@ def signal_setup(args):
             return '{"channelAccounts": {}}'
         if (home / "disconnected-signal").exists():
             time.monotonic = lambda: 10**12
-        process = home / "proc/678"
-        process.mkdir(exist_ok=True)
-        (process / "cgroup").write_text("0::/gateway")
-        (process / "cmdline").write_bytes(
-            b"signal-cli\0-a\0+12025550123\0daemon\0--http\x00127.0.0.1:8080\0--no-receive-stdout\0"
-        )
+        running = (home / "proc/678").exists()
+        if not running:
+            time.monotonic = lambda: 10**12
         row = dict(
             accountId="default",
             enabled=True,
             configured=True,
-            running=True,
-            connected=not (home / "disconnected-signal").exists(),
+            running=running,
+            restartPending=False,
+            lastError=None if running else "failed startup",
+            connected=running and not (home / "disconnected-signal").exists(),
             baseUrl="http://127.0.0.1:8080",
-            probe={"ok": True},
+            probe={"ok": running},
         )
         return json.dumps({"channelAccounts": {"signal": [row]}})
     raise AssertionError(args)
@@ -253,8 +267,18 @@ def simulate(args, **options):
     if Path(command).name == "openclaw":
         import sys
 
-        if sys.argv[1] == "signal-channel" and args[0] in ("plugins", "channels"):
-            return signal_setup(args)
+        if sys.argv[1] == "signal-channel":
+            if args[0] in ("plugins", "channels") or args[:3] == [
+                "gateway",
+                "call",
+                "channels.start",
+            ]:
+                return signal_setup(args)
+            if (
+                args == ["config", "validate"]
+                and not (home / "failed-signal-start").exists()
+            ):
+                start_signal()
         if (
             args[:2] in (["models", "status"], ["config", "set"])
             or args[0] == "plugins"
