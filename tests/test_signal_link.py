@@ -21,6 +21,37 @@ def install_signal_cli(home):
     binary.chmod(0o700)
 
 
+def test_old_signal_cli_is_rejected_before_phone_approval(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "old-version").touch()
+    with asb.dashboard("signal-link", machine_id) as terminal:
+        output = terminal.wait_for("signal-cli", "0.14.11", timeout=4)
+        assert terminal.process.wait(timeout=5) == 1
+        assert "█" not in output
+    with asb.dashboard("signal-link") as terminal:
+        terminal.wait_for("No machine", "signal-cli", frame=True)
+        terminal.send(b"A")
+        terminal.wait_for("sandbox", "0.14.11", frame=True)
+        terminal.send(b"\x1b")
+        assert terminal.process.wait(timeout=5) == 0
+    assert not (home / "phone-device").exists()
+    assert not (home / ".asb/signal").exists()
+
+
+def test_manual_profile_is_not_opened_by_the_client(ready_hetzner):
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    data = home / ".local/share/signal-cli/data"
+    data.mkdir(parents=True)
+    (data / "accounts.json").write_text('{"accounts":[{"path":"100001"}]}')
+    code, stdout, stderr = asb("signal-link", machine_id)
+    assert code == 1 and not stdout and "existing Signal account" in stderr
+    assert not (home / "opened-profile").exists()
+
+
 def test_manual_signal_account_is_left_alone(ready_hetzner):
     asb, cloud, _, machine_id = ready_hetzner
     install_signal_cli(cloud.parent)
@@ -199,6 +230,33 @@ def test_late_approval_after_disconnect_resumes_without_another_scan(ready_hetzn
     name = (home / "phone-device").read_text()
     assert name in output and name in stdout and "█" not in stdout
     assert "mock-secret" not in stdout + stderr
+
+
+def test_disconnect_during_initial_sync_recovers_approved_device(ready_hetzner):
+    import time
+
+    asb, cloud, _, machine_id = ready_hetzner
+    home = cloud.parent
+    install_signal_cli(home)
+    (home / "slow-sync").touch()
+    with asb.dashboard("signal-link", "sandbox") as terminal:
+        output = terminal.wait_for("Ctrl+C", "█")
+        profile = home / ".local/share/signal-cli/data/100001"
+        for _ in range(50):
+            if profile.exists():
+                break
+            time.sleep(0.02)
+        assert profile.exists()
+        terminal.process.kill()
+        terminal.process.wait(timeout=5)
+    for _ in range(10):
+        code, stdout, stderr = asb("signal-link", machine_id)
+        if "still running" not in stderr:
+            break
+        time.sleep(0.3)
+    assert code == 0, stderr
+    name = (home / "phone-device").read_text()
+    assert name in output and name in stdout and "█" not in stdout
 
 
 def test_disconnect_after_approval_identifies_device_and_recovers(ready_hetzner):

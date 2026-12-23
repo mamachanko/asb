@@ -177,6 +177,19 @@ def test_retry_verifies_managed_daemon_even_if_only_the_probe_passed(signal_mach
     assert "Signal channel connected" not in stderr
 
 
+@pytest.mark.parametrize("managed", [False, True])
+def test_malformed_live_device_cannot_verify_link(signal_machine, managed):
+    home, asb, install, link = signal_machine
+    if managed:
+        install()
+    link()
+    label = (home / "phone-device").read_text()
+    (home / "malformed-id").touch()
+    code, stdout, stderr = asb("signal-link", "sandbox")
+    assert code == 1 and not stdout and label in stderr
+    assert "cannot verify" in stderr and "Signal channel connected" not in stderr
+
+
 def test_install_skips_manual_account_without_requesting_qr(signal_machine):
     home, _, install, _ = signal_machine
     data = home / ".local/share/signal-cli/data"
