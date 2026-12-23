@@ -21,7 +21,7 @@ def signal_machine(ready_hetzner):
             assert terminal.process.wait(timeout=10) == 0
             return terminal.output.decode()
 
-    def install():
+    def install(*, resume=False, fail=False):
         result = subprocess.run(
             [
                 sys.executable,
@@ -30,8 +30,7 @@ def signal_machine(ready_hetzner):
                 "oc",
                 "install",
                 machine_id,
-                "--version",
-                "2026.12.17",
+                *(["--resume"] if resume else ["--version", "2026.12.17"]),
             ],
             cwd=home,
             env=asb.environment,
@@ -39,12 +38,28 @@ def signal_machine(ready_hetzner):
             text=True,
             timeout=20,
         )
+        if fail:
+            assert result.returncode == 1 and "exited with 7" in result.stderr
+            return result.stderr
         assert result.returncode == 0, result.stderr
         assert "OpenClaw gateway is ready" in result.stdout
         assert len(result.stdout.splitlines()) == 1
         return result.stderr
 
     return home, asb, install, link
+
+
+def test_gateway_recovery_connects_signal_without_another_scan(signal_machine):
+    home, _, install, link = signal_machine
+    link()
+    label = (home / "phone-device").read_text()
+    failure = home / "fail-start"
+    failure.touch()
+    install(fail=True)
+    failure.unlink()
+    output = install(resume=True)
+    assert label in output and "Signal channel connected" in output
+    assert "█" not in output and "\x1b" not in output
 
 
 def test_link_without_openclaw_defers_channel(signal_machine):
