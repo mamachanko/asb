@@ -56,6 +56,18 @@ The tools and shell configuration that ASB provides to the agent account on a He
 
 The login that lets the agent account on a **Machine** use Codex. OpenClaw can reuse this login when it shares the account’s Codex settings and conversations.
 
+**Signal bot account**
+
+The dedicated Signal identity that the operator messages from their personal account to reach an agent.
+
+**Linked Signal device**
+
+A Signal client authorized by the primary phone to send and receive messages as the **Signal bot account**. Several clients can run on one computer, each with its own device identity.
+
+**Signal channel**
+
+The connection through which OpenClaw exchanges messages using a **Linked Signal device**. A **Machine** can have a connected channel even when OpenClaw’s access rules prevent a particular sender from reaching the agent.
+
 **Host verification**
 
 The check that a returning server presents the identity remembered for this **Machine**. It is separate from checking who may sign in.
