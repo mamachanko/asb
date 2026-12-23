@@ -12,7 +12,11 @@ asb m signal-link sandbox
 asb machine --project ./project signal-link MACHINE_ID
 ```
 
-Check the proposed device name. On the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**, scan the terminal QR and approve. A linked device can send and receive messages as the bot. Keep the QR private and press **Ctrl+C** to cancel. Machine setup stays complete.
+If a new link is needed, ASB opens a temporary page in your local browser. Check the machine and proposed device name. A linked device can send and receive messages as the bot. On the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**, scan the QR and approve. If the browser cannot open, ASB shows the same QR in your terminal. Keep the page and terminal scrollback private.
+
+ASB renders the QR on your computer. The page listens only on loopback and asks the browser to avoid caching. Leave the command running while you scan. An expired code refreshes in place once ASB has checked that the previous scan did not complete. The page replaces the QR with the result and the listener closes. Return to the terminal to continue.
+
+Press **Ctrl+C** in the terminal to cancel. Closing the tab alone leaves the command running. If you already scanned, check **Linked devices** on the phone before trying again. Machine setup stays complete.
 
 The phone stays registered. Device credentials stay on the guest. ASB saves a device label, attempt ID and account identifier in the project inventory. Repeating the command verifies the same link without a scan. If ASB cannot verify an existing account, it leaves the account and OpenClaw alone. The device works independently of OpenClaw.
 
@@ -24,8 +28,6 @@ The phone stays registered. Device credentials stay on the guest. ASB saves a de
 2. ASB [checks for an existing link](#existing-links). If a new link is needed, it opens a temporary page in your local browser showing the machine name, the device name that will appear on the phone and a QR code. Use the bot phone. A linked device can send and receive messages as the bot.
 3. On that phone, open **Signal → Settings → Linked devices → Link a new device**, scan and approve. Skip history transfer if offered. The phone stays registered. See [Signal’s linking guide](https://support.signal.org/hc/en-us/articles/360007320551-Linked-Devices).
 4. The page replaces the QR with the result. ASB reports the device link and OpenClaw channel separately. If OpenClaw is absent, the link is ready for installation later. There is no URI or code to copy.
-
-The browser keeps the QR out of terminal scrollback and avoids sizing problems. Render it locally without an external QR service. Keep the payload out of URLs, logs and persistent storage. Prevent caching and end the local session on completion or cancellation. Offer a terminal QR when a browser is unavailable. Use the same pending link in either view.
 
 ## What ASB connects
 

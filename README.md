@@ -225,7 +225,7 @@ If your scripts used `asb openclaw status`, switch to `asb machine status sandbo
 
 ## Link a machine to Signal
 
-Run `asb machine signal-link sandbox` or `asb m signal-link MACHINE_ID` in a private terminal. With the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**. Scan the QR and approve the device name. That machine can now send and receive messages as the bot.
+Run `asb machine signal-link sandbox` or `asb m signal-link MACHINE_ID` in a private terminal. ASB opens a temporary QR page in your browser. If it cannot open the page, the same QR appears in the terminal. With the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**. Scan the QR and approve the device name. That machine can now send and receive messages as the bot.
 
 The guest agent needs a working `signal-cli` with JSON-RPC support. New Hetzner machines include it. ASB verifies the [device association](docs/signal-linking.md) on subsequent runs and leaves manual links alone. Add `--start` to authorize startup of a stopped machine.
 

@@ -133,6 +133,7 @@ def subprocess_cloud(tmp_path, catalog):
     env = {
         **os.environ,
         "ASB_HETZNER_FIXTURE": str(tmp_path),
+        "BROWSER": "/usr/bin/false %s",
         "ASB_REAL_SSH": ssh,
         "PYTHONPATH": os.pathsep.join((str(fixture_files), str(Path(__file__).parent))),
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
