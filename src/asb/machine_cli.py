@@ -1168,7 +1168,7 @@ def _apply_deletion(
 
 
 def _signal_reminder(
-    inventory: Inventory, target: QualifiedMachineID, name: str | None = None
+    inventory: Inventory, target: QualifiedMachineID | str, name: str | None = None
 ) -> str:
     try:
         link = saved_link(inventory.root, target, name)
@@ -1383,12 +1383,8 @@ def _delete(
             typer.echo(
                 f"ASB machine {selector} is already absent from {inventory_path}."
             )
-            if not plan and (inventory_path / "signal").is_dir():
-                target = QualifiedMachineID.parse(selector) or QualifiedMachineID(
-                    inventory.identity(), selector
-                )
-                if reminder := _signal_reminder(inventory, target):
-                    typer.echo(reminder.lstrip())
+            if not plan and (reminder := _signal_reminder(inventory, selector)):
+                typer.echo(reminder.lstrip())
             return
         result = _review_deletion(
             inventory,
@@ -1810,6 +1806,17 @@ def signal_cleanup(ctx: typer.Context) -> None:
             if choice is None:
                 return
             reminders = [reminders[choice]]
+        elif _terminal():
+            for index, link in enumerate(reminders, 1):
+                typer.echo(f"  {index}. {link.device_name}")
+            typer.echo("  0. Cancel")
+            while True:
+                answer = typer.prompt("Signal device", type=int)
+                if answer == 0:
+                    return
+                if 1 <= answer <= len(reminders):
+                    reminders = [reminders[answer - 1]]
+                    break
         for link in reminders:
             typer.echo(QualifiedMachineID(link.inventory_id, link.machine_id))
             typer.echo(_removal_steps(link))
@@ -1872,7 +1879,7 @@ def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
     from asb.signal_browser import CANCELLED
     from asb.signal_channel import connect_signal
     from asb.signal_cli import link_interactively
-    from asb.signal_link import signal_session
+    from asb.signal_link import SignalRetry, signal_session
 
     _check_reboot(record)
     if not record.setup_complete or not record.shell_allowed:
@@ -1885,12 +1892,18 @@ def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
             session = signal_session(current, start=start)
         try:
             link = link_interactively(current, session, _terminal())
+        except SignalRetry as error:
+            raise MachineError(
+                f"{error}\nRetry: {recovery_command(current, 'signal-link')}"
+            ) from error
         except KeyboardInterrupt:
             typer.echo(CANCELLED)
             return
         typer.echo(f"Signal device linked: {link.device_name}")
         with waiting("Connecting the Signal channel…"):
-            message = connect_signal(current, session, link)
+            message = connect_signal(
+                current, session, link, retry=recovery_command(current, "signal-link")
+            )
         typer.echo(message, err=True)
 
 

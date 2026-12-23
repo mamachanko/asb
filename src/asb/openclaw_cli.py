@@ -690,7 +690,9 @@ def _install_on(
                 )
                 progress.complete("Checked Codex setup")
             progress.step("Checking the Signal channel")
-            signal = connect_saved_signal(record, session)
+            signal = connect_saved_signal(
+                record, session, retry=recovery_command(record, "signal-link")
+            )
             progress.complete("Checked the Signal channel")
             messages = "\n".join(filter(None, (message, signal)))
             if messages:
