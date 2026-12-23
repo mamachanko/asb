@@ -158,6 +158,20 @@ def test_retry_enables_plugin_after_partial_install_without_relinking(signal_mac
     assert (home / "signal-plugin").read_text() == "enabled"
 
 
+def test_retry_starts_failed_managed_channel_without_relinking(signal_machine):
+    home, asb, install, link = signal_machine
+    install()
+    failure = home / "failed-signal-start"
+    failure.touch()
+    assert "Signal channel not verified" in link()
+    label = (home / "phone-device").read_text()
+    failure.unlink()
+    code, stdout, stderr = asb("signal-link", "sandbox")
+    assert code == 0 and label in stdout and "█" not in stdout
+    assert "Signal channel connected" in stderr
+    assert (home / "signal-plugin").read_text() == "enabled"
+
+
 def test_retry_verifies_managed_daemon_even_if_only_the_probe_passed(signal_machine):
     home, asb, install, link = signal_machine
     install()

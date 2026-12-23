@@ -144,7 +144,7 @@ def managed_account(link):
     return {"number": number, "aci": link["account_id"]}
 
 
-def connected(workload):
+def channel_status(workload):
     report = json.loads(
         gateway._run(
             workload.launcher,
@@ -158,18 +158,16 @@ def connected(workload):
         )
     )
     rows = report.get("channelAccounts", {}).get("signal", [])
-    if len(rows) != 1:
-        return False
-    row = rows[0]
-    return (
-        row["accountId"] == "default"
-        and row["baseUrl"] == "http://127.0.0.1:8080"
-        and all(
-            row.get(field) is True
-            for field in ("configured", "enabled", "running", "connected")
-        )
-        and row["probe"]["ok"] is True
-    )
+    if len(rows) == 1:
+        row = rows[0]
+        if (
+            row["accountId"] == "default"
+            and row["baseUrl"] == "http://127.0.0.1:8080"
+            and row.get("enabled") is True
+            and row.get("configured") is True
+        ):
+            return row
+    return {}
 
 
 def connect(workload, link):
@@ -230,9 +228,34 @@ def connect(workload, link):
         # OpenClaw reloads the file asynchronously. A daemon probe can pass
         # while the channel is still waiting for its event stream.
         deadline = time.monotonic() + 35
+        can_start = after == before
         while True:
-            if connected(workload) and daemon_running(workload, settings["account"]):
+            row = channel_status(workload)
+            if (
+                row.get("running") is True
+                and row.get("connected") is True
+                and row["probe"]["ok"] is True
+                and daemon_running(workload, settings["account"])
+            ):
                 return "connected"
+            if (
+                can_start
+                and row.get("running") is False
+                and row.get("restartPending") is False
+                and row.get("lastError")
+                and not daemon_running(workload, settings["account"])
+            ):
+                can_start = False
+                gateway._run(
+                    workload.launcher,
+                    "gateway",
+                    "call",
+                    "channels.start",
+                    "--params",
+                    json.dumps({"channel": "signal", "accountId": "default"}),
+                    timeout=45,
+                )
+                continue
             if time.monotonic() >= deadline:
                 return "failed"
             time.sleep(1)
