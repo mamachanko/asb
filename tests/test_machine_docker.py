@@ -1132,3 +1132,8 @@ def test_installed_signal_link(disposable_machine, installed_asb):
     assert label.startswith(f"ASB · {name} · ") and label in output
     repeated = cli("machine", "signal-link", name)
     assert label in repeated.stdout and "sgnl://" not in repeated.stdout
+
+    machine_id = cli("machine", "ls", "--ids").stdout.strip().split("\t")[1]
+    deleted = cli("machine", "delete", machine_id, "--yes")
+    assert label in deleted.stdout and "Linked devices" in deleted.stdout
+    assert label in cli("machine", "signal-cleanup").stdout

@@ -67,13 +67,13 @@ ASB checks for an existing link both when you run `asb machine signal-link` and 
 
 ## Deleting a machine
 
-Give each link a recognizable name with a unique suffix so an operator can distinguish two machines that used the same name. Preserve that label locally so deletion can show it even when the guest is offline. For example, after deleting a machine named `sandbox`, show the following guidance.
+After approved deletion, ASB shows the exact device label it saved when you linked the machine. Deletion works without the phone or a connection to the guest. The usual provider ownership and resource checks still apply.
 
-> Machine sandbox deleted.
->
-> On the bot phone, open Signal → Settings → Linked devices. Remove **ASB · sandbox · 7f31** if it is still listed.
+1. On the bot phone, open **Signal → Settings → Linked devices**. [Remove the named device](https://support.signal.org/hc/en-us/articles/360007321111-Unlinking-devices) if it is still listed. Match the entire label, including the suffix in `ASB · sandbox · 7f31ae2c`. A new machine named `sandbox` gets its own suffix. Removing the old device frees one of the account’s [five linked-device slots](https://support.signal.org/hc/en-us/articles/360007320551-Linked-Devices).
+2. In the same project, run `asb machine signal-cleanup` and select the device. If ASB shows **Link unconfirmed**, check the phone used for that scan. The link may have completed before ASB lost contact.
+3. Confirm only after checking that the device is absent. This clears just that local reminder. ASB cannot verify removal with Signal.
 
-Deleting the server does not confirm removal from Signal. Proceed with approved infrastructure deletion and keep a local reminder for unconfirmed cleanup after the machine record is gone. The operator [unlinks the device on the primary phone](https://support.signal.org/hc/en-us/articles/360007321111-Unlinking-devices). This frees one of the account’s [five linked-device slots](https://support.signal.org/hc/en-us/articles/360007320551-Linked-Devices).
+You can return to cleanup later, even after deleting the last machine. Keep the project’s `.asb` directory. From elsewhere, use `asb machine --project ./project signal-cleanup`. Outside a terminal, the command lists pending reminders without changing them.
 
 Automatic unlinking is deferred. The [Signal server](https://github.com/signalapp/Signal-Server/blob/6bfe101c7d9548995cde436e4c689a349d477f7b/service/src/main/java/org/whispersystems/textsecuregcm/grpc/DevicesGrpcService.java#L72-L87) allows a linked device to remove itself. [signal-cli 0.14.11](https://github.com/AsamK/signal-cli/blob/v0.14.11/lib/src/main/java/org/asamk/signal/manager/internal/ManagerImpl.java#L546-L551) restricts `removeDevice` to the primary device. [`unregister`](https://github.com/AsamK/signal-cli/blob/v0.14.11/lib/src/main/java/org/asamk/signal/manager/helper/AccountHelper.java#L653-L674) clears push registration and changes local state. It cannot confirm removal. The account deletion option would put the entire account at risk.
 
