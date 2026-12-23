@@ -46,13 +46,16 @@ For example, the channel can be connected while OpenClaw still asks a new sender
 
 ## Retry and recovery
 
-| Situation | What ASB should do |
+After a dropped connection or cancellation, rerun `asb machine signal-link MACHINE_ID` in the same project. If the guest is still finishing the previous attempt, wait a few seconds and retry. ASB checks the machine, both copies of the saved association and the guest’s original device ID against the live device list. A verified approval resumes without another scan.
+
+| Situation | What to do |
 | --- | --- |
-| Stopped or unreachable guest | Follow [the normal startup rules](interactive-cli.md). Wait for a verified connection before showing a QR. |
-| QR expires | Check whether linking finished. If it did not, refresh the QR in place automatically while the operator is present. Keep one attempt active at a time. |
-| Cancel or lost connection | Stop the attempt where possible. On return, check the guest before issuing another code. If a link may have completed, show the device name to check on the phone. |
-| Wrong account detected | Leave the channel disconnected. Show the exact device name and how to unlink it on the phone. |
-| All five slots in use | Offer **Retry** after the operator removes an obsolete device on the bot phone. Never choose a device to evict. |
+| Stopped or unreachable guest | Follow [the normal startup rules](interactive-cli.md). Wait for a verified connection. |
+| QR expires | Wait for the replacement QR. ASB checks for an existing account before refreshing the code. |
+| Uncertain result | Before scanning again, check the exact device name under **Signal → Settings → Linked devices** on the bot phone. A matching name alone cannot establish ownership. If ASB cannot verify approval or confirm expiry, it leaves the guest unchanged and withholds a new code. |
+| Device revoked | Check the device list on the bot phone. ASB leaves the old profile in place and stops linking. |
+| Wrong account detected | Remove the named device from **Linked devices** on the phone that approved the scan. ASB leaves the channel unchanged. |
+| All five slots in use | On the primary bot phone, remove an obsolete device of your choice. Choose **Retry** in the terminal. |
 
 ### Existing links
 

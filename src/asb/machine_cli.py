@@ -1723,8 +1723,8 @@ def signal_link(
 
 def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
     from asb.signal_browser import CANCELLED
-    from asb.signal_cli import qr_presentation
-    from asb.signal_link import link_signal, signal_session
+    from asb.signal_cli import link_interactively, qr_presentation
+    from asb.signal_link import signal_session
 
     _check_reboot(record)
     if not record.setup_complete or not record.shell_allowed:
@@ -1736,7 +1736,9 @@ def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
         session = signal_session(current, start=start)
         try:
             with qr_presentation(current.name) as show_qr:
-                link = link_signal(current, session, show_qr if _terminal() else None)
+                link = link_interactively(
+                    current, session, show_qr if _terminal() else None
+                )
         except KeyboardInterrupt:
             typer.echo(CANCELLED)
             return
