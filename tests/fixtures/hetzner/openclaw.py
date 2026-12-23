@@ -42,7 +42,7 @@ def signal_setup(args):
         assert plugin.read_text() == "disabled"
         plugin.write_text("enabled")
         return ""
-    if args == ["channels", "status", "--probe", "--json"]:
+    if args == ["channels", "status", "--channel", "signal", "--probe", "--json"]:
         assert plugin.read_text() == "enabled"
         if (home / "signal-starting").exists():
             (home / "signal-starting").unlink()
@@ -513,7 +513,8 @@ class Ready(BytesIO):
                 "id": "listDevices",
                 "method": "listDevices",
             }
-            devices = [{"id": 2, "name": (home / "phone-device").read_text()}]
+            device_id = 2.0 if (home / "malformed-id").exists() else 2
+            devices = [{"id": device_id, "name": (home / "phone-device").read_text()}]
             return Ready(json.dumps({**body, "result": devices}).encode())
         with (home / "readiness-checks").open("a") as trace:
             print(url, file=trace)

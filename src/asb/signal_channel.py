@@ -62,7 +62,7 @@ def connect_signal(
         (
             "/usr/bin/python3",
             "-c",
-            model_guest_program("_guest_signal_channel"),
+            model_guest_program("_guest_signal_channel", "_guest_signal_state"),
             "signal-channel",
             record.backend,
             json.dumps(asdict(link) if link else None),

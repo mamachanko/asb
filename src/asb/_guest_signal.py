@@ -9,22 +9,38 @@ import subprocess
 import sys
 import time
 import uuid
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-HOME = Path.home()
-DATA = Path(os.getenv("XDG_DATA_HOME") or HOME / ".local/share") / "signal-cli/data"
-RECEIPT = HOME / ".local/state/asb/signal.json"
+from _guest_signal_channel import managed_account
+from _guest_signal_state import (
+    HOME,
+    RECEIPT,
+    account_files,
+    account_state,
+    device_state,
+    live_device,
+)
 
 
 def read_reply(process, method):
     deadline = time.monotonic() + (165 if method == "finishLink" else 40)
+    cancelled = None
     readers = [process.stdout, sys.stdin]
     data = bytearray()
     while len(data) < 1024 * 1024:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        if cancelled is not None:
+            grace = cancelled + 2 - time.monotonic()
+            if grace <= 0:
+                # A profile saved before sync completes buys time for the
+                # authoritative finishLink reply. It cannot prove ownership.
+                if not account_files():
+                    break
+                cancelled = None
+            else:
+                remaining = min(remaining, grace)
         ready, _, _ = select.select(readers, [], [], remaining)
         if sys.stdin in ready:
             # Approval can race EOF. Give finishLink a bounded chance to
@@ -32,7 +48,8 @@ def read_reply(process, method):
             if method != "finishLink":
                 break
             readers.remove(sys.stdin)
-            deadline = min(deadline, time.monotonic() + 2)
+            cancelled = time.monotonic()
+            deadline = min(deadline, cancelled + 45)
         if process.stdout in ready:
             chunk = os.read(process.stdout.fileno(), 8192)
             if not chunk:
@@ -67,33 +84,7 @@ def rpc(process, method, **params):
     return reply["result"]
 
 
-def account_files():
-    try:
-        return json.loads((DATA / "accounts.json").read_text())["accounts"]
-    except FileNotFoundError:
-        return []
-
-
-def account_state():
-    entries = account_files()
-    if len(entries) != 1:
-        return None
-    entry = entries[0]
-    if not re.fullmatch("[0-9]+", entry["path"]):
-        return None
-    state = json.loads((DATA / entry["path"]).read_text())
-    if (
-        entry["uuid"] != state["aciAccountData"]["serviceId"]
-        or type(state["deviceId"]) is not int
-        or state["deviceId"] <= 1
-    ):
-        return None
-    return state
-
-
 def verified_device(process, account, link):
-    # JSON listDevices omits the "this device" flag. Match the guest's own
-    # device ID to the live listing without exporting any account files.
     number = account["number"]
     aci = link["account_id"]
     state = account_state()
@@ -107,14 +98,8 @@ def verified_device(process, account, link):
         return "mismatch"
     if state["registered"] is not True:
         return "uncertain"
-    for device in rpc(process, "listDevices", account=number):
-        if (
-            type(device["id"]) is int
-            and device["id"] == state["deviceId"]
-            and device["name"] == link["device_name"]
-        ):
-            return aci
-    return "uncertain"
+    devices = rpc(process, "listDevices", account=number)
+    return aci if live_device(devices, state, link) else "uncertain"
 
 
 def save_receipt(receipt):
@@ -125,6 +110,8 @@ def save_receipt(receipt):
 
 
 def setup(process, link, mode):
+    if not re.fullmatch(sys.argv[3], rpc(process, "version")["version"]):
+        return "incompatible"
     accounts = rpc(process, "listAccounts")
     if not isinstance(accounts, list):
         raise ValueError
@@ -172,27 +159,18 @@ def main(lock, link, mode):
         if link["account_id"] is None:
             link["account_id"] = receipt["account_id"]
         if link["account_id"]:
-            state = account_state()
-            if (
-                not state
-                or type(receipt.get("device_id")) is not int
-                or receipt != dict(link, device_id=state["deviceId"])
-            ):
-                return "uncertain"
+            state = device_state(link, allow_revoked=True)
             if state["registered"] is False:
                 return "revoked"
-            if channel := sys.modules.get("_guest_signal_channel"):
-                account = channel.managed_account(link)
-                if account is not None:
-                    return (
-                        account["aci"]
-                        if account["aci"] == link["account_id"]
-                        else "mismatch"
-                    )
+            account = managed_account(link)
+            if account is not None:
+                return account["aci"]
         elif receipt != dict(link, status="expired"):
             return "uncertain"
-    elif RECEIPT.exists():
+    elif receipt is not None:
         return "manual"
+    if link["account_id"] is None and account_files() != []:
+        return "uncertain" if mode in ("retry", "reuse") else "manual"
     with subprocess.Popen(
         ["signal-cli", "jsonRpc", "--receive-mode=manual"],
         stdin=subprocess.PIPE,

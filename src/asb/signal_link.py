@@ -6,7 +6,6 @@ import subprocess
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-from importlib.resources import files
 from pathlib import Path
 
 from asb.command_stream import stream_command
@@ -25,6 +24,10 @@ from asb.machine import (
     observe_machine,
 )
 from asb.openclaw import model_guest_program
+
+
+_VERSION = r"0\.14\.11(?:\+[A-Za-z0-9.-]+)?"
+_INCOMPATIBLE = "Signal linking requires signal-cli 0.14.11 on the guest."
 
 
 class SignalDeviceLimit(MachineError):
@@ -137,6 +140,9 @@ def signal_unavailable(record: MachineRecord) -> str:
         return "The guest agent needs a working signal-cli."
     if result.returncode:
         raise MachineError("Could not check the guest agent's signal-cli version.")
+    version = result.stdout.strip().partition(" (")[0]
+    if not re.fullmatch("signal-cli " + _VERSION, version):
+        return _INCOMPATIBLE
     return ""
 
 
@@ -151,16 +157,16 @@ def link_signal(
         record.inventory_id, record.id, attempt, f"ASB · {record.name} · {attempt[:8]}"
     )
     path = record.root / ".asb/signal" / f"{record.id}.json"
-    if saved:
-        program = model_guest_program("_guest_signal", "_guest_signal_channel")
-    else:
-        program = files("asb").joinpath("_guest_signal.py").read_text(encoding="utf-8")
+    program = model_guest_program(
+        "_guest_signal", "_guest_signal_state", "_guest_signal_channel"
+    )
     command = (
         "/usr/bin/python3",
         "-c",
         program,
         "signal-setup",
         record.backend,
+        _VERSION,
         json.dumps(asdict(link)),
     )
 
@@ -207,6 +213,8 @@ def link_signal(
             check_target()
     except (OSError, subprocess.TimeoutExpired):
         code = 1
+    if outcome == "incompatible":
+        raise MachineError(_INCOMPATIBLE)
     if outcome == "limit":
         raise SignalDeviceLimit(
             "Signal reached its device limit. On the primary bot phone, open "

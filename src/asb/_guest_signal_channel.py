@@ -14,30 +14,7 @@ from urllib import request
 
 import _guest_openclaw as gateway
 from _guest_model_config import ModelError, enable_plugin, read_config, replace_config
-
-HOME = Path.home()
-DATA = Path(os.getenv("XDG_DATA_HOME") or HOME / ".local/share") / "signal-cli/data"
-RECEIPT = HOME / ".local/state/asb/signal.json"
-
-
-def device_state(link):
-    receipt = json.loads(RECEIPT.read_text())
-    (account,) = json.loads((DATA / "accounts.json").read_text())["accounts"]
-    if account["uuid"] != link["account_id"] or not account["path"].isdigit():
-        raise ValueError
-    state = json.loads((DATA / account["path"]).read_text())
-    if (
-        not link["account_id"]
-        or type(state["deviceId"]) is not int
-        or type(receipt.get("device_id")) is not int
-        or receipt != dict(link, device_id=state["deviceId"])
-        or state["registered"] is not True
-        or state["deviceId"] <= 1
-        or state["aciAccountData"]["serviceId"] != link["account_id"]
-        or state["number"] != account["number"]
-    ):
-        raise ValueError
-    return {"number": state["number"], "deviceId": state["deviceId"]}
+from _guest_signal_state import HOME, RECEIPT, account_files, device_state, live_device
 
 
 def channel_settings(number):
@@ -161,10 +138,7 @@ def managed_account(link):
     if (
         reply["id"] != body["id"]
         or reply["jsonrpc"] != "2.0"
-        or not any(
-            device["id"] == state["deviceId"] and device["name"] == link["device_name"]
-            for device in reply["result"]
-        )
+        or not live_device(reply["result"], state, link)
     ):
         raise ValueError
     return {"number": number, "aci": link["account_id"]}
@@ -173,7 +147,14 @@ def managed_account(link):
 def connected(workload):
     report = json.loads(
         gateway._run(
-            workload.launcher, "channels", "status", "--probe", "--json", timeout=45
+            workload.launcher,
+            "channels",
+            "status",
+            "--channel",
+            "signal",
+            "--probe",
+            "--json",
+            timeout=45,
         )
     )
     rows = report.get("channelAccounts", {}).get("signal", [])
@@ -193,10 +174,7 @@ def connected(workload):
 
 def connect(workload, link):
     if link is None:
-        index = DATA / "accounts.json"
-        if RECEIPT.exists() or (
-            index.exists() and json.loads(index.read_text())["accounts"]
-        ):
+        if RECEIPT.exists() or account_files() != []:
             return "manual"
         return "skip"
     if not workload.marker.is_file():

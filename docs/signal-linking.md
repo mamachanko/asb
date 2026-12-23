@@ -2,7 +2,7 @@
 
 ## Link once per machine
 
-Use a private interactive terminal. [New Hetzner machines](hetzner-agent-environment.md) include signal-cli 0.14.11+2. On other machines, make a compatible `signal-cli` available to the guest agent first. ASB checks its JSON-RPC interface. Installation and upgrades are up to you.
+Use a private interactive terminal. [New Hetzner machines](hetzner-agent-environment.md) include signal-cli 0.14.11+2. ASB supports the signal-cli 0.14.11 JSON-RPC interface, including builds with a `+` suffix. On other machines, make that release available to the guest agent first. ASB checks the version before requesting a code. Installation and upgrades are up to you.
 
 Choose **Link Signal** on the ready screen after guided setup or later on the selected machine’s dashboard. Both use that machine directly. Press **Esc** on the ready screen to finish without linking.
 
