@@ -223,6 +223,12 @@ Closing the tab leaves forwarding active. Press lowercase **r** to reopen the Co
 
 If your scripts used `asb openclaw status`, switch to `asb machine status sandbox --json` and read the `openclaw` object.
 
+## Link a machine to Signal
+
+Run `asb machine signal-link sandbox` or `asb m signal-link MACHINE_ID` in a private terminal. With the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**. Scan the QR and approve the device name. That machine can now send and receive messages as the bot.
+
+The guest agent needs a working `signal-cli` with JSON-RPC support. New Hetzner machines include it. ASB verifies the [device association](docs/signal-linking.md) on subsequent runs and leaves manual links alone. Add `--start` to authorize startup of a stopped machine.
+
 ## Sign in to Codex on a machine
 
 Run `asb machine codex-login` in a terminal to choose a machine that has finished setup. ASB shows the guest and account before Codex prints the URL and device code. Complete sign-in in your browser. Codex stores the login in the guest account.
@@ -436,6 +442,7 @@ Use `m` for `machine` and `oc` for `openclaw`. For example, `asb m -p ~/work/dem
 | `machine create` | `m create` | `create` |
 | `machine create --resume [NAME_OR_ID]` | `m create -r [NAME_OR_ID]` | `resume [NAME_OR_ID]` |
 | `machine codex-login` | `m login` | — |
+| `machine signal-link` | `m signal-link` | — |
 
 Use `-h` on any command to see its short flags. `asb -V` prints the ASB version. `asb openclaw install -V RELEASE` selects an OpenClaw release. Scripted deletion with `-y` still requires a stable ASB ID.
 

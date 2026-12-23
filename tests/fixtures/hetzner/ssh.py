@@ -269,6 +269,11 @@ else:
             state["signal_cli_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
+    elif "signal-setup" in command:
+        assert role == "agent" and "-T" in sys.argv
+        _, _, program, *args = shlex.split(command.removeprefix("exec "))
+        os.environ.update(HOME=str(fixture), PATH="/usr/bin:/bin", XDG_DATA_HOME="")
+        os.execv(sys.executable, [sys.executable, "-c", program, *args])
     elif (
         state.get("fresh_openclaw")
         and role == "agent"

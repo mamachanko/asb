@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""A local numbered bot with the signal-cli 0.14.11 JSON-RPC interface."""
+
+import json
+import signal
+import sys
+import time
+from pathlib import Path
+
+assert sys.argv[1:] == ["jsonRpc", "--receive-mode=manual"]
+home = Path.home()
+account = {"number": "+12025550123", "aci": "11111111-2222-4333-8444-555555555555"}
+device = home / "phone-device"
+
+uri = "sgnl://linkdevice?uuid=simulated-bot&pub_key=mock-secret"
+pending = False
+if (home / "bad-link").exists():
+    uri = "sgnl://linkdevice?bad=private"
+for line in sys.stdin:
+    call = json.loads(line)
+    assert call["jsonrpc"] == "2.0"
+    if call["method"] == "listAccounts":
+        result = [account] if device.exists() else []
+    elif call["method"] == "startLink":
+        assert not device.exists() and not pending
+        pending = True
+        result = {"deviceLinkUri": uri}
+    elif call["method"] == "finishLink":
+        assert pending and call["params"]["deviceLinkUri"] == uri
+        if (home / "defer-scan").exists():
+            active = home / "phone-waiting"
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+            active.touch()
+            try:
+                time.sleep(10)
+            finally:
+                active.unlink()
+            sys.exit(1)
+        device.write_text(call["params"]["deviceName"])
+        data = home / ".local/share/signal-cli/data"
+        data.mkdir(parents=True, exist_ok=True)
+        index = {"number": account["number"], "uuid": account["aci"], "path": "100001"}
+        (data / "accounts.json").write_text(json.dumps({"accounts": [index]}))
+        (data / "100001").write_text(
+            json.dumps(
+                {
+                    "number": account["number"],
+                    "deviceId": 2,
+                    "registered": True,
+                    "aciAccountData": {"serviceId": account["aci"]},
+                    "password": "simulated-guest-credential",
+                }
+            )
+        )
+        result = account
+    elif call["method"] == "listDevices":
+        assert call["params"] == {"account": account["number"]}
+        result = [{"id": 2, "name": device.read_text(), "createdTimestamp": 100}]
+    else:
+        sys.exit(1)
+    print(
+        json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}), flush=True
+    )

@@ -1082,3 +1082,52 @@ SWITCH
             wait_healthy()
             check_starter_model()
             remove_starter(True)
+
+
+@pytest.mark.parametrize("disposable_machine", ["docker"], indirect=True)
+def test_installed_signal_link(disposable_machine, installed_asb):
+    import pty
+    import termios
+
+    from pty_terminal import Terminal
+    from test_signal_link import decode_qr
+
+    name, project, cli, *_ = disposable_machine
+    missing = cli("machine", "signal-link", name, expected=1)
+    assert "signal-cli" in missing.stderr and not missing.stdout
+    fake = (Path(__file__).parent / "fixtures/signal-cli").read_text()
+    cli(
+        "machine",
+        "shell",
+        name,
+        input="set -eu\nmkdir -p .local/bin\ncat > .local/bin/signal-cli <<'EOF'\n"
+        + fake
+        + "EOF\nchmod 700 .local/bin/signal-cli\n",
+    )
+    master, child = pty.openpty()
+    termios.tcsetwinsize(child, (45, 120))
+    try:
+        with subprocess.Popen(
+            [installed_asb, "m", "signal-link", name],
+            cwd=project,
+            stdin=child,
+            stdout=child,
+            stderr=child,
+        ) as process:
+            try:
+                terminal = Terminal(process, master)
+                output = terminal.wait_for("Signal device linked", timeout=30)
+                assert process.wait(timeout=5) == 0
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(child)
+        os.close(master)
+    assert (
+        decode_qr(output) == "sgnl://linkdevice?uuid=simulated-bot&pub_key=mock-secret"
+    )
+    label = cli("machine", "shell", name, input="cat phone-device\n").stdout
+    assert label.startswith(f"ASB · {name} · ") and label in output
+    repeated = cli("machine", "signal-link", name)
+    assert label in repeated.stdout and "sgnl://" not in repeated.stdout

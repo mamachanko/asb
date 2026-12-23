@@ -1,18 +1,24 @@
 # Linking a machine to Signal
 
-[ADR 0005](adr/0005-signal-device-lifecycle.md) records the planned workflow for [the ASB roadmap](https://github.com/mamachanko/asb/issues/2). Today [new Hetzner machines](hetzner-agent-environment.md) include signal-cli 0.14.11+2. Operators still handle linking and channel setup [manually](#how-linking-works).
-
 ## Link once per machine
 
-The first version requires a working `signal-cli` on the guest. If the agent cannot run it, ASB explains what is missing before opening a browser. ASB leaves installation and upgrades to the operator.
+Use a private interactive terminal. [New Hetzner machines](hetzner-agent-environment.md) include signal-cli 0.14.11+2. On other machines, make a compatible `signal-cli` available to the guest agent first. ASB checks its JSON-RPC interface. Installation and upgrades are up to you.
 
-The planned command follows the [usual machine selection rules](interactive-cli.md). Omit the target to let ASB select the only eligible machine or show the picker. Supply a machine name or ID to select it directly.
+Choose the machine by name or ID. ASB asks before starting a stopped machine unless you pass `--start`.
 
 ```sh
-asb machine signal-link
 asb machine signal-link sandbox
 asb m signal-link sandbox
+asb machine --project ./project signal-link MACHINE_ID
 ```
+
+Check the proposed device name. On the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**, scan the terminal QR and approve. A linked device can send and receive messages as the bot. Keep the QR private and press **Ctrl+C** to cancel. Machine setup stays complete.
+
+The phone stays registered. Device credentials stay on the guest. ASB saves a device label, attempt ID and account identifier in the project inventory. Repeating the command verifies the same link without a scan. If ASB cannot verify an existing account, it leaves the account and OpenClaw alone. The device works independently of OpenClaw.
+
+## Planned integration
+
+[ADR 0005](adr/0005-signal-device-lifecycle.md) describes the browser, dashboard and channel workflow for [the ASB roadmap](https://github.com/mamachanko/asb/issues/2).
 
 1. Run the command or choose **Link Signal** after creating a machine or later from its dashboard. Skipping or cancelling leaves machine setup complete.
 2. ASB [checks for an existing link](#existing-links). If a new link is needed, it opens a temporary page in your local browser showing the machine name, the device name that will appear on the phone and a QR code. Use the bot phone. A linked device can send and receive messages as the bot.
