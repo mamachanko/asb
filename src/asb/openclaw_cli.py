@@ -62,6 +62,7 @@ from asb.openclaw_recovery import RecoveryAssessment, select_release
 from asb.openclaw_releases import TAGS, resolve_tag
 from asb.setup_display import setup_display
 from asb.setup_output import scrub_setup_detail
+from asb.signal_channel import connect_saved_signal
 from asb.task_menu import BackToMenu, Task, run_tasks
 from asb.terminal_ui import (
     clear_picker,
@@ -687,10 +688,12 @@ def _install_on(
                     session, lambda line: progress.output(line, immediate=True)
                 )
                 progress.complete("Checked Codex setup")
-                if message:
+                signal = connect_saved_signal(record, session)
+                messages = "\n".join(filter(None, (message, signal)))
+                if messages:
                     if visual:
-                        return f"{check.detail}\n{message}"
-                    typer.echo(message, err=True)
+                        return f"{check.detail}\n{messages}"
+                    typer.echo(messages, err=True)
     except (KeyboardInterrupt, typer.Abort) as error:
         last_verified = (
             progress and progress.last_completed

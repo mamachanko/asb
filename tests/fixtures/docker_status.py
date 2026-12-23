@@ -61,9 +61,9 @@ else:
             assert command[command.index("--workdir") + 1] == "/home/agent"
             print("Device flow")
             sys.exit(7)
-        if command[-1].endswith(" codex-setup docker") and not container.get(
-            "simulate_agent"
-        ):
+        if command[-1].endswith(
+            (" codex-setup docker", " signal-channel docker null")
+        ) and not container.get("simulate_agent"):
             print("skip")
             sys.exit(0)
         if command[-1].endswith(" model-status docker") and not container.get(

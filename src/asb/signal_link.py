@@ -20,6 +20,7 @@ from asb.machine import (
     _atomic_json,
     observe_machine,
 )
+from asb.openclaw import model_guest_program
 
 
 class SignalDeviceLimit(MachineError):
@@ -79,12 +80,16 @@ def link_signal(
         record.inventory_id, record.id, attempt, f"ASB · {record.name} · {attempt[:8]}"
     )
     path = record.root / ".asb/signal" / f"{record.id}.json"
-    program = files("asb").joinpath("_guest_signal.py").read_text(encoding="utf-8")
+    if saved:
+        program = model_guest_program("_guest_signal", "_guest_signal_channel")
+    else:
+        program = files("asb").joinpath("_guest_signal.py").read_text(encoding="utf-8")
     command = (
         "/usr/bin/python3",
         "-c",
         program,
         "signal-setup",
+        record.backend,
         json.dumps(asdict(link)),
     )
 

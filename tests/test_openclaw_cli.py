@@ -167,7 +167,7 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
                     command, 1, "", "Gateway service failed to start."
                 )
             active = True
-        elif operation == "codex-setup":
+        elif operation in ("codex-setup", "signal-channel"):
             return CompletedProcess(command, 0, "skip", "")
         elif operation == "model-status":
             response = dict(installation="absent", service="absent", selected=False)

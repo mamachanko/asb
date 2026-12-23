@@ -11,6 +11,8 @@ assert sys.argv[1:] == ["jsonRpc", "--receive-mode=manual"]
 home = Path.home()
 account = {"number": "+12025550123", "aci": "11111111-2222-4333-8444-555555555555"}
 device = home / "phone-device"
+if (home / "proc/678").exists():
+    sys.exit("Account locked by daemon")
 
 uri = "sgnl://linkdevice?uuid=simulated-bot&pub_key=mock-secret"
 pending = False

@@ -1,9 +1,13 @@
 """Read the default agent and update a verified guest configuration."""
 
 import json
+import os
 import re
+import subprocess
 import tempfile
 from pathlib import Path
+
+import _guest_openclaw as gateway
 
 CONFIG = Path.home() / ".openclaw/openclaw.json"
 
@@ -86,3 +90,37 @@ def replace_config(before: dict, after: dict) -> None:
         if read_config() != before:
             raise ModelError("OpenClaw configuration changed during the update.")
         staged.replace(CONFIG)
+
+
+def enable_plugin(workload: gateway.Workload, config: dict, name: str) -> None:
+    launcher = workload.launcher
+    plugins = json.loads(
+        gateway._run(launcher, "plugins", "list", "--json", timeout=60)
+    )
+    matches = [p for p in plugins["plugins"] if p["id"] == name]
+    if read_config() != config:
+        raise ModelError
+    if not matches:
+        node_bin = workload.runtime / "tools/node/bin"
+        gateway._run(
+            launcher,
+            "plugins",
+            "install",
+            f"@openclaw/{name}",
+            "--accept-capabilities",
+            env={
+                **os.environ,
+                "PATH": f"{node_bin}:/usr/local/bin:/usr/bin:/bin",
+            },
+            stdin=subprocess.DEVNULL,
+            timeout=600,
+        )
+    else:
+        (plugin,) = matches
+        if (
+            plugin.get("origin") != "bundled"
+            and plugin.get("trustedOfficialInstall") is not True
+        ):
+            raise ModelError
+        if not plugin["enabled"]:
+            gateway._run(launcher, "plugins", "enable", name, timeout=90)

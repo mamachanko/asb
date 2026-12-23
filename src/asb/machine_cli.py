@@ -1723,6 +1723,7 @@ def signal_link(
 
 def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
     from asb.signal_browser import CANCELLED
+    from asb.signal_channel import connect_signal
     from asb.signal_cli import link_interactively, qr_presentation
     from asb.signal_link import signal_session
 
@@ -1743,6 +1744,7 @@ def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
             typer.echo(CANCELLED)
             return
         typer.echo(f"Signal device linked: {link.device_name}")
+        typer.echo(connect_signal(current, session, link), err=True)
 
 
 @machine_app.command("codex-login", cls=HelpCommand)
