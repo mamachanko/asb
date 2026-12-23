@@ -25,9 +25,12 @@ from asb.machine import (
 )
 from asb.openclaw import model_guest_program
 
-
 _VERSION = r"0\.14\.11(?:\+[A-Za-z0-9.-]+)?"
 _INCOMPATIBLE = "Signal linking requires signal-cli 0.14.11 on the guest."
+
+
+class SignalRetry(MachineError):
+    """The operation can be retried on the original machine."""
 
 
 class SignalDeviceLimit(MachineError):
@@ -43,15 +46,29 @@ class SignalLink:
     account_id: str | None = None
 
 
+def _directory(root: Path) -> Path:
+    return root / ".asb/signal"
+
+
+def _link_path(root: Path, machine_id: str) -> Path:
+    return _directory(root) / f"{machine_id}.json"
+
+
 def read_link(record: MachineRecord) -> SignalLink | None:
     target = QualifiedMachineID(record.inventory_id, record.id)
     return saved_link(record.root, target, record.name)
 
 
 def saved_link(
-    root: Path, target: QualifiedMachineID, name: str | None = None
+    root: Path, target: QualifiedMachineID | str, name: str | None = None
 ) -> SignalLink | None:
-    path = root / ".asb/signal" / f"{target.machine_id}.json"
+    if isinstance(target, str):
+        if not _directory(root).is_dir():
+            return None
+        target = QualifiedMachineID.parse(target) or QualifiedMachineID(
+            Inventory(root).identity(), target
+        )
+    path = _link_path(root, target.machine_id)
     try:
         link = SignalLink(**json.loads(path.read_text()))
         _, saved_name, _ = link.device_name.split(" · ")
@@ -90,7 +107,7 @@ def _cleanup_reminder(
 
 
 def pending_cleanup(inventory: Inventory) -> list[SignalLink]:
-    directory = inventory.root / ".asb/signal"
+    directory = _directory(inventory.root)
     try:
         paths = sorted(directory.iterdir())
     except FileNotFoundError:
@@ -116,7 +133,7 @@ def confirm_cleanup(inventory: Inventory, link: SignalLink) -> None:
             or _cleanup_reminder(inventory, target) != link
         ):
             raise MachineError("The Signal reminder changed. Review it again.")
-        (inventory.root / ".asb/signal" / f"{target.machine_id}.json").unlink()
+        _link_path(inventory.root, target.machine_id).unlink()
 
 
 def signal_session(record: MachineRecord, *, start: bool) -> DockerGuest | GuestSSH:
@@ -157,7 +174,7 @@ def link_signal(
     link = saved or SignalLink(
         record.inventory_id, record.id, attempt, f"ASB · {record.name} · {attempt[:8]}"
     )
-    path = record.root / ".asb/signal" / f"{record.id}.json"
+    path = _link_path(record.root, record.id)
     program = model_guest_program(
         "_guest_signal", "_guest_signal_state", "_guest_signal_channel"
     )
@@ -222,7 +239,9 @@ def link_signal(
             "Signal → Settings → Linked devices and remove an unused device."
         )
     if outcome == "busy":
-        raise MachineError("Signal setup is still running on the guest. Retry shortly.")
+        raise SignalRetry(
+            "Signal setup is still running on the guest. Wait a few seconds."
+        )
     if outcome == "mismatch":
         raise MachineError(
             "Signal account mismatch. OpenClaw was left unchanged. "
@@ -235,7 +254,7 @@ def link_signal(
             "been revoked. Check Signal → Settings → Linked devices on the bot phone."
         )
     if (code or outcome == "uncertain") and saved:
-        raise MachineError(
+        raise SignalRetry(
             "ASB cannot verify the Signal link. On the bot phone, check "
             f"Signal → Settings → Linked devices for {link.device_name}. "
             "Run Signal linking again to check the guest."
@@ -250,7 +269,7 @@ def link_signal(
             "Left the account and OpenClaw unchanged."
         )
     if outcome == "terminal":
-        raise MachineError("Run Signal linking in an interactive terminal.")
+        raise SignalRetry("Run Signal linking in an interactive terminal.")
     try:
         account = str(uuid.UUID(outcome))
     except ValueError:

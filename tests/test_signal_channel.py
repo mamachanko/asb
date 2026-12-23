@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 import pytest
+from terminal_fixtures import recovery_id
 from test_signal_link import install_signal_cli
 
 
@@ -159,6 +160,18 @@ def test_custom_channel_is_left_untouched(signal_machine, custom):
         assert "+12025550999" not in output
     assert config.read_bytes() == before
     assert not (home / "signal-plugin").exists()
+
+
+@pytest.mark.parametrize("link_first", [False, True])
+def test_retry_command_identifies_original_inventory_and_machine(
+    signal_machine, link_first
+):
+    home, _, install, link = signal_machine
+    first, second = (link, install) if link_first else (install, link)
+    first()
+    (home / "failed-signal-install").touch()
+    output = second()
+    assert f"-m asb machine --project {home} signal-link {recovery_id(home)}" in output
 
 
 def test_retry_enables_plugin_after_partial_install_without_relinking(signal_machine):

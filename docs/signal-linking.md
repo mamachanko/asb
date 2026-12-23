@@ -14,7 +14,7 @@ asb m signal-link
 asb machine --project ./project signal-link MACHINE_ID
 ```
 
-ASB [checks for an existing link](#existing-links). If a new link is needed, ASB opens a temporary page in your local browser. Check the machine and proposed device name. A linked device can send and receive messages as the bot. On the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**, scan the QR and approve. Skip history transfer if offered. See [Signal’s linking guide](https://support.signal.org/hc/en-us/articles/360007320551-Linked-Devices). If the browser cannot open, ASB shows the same QR in your terminal. Keep the page and terminal scrollback private.
+ASB [checks for an existing link](#existing-links). If a new link is needed, ASB opens a temporary page in your local browser. Check the machine and proposed device name. A linked device can send and receive messages as the bot. On the dedicated bot phone, open **Signal → Settings → Linked devices → Link a new device**, scan the QR and approve. Skip history transfer if offered. See [Signal’s linking guide](https://support.signal.org/hc/en-us/articles/360007320551-Linked-Devices). If the browser cannot open, ASB shows the same QR in your terminal. If the code is too wide, widen the window when prompted or press **Esc** to cancel. Keep the page and terminal scrollback private.
 
 ASB renders the QR on your computer. The page listens only on loopback and asks the browser to avoid caching. Leave the command running while you scan. An expired code refreshes in place once ASB has checked that the previous scan did not complete. The page replaces the QR with the result and the listener closes. Return to the terminal to continue.
 
@@ -37,7 +37,7 @@ Use `asb machine signal-link sandbox` and `asb openclaw install sandbox --versio
 
 **Signal device linked** confirms phone approval and a verified guest device. **Signal channel connected** means OpenClaw reports a running channel with a live event stream and a successful probe of the guest's managed daemon. ASB sends no test message. In scripts, channel results go to stderr so installation keeps its gateway result on stdout.
 
-If the channel fails, check the plugin and gateway, then run `asb machine signal-link sandbox` again. ASB rechecks the device and retries the connection without another scan. It leaves custom transports, named accounts, disabled channels and conflicting plugin policies alone. If the configured account differs, check which phone authorized the link. Remove the displayed device from **Signal → Settings → Linked devices** on that phone if you scanned the wrong account.
+If the channel fails, check the plugin and gateway, then run the recovery command ASB prints. ASB rechecks the device and retries the connection without another scan. If the managed Signal account failed to start and OpenClaw has stopped retrying, ASB requests a start for that account alone. It leaves custom transports, named accounts, disabled channels and conflicting plugin policies alone. If the configured account differs, check which phone authorized the link. Remove the displayed device from **Signal → Settings → Linked devices** on that phone if you scanned the wrong account.
 
 Signal [delivers a copy to each linked device](https://signal.org/blog/a-synchronized-start-for-linked-devices/). The operator decides which gateways answer. The device list alone cannot tell ASB which gateways are running. ASB neither coordinates a handover nor requires access to the old machine.
 

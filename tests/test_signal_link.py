@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from terminal_fixtures import recovery_id
 
 
 def test_missing_signal_cli_leaves_machine_ready(ready_hetzner):
@@ -269,6 +270,7 @@ def test_disconnect_after_approval_identifies_device_and_recovers(ready_hetzner)
         assert terminal.process.wait(timeout=5) == 1
     name = (home / "phone-device").read_text()
     assert name in output and "mock-secret" not in output
+    assert f"-m asb machine --project {home} signal-link {recovery_id(home)}" in output
     with asb.dashboard("signal-link", machine_id) as terminal:
         output = terminal.wait_for("Signal device linked", name)
         assert terminal.process.wait(timeout=5) == 0

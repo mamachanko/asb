@@ -64,7 +64,8 @@ def test_cleanup_lists_only_deleted_machines_even_after_last_delete(linked_machi
     assert json.loads(before)["account_id"] not in stdout + stderr
 
 
-def test_confirm_one_device_after_machine_name_reuse(linked_machine):
+@pytest.mark.parametrize("term", ["xterm-256color", "dumb"])
+def test_confirm_one_device_after_machine_name_reuse(linked_machine, term):
     asb, cloud, guest, old_id, first = linked_machine
     home = cloud.parent
     assert asb("delete", old_id, "--yes")[0] == 0
@@ -88,9 +89,18 @@ def test_confirm_one_device_after_machine_name_reuse(linked_machine):
     code, stdout, stderr = asb("delete", second_id, "--yes")
     assert code == 0 and second in stdout and first not in stdout, stderr
     before = guest.read_bytes()
-    with asb.dashboard("signal-cleanup") as terminal:
-        terminal.wait_for("Select", first, second, frame=True, timeout=3)
-        terminal.click(first)
+    if term == "dumb":
+        with asb.dashboard("signal-cleanup", term=term) as terminal:
+            terminal.wait_for("0. Cancel", first, second)
+            terminal.send(b"0\n")
+            assert terminal.process.wait(timeout=5) == 0
+    with asb.dashboard("signal-cleanup", term=term) as terminal:
+        if term == "dumb":
+            output = terminal.wait_for("0. Cancel", first, second)
+            terminal.send(b"1\n" if f"1. {first}" in output else b"2\n")
+        else:
+            terminal.wait_for("Select", first, second, frame=True, timeout=3)
+            terminal.click(first)
         terminal.wait_for("Linked devices", first, "[y/N]")
         terminal.send(b"y\n")
         terminal.wait_for("You confirmed", "ASB did not verify")
@@ -138,6 +148,8 @@ def test_last_machine_hint_and_confirmation_stay_in_original_inventory(linked_ma
     identity = cloud.parent / ".asb/inventory.json"
     original = identity.read_bytes()
     with asb.dashboard("signal-cleanup", term="dumb") as terminal:
+        terminal.wait_for(f"1. {label}", "0. Cancel")
+        terminal.send(b"1\n")
         terminal.wait_for(label, "[y/N]")
         identity.write_text(json.dumps({"id": "b" * 32, "version": 1}))
         terminal.send(b"y\n")
@@ -145,6 +157,8 @@ def test_last_machine_hint_and_confirmation_stay_in_original_inventory(linked_ma
         assert terminal.process.wait(timeout=5) == 1
     identity.write_bytes(original)
     with asb.dashboard("signal-cleanup", term="dumb") as terminal:
+        terminal.wait_for(f"1. {label}", "0. Cancel")
+        terminal.send(b"1\n")
         terminal.wait_for(label, "[y/N]")
         terminal.send(b"\n")
         assert terminal.process.wait(timeout=5) == 0
