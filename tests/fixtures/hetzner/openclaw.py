@@ -10,6 +10,64 @@ home = Path.home()
 unit = home / ".config/systemd/user/openclaw-gateway.service"
 
 
+def signal_setup(args):
+    import json
+
+    plugin = home / "signal-plugin"
+    if args == ["plugins", "list", "--json"]:
+        return json.dumps(
+            {
+                "plugins": [
+                    dict(
+                        id="signal",
+                        enabled=plugin.read_text() == "enabled",
+                        trustedOfficialInstall=plugin.read_text() != "untrusted",
+                    )
+                ]
+                if plugin.exists()
+                else []
+            }
+        )
+    if args == ["plugins", "install", "@openclaw/signal", "--accept-capabilities"]:
+        assert not plugin.exists()
+        if (home / "failed-signal-install").exists():
+            plugin.write_text("disabled")
+            raise subprocess.TimeoutExpired(args, 1, stderr=b"guest-local-secret")
+        plugin.write_text("enabled")
+        if (home / "replace-device").exists():
+            path = home / ".local/share/signal-cli/data/100001"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "deviceId": 3}))
+        return "guest-local-secret"
+    if args == ["plugins", "enable", "signal"]:
+        assert plugin.read_text() == "disabled"
+        plugin.write_text("enabled")
+        return ""
+    if args == ["channels", "status", "--probe", "--json"]:
+        assert plugin.read_text() == "enabled"
+        if (home / "signal-starting").exists():
+            (home / "signal-starting").unlink()
+            return '{"channelAccounts": {}}'
+        if (home / "disconnected-signal").exists():
+            time.monotonic = lambda: 10**12
+        process = home / "proc/678"
+        process.mkdir(exist_ok=True)
+        (process / "cgroup").write_text("0::/gateway")
+        (process / "cmdline").write_bytes(
+            b"signal-cli\0-a\0+12025550123\0daemon\0--http\x00127.0.0.1:8080\0--no-receive-stdout\0"
+        )
+        row = dict(
+            accountId="default",
+            enabled=True,
+            configured=True,
+            running=True,
+            connected=not (home / "disconnected-signal").exists(),
+            baseUrl="http://127.0.0.1:8080",
+            probe={"ok": True},
+        )
+        return json.dumps({"channelAccounts": {"signal": [row]}})
+    raise AssertionError(args)
+
+
 def codex_setup(args, options):
     import json
 
@@ -193,6 +251,10 @@ def simulate(args, **options):
             os._exit(9)
         return ""
     if Path(command).name == "openclaw":
+        import sys
+
+        if sys.argv[1] == "signal-channel" and args[0] in ("plugins", "channels"):
+            return signal_setup(args)
         if (
             args[:2] in (["models", "status"], ["config", "set"])
             or args[0] == "plugins"
@@ -360,6 +422,15 @@ def simulate(args, **options):
     if command == "/usr/bin/sv" and args[0] == "status":
         return "run: openclaw: (pid 123) 30s"
     if command == "/usr/bin/ss":
+        if args[-1] == "sport = :8080":
+            if (home / "signal-port-in-use").exists():
+                return "LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*"
+            if (home / "proc/678").exists():
+                return (
+                    "LISTEN 0 128 127.0.0.1:8080 0.0.0.0:* "
+                    'users:(("signal-cli",pid=678,fd=8))'
+                )
+            return ""
         if args[-1] == "sport = :8081":
             if (home / "model-running").exists():
                 pid = 789 if (home / "foreign-listener").exists() else 456
@@ -431,6 +502,19 @@ class Ready(BytesIO):
     status = 200
 
     def open(self, url, timeout):
+        if isinstance(url, request.Request):
+            import json
+
+            assert url.full_url == "http://127.0.0.1:8080/api/v1/rpc"
+            assert url.get_method() == "POST"
+            body = json.loads(url.data)
+            assert body == {
+                "jsonrpc": "2.0",
+                "id": "listDevices",
+                "method": "listDevices",
+            }
+            devices = [{"id": 2, "name": (home / "phone-device").read_text()}]
+            return Ready(json.dumps({**body, "result": devices}).encode())
         with (home / "readiness-checks").open("a") as trace:
             print(url, file=trace)
         if (home / "unhealthy").exists():

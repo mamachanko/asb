@@ -14,6 +14,7 @@ import _guest_openclaw as gateway
 from _guest_model_config import (
     ModelError,
     default_agent,
+    enable_plugin,
     read_config,
     replace_config,
     selected_model,
@@ -82,40 +83,6 @@ def available_models(
             yield "openai/" + row["id"], row.get("recommended") is True
 
 
-def enable_plugin(workload: gateway.Workload, config: dict) -> None:
-    launcher = workload.launcher
-    plugins = json.loads(
-        gateway._run(launcher, "plugins", "list", "--json", timeout=60)
-    )
-    matches = [p for p in plugins["plugins"] if p["id"] == "codex"]
-    if read_config() != config:
-        raise ModelError
-    if not matches:
-        node_bin = workload.runtime / "tools/node/bin"
-        gateway._run(
-            launcher,
-            "plugins",
-            "install",
-            "@openclaw/codex",
-            "--accept-capabilities",
-            env={
-                **os.environ,
-                "PATH": f"{node_bin}:/usr/local/bin:/usr/bin:/bin",
-            },
-            stdin=subprocess.DEVNULL,
-            timeout=600,
-        )
-    else:
-        (plugin,) = matches
-        if (
-            plugin.get("origin") != "bundled"
-            and plugin.get("trustedOfficialInstall") is not True
-        ):
-            raise ModelError
-        if not plugin["enabled"]:
-            gateway._run(launcher, "plugins", "enable", "codex", timeout=90)
-
-
 def select_model(
     workload: gateway.Workload, config: dict, agent: str, model: str
 ) -> None:
@@ -168,7 +135,7 @@ def connect(workload: gateway.Workload) -> str:
         if providers.get("openai") or has_api_credentials(workload, agent):
             return "custom"
         print("plugin", flush=True)
-        enable_plugin(workload, config)
+        enable_plugin(workload, config, "codex")
         config = read_config()
         if selected_model(config):
             return "existing"

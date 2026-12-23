@@ -273,6 +273,8 @@ else:
         assert role == "agent" and "-T" in sys.argv
         _, _, program, *args = shlex.split(command.removeprefix("exec "))
         os.environ.update(HOME=str(fixture), PATH="/usr/bin:/bin", XDG_DATA_HOME="")
+        if state.get("fresh_openclaw"):
+            exec_guest(fixture, program, *args)
         os.execv(sys.executable, [sys.executable, "-c", program, *args])
     elif (
         state.get("fresh_openclaw")
@@ -281,6 +283,9 @@ else:
     ):
         _, _, program, *args = shlex.split(command.removeprefix("exec "))
         exec_guest(fixture, program, *args)
+    elif " signal-channel hetzner " in command:
+        assert role == "agent"
+        print("skip" if command.endswith(" null") else "absent")
     elif command.endswith(" codex-setup hetzner"):
         assert role == "agent"
         print("skip")

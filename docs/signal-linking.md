@@ -31,12 +31,18 @@ The phone stays registered. Device credentials stay on the guest. ASB saves a de
 
 ## What ASB connects
 
+Use `asb machine signal-link sandbox` and `asb openclaw install sandbox --version latest` in either order. OpenClaw installation never asks for a phone scan. When both prerequisites are present, ASB verifies the device on that machine and installs or enables the official Signal plugin if needed. The guest runs the channel independently of your computer.
+
 | When | Result |
 | --- | --- |
 | Link Signal first | The machine becomes a linked device. Installing OpenClaw later connects the channel. |
 | Install OpenClaw first | Linking the machine connects the channel to its existing gateway. |
 | Channel setup fails after linking | Keep the link and retry the channel step without scanning again. |
 | Another known machine shares this account | Warn that both gateways could reply. Leave the other machine untouched. |
+
+**Signal device linked** confirms phone approval and a verified guest device. **Signal channel connected** means OpenClaw reports a running channel with a live event stream and a successful probe of the guest's managed daemon. ASB sends no test message. In scripts, channel results go to stderr so installation keeps its gateway result on stdout.
+
+If the channel fails, check the plugin and gateway, then run `asb machine signal-link sandbox` again. ASB rechecks the device and retries the connection without another scan. It leaves custom transports, named accounts, disabled channels and conflicting plugin policies alone. If the configured account differs, check which phone authorized the link. Remove the displayed device from **Signal → Settings → Linked devices** on that phone if you scanned the wrong account.
 
 Signal [delivers a copy to each linked device](https://signal.org/blog/a-synchronized-start-for-linked-devices/). The operator decides which gateways answer. The device list alone cannot tell ASB which gateways are running. ASB neither coordinates a handover nor requires access to the old machine.
 
@@ -84,7 +90,7 @@ For ASB, [signal-cli’s JSON-RPC interface](https://github.com/AsamK/signal-cli
 
 1. Run one short-lived `signal-cli jsonRpc --receive-mode=manual` process as the guest agent, without an account argument. Check `listAccounts` first. Preserve existing accounts. After an interrupted scan, check for a completed link before offering another QR.
 2. Render the short-lived `startLink` URI as a QR code locally. Keep it out of logs, inventory and scripted output. Call `finishLink` with that URI and the device name [in the same process](https://github.com/AsamK/signal-cli/issues/1712). The result identifies the bot account. Keep device credentials on the guest.
-3. Close the setup process before handing the account to [OpenClaw’s Signal plugin](https://docs.openclaw.ai/channels/signal). OpenClaw can install it with `openclaw plugins install @openclaw/signal`. Its `managed-native` transport can manage the installed binary over a private Unix socket. Preserve existing channel settings and leave access rules to OpenClaw.
+3. Close the setup process before handing the account to [OpenClaw’s Signal plugin](https://docs.openclaw.ai/channels/signal). OpenClaw can install it with `openclaw plugins install @openclaw/signal`. ASB configures the plugin’s `managed-native` transport to run the guest’s existing binary on `127.0.0.1:8080`. Keep that port private to the guest. On retry, ASB can check a device through the running daemon after verifying its gateway service, account and listener.
 4. Report device linking, channel connectivity and the ability to reply separately. A [channel probe](https://github.com/openclaw/openclaw/blob/v2026.11.12/extensions/signal/src/probe.ts#L58-L79) can succeed without an authorized sender or a working model. A failed plugin install should be recoverable without another scan.
 
 ## Research behind the decision
