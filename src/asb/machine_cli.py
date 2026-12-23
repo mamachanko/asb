@@ -1711,7 +1711,8 @@ def signal_link(
 ) -> None:
     """Link the machine to Signal with the bot phone.
 
-    Scan the QR in an interactive terminal. The guest agent needs signal-cli
+    Scan the QR in your browser. If the page cannot open, ASB shows the
+    same QR in your interactive terminal. The guest agent needs signal-cli
     with JSON-RPC support. Repeat the command to verify an existing ASB link.
     """
     with _report_error():
@@ -1721,7 +1722,8 @@ def signal_link(
 
 
 def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
-    from asb.signal_cli import show_qr
+    from asb.signal_browser import CANCELLED
+    from asb.signal_cli import qr_presentation
     from asb.signal_link import link_signal, signal_session
 
     _check_reboot(record)
@@ -1733,9 +1735,10 @@ def _signal_link(record: MachineRecord, *, start: bool = False) -> None:
     with Inventory(record.root).locked_record(record, "link Signal on") as current:
         session = signal_session(current, start=start)
         try:
-            link = link_signal(current, session, show_qr if _terminal() else None)
+            with qr_presentation(current.name) as show_qr:
+                link = link_signal(current, session, show_qr if _terminal() else None)
         except KeyboardInterrupt:
-            typer.echo("Cancelled.")
+            typer.echo(CANCELLED)
             return
         typer.echo(f"Signal device linked: {link.device_name}")
 

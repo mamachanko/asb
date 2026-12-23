@@ -1109,6 +1109,7 @@ def test_installed_signal_link(disposable_machine, installed_asb):
     try:
         with subprocess.Popen(
             [installed_asb, "m", "signal-link", name],
+            env={**os.environ, "BROWSER": "/usr/bin/false %s"},
             cwd=project,
             stdin=child,
             stdout=child,

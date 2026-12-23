@@ -1,10 +1,43 @@
-"""Signal QR presentation for an interactive terminal."""
+"""Present a Signal QR in a local browser or interactive terminal."""
+
+from contextlib import ExitStack, contextmanager, suppress
 
 import qrcode
 import typer
 
 from asb.machine import MachineError
+from asb.signal_browser import signal_page
 from asb.terminal_ui import output_size
+
+
+@contextmanager
+def qr_presentation(name: str):
+    with ExitStack() as stack:
+        refresh = None
+        first = True
+
+        def present(device: str, uri: str) -> None:
+            nonlocal first, refresh
+            if first:
+                first = False
+                with suppress(OSError):
+                    refresh = stack.enter_context(signal_page(name, device, uri))
+                if refresh:
+                    typer.echo(f"Device: {device}")
+                    typer.echo(
+                        "Scan the QR in your browser. Waiting for approval. "
+                        "Ctrl+C cancels."
+                    )
+                    return
+                stack.close()
+                typer.echo("Could not open the browser. Scan the QR below.")
+            if refresh:
+                refresh(uri)
+                typer.echo("QR refreshed in your browser.")
+            else:
+                show_qr(device, uri)
+
+        yield present
 
 
 def show_qr(device_name: str, uri: str) -> None:
