@@ -14,7 +14,13 @@ from urllib import request
 
 import _guest_openclaw as gateway
 from _guest_model_config import ModelError, enable_plugin, read_config, replace_config
-from _guest_signal_state import HOME, RECEIPT, device_state, has_account_data, live_device
+from _guest_signal_state import (
+    HOME,
+    RECEIPT,
+    device_state,
+    has_account_data,
+    live_device,
+)
 
 
 def channel_settings(number):

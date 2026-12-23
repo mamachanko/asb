@@ -6,6 +6,7 @@ import selectors
 import subprocess
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -18,6 +19,7 @@ def stream_command(
     cwd: Path | None = None,
     stdin: int | None = None,
     on_idle: Callable[[], None] | None = None,
+    on_interrupt: Callable[[], bytes] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     deadline = time.monotonic() + timeout
     with (
@@ -59,6 +61,12 @@ def stream_command(
                         if line:
                             output(line.decode(errors="replace"))
             returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except KeyboardInterrupt:
+            if process.stdin and on_interrupt:
+                with suppress(BrokenPipeError):
+                    process.stdin.write(on_interrupt())
+                    process.stdin.flush()
+            raise
         finally:
             # A guest watching stdin can close its own subprocesses on EOF.
             if process.stdin and process.poll() is None:

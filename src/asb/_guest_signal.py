@@ -22,9 +22,14 @@ from _guest_signal_state import (
 )
 
 
+class Undisplayed(Exception):
+    pass
+
+
 def read_reply(process, method):
     deadline = time.monotonic() + (165 if method == "finishLink" else 40)
     cancelled = None
+    discard = False
     readers = [process.stdout, sys.stdin]
     data = bytearray()
     while len(data) < 1024 * 1024:
@@ -37,6 +42,9 @@ def read_reply(process, method):
                 # A profile saved before sync completes buys time for the
                 # authoritative finishLink reply. It cannot prove ownership.
                 if not has_account_data():
+                    if discard and not data:
+                        process.terminate()
+                        raise Undisplayed
                     break
                 cancelled = None
             else:
@@ -47,6 +55,9 @@ def read_reply(process, method):
             # return, including when a partial reply has already arrived.
             if method != "finishLink":
                 break
+            # Only an explicit cancellation of an undisplayed QR is safe
+            # to discard. EOF alone leaves the pending receipt intact.
+            discard = os.read(sys.stdin.fileno(), 1) == b"x"
             readers.remove(sys.stdin)
             cancelled = time.monotonic()
             deadline = min(deadline, cancelled + 45)
@@ -181,12 +192,17 @@ def main(lock, link, mode):
     ) as process:
         try:
             return setup(process, link, mode)
+        except Undisplayed:
+            pass
         finally:
             process.stdin.close()
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 process.kill()
+    if not has_account_data():
+        save_receipt(dict(link, status="expired"))
+    return "cancelled"
 
 
 try:
