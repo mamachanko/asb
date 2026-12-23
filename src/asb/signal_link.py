@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from importlib.resources import files
+from pathlib import Path
 
 from asb.command_stream import stream_command
 from asb.docker_guest import DockerGuest, check_guest
@@ -14,10 +15,13 @@ from asb.hetzner_guest import GuestSSH
 from asb.hetzner_provision import start_guest
 from asb.hetzner_visit import verify_hetzner_login
 from asb.machine import (
+    NAME_PATTERN,
     Inventory,
     MachineError,
     MachineRecord,
+    QualifiedMachineID,
     _atomic_json,
+    _lock,
     observe_machine,
 )
 from asb.openclaw import model_guest_program
@@ -37,14 +41,24 @@ class SignalLink:
 
 
 def read_link(record: MachineRecord) -> SignalLink | None:
-    path = record.root / ".asb/signal" / f"{record.id}.json"
+    target = QualifiedMachineID(record.inventory_id, record.id)
+    return saved_link(record.root, target, record.name)
+
+
+def saved_link(
+    root: Path, target: QualifiedMachineID, name: str | None = None
+) -> SignalLink | None:
+    path = root / ".asb/signal" / f"{target.machine_id}.json"
     try:
         link = SignalLink(**json.loads(path.read_text()))
+        _, saved_name, _ = link.device_name.split(" · ")
         if (
-            link.inventory_id == record.inventory_id
-            and link.machine_id == record.id
+            NAME_PATTERN.fullmatch(saved_name)
+            and (name is None or saved_name == name)
+            and link.inventory_id == target.inventory_id
+            and link.machine_id == target.machine_id
             and re.fullmatch(r"[a-f0-9]{32}", link.attempt_id)
-            and link.device_name == f"ASB · {record.name} · {link.attempt_id[:8]}"
+            and link.device_name == f"ASB · {saved_name} · {link.attempt_id[:8]}"
             and (
                 link.account_id is None
                 or str(uuid.UUID(link.account_id)) == link.account_id
@@ -56,6 +70,50 @@ def read_link(record: MachineRecord) -> SignalLink | None:
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     raise MachineError("Cannot verify this machine's saved Signal association.")
+
+
+def _cleanup_reminder(
+    inventory: Inventory, target: QualifiedMachineID
+) -> SignalLink | None:
+    # The association survives deletion. Its machine record disappearing makes
+    # it a reminder, even if ASB exited before printing the deletion result.
+    try:
+        inventory.record_path(target.machine_id).lstat()
+    except FileNotFoundError:
+        return saved_link(inventory.root, target)
+    except OSError as error:
+        raise MachineError(f"Cannot check the machine record: {error}") from error
+    return None
+
+
+def pending_cleanup(inventory: Inventory) -> list[SignalLink]:
+    directory = inventory.root / ".asb/signal"
+    try:
+        paths = sorted(directory.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise MachineError(f"Cannot read Signal reminders: {error}") from error
+    identity = inventory.identity()
+    pending = []
+    for path in paths:
+        if path.suffix == ".json":
+            target = QualifiedMachineID(identity, path.stem)
+            if link := _cleanup_reminder(inventory, target):
+                pending.append(link)
+    return pending
+
+
+def confirm_cleanup(inventory: Inventory, link: SignalLink) -> None:
+    target = QualifiedMachineID(link.inventory_id, link.machine_id)
+    record = inventory.record_path(target.machine_id)
+    with _lock(record.with_suffix(".lock"), "confirm Signal cleanup"):
+        if (
+            inventory.identity() != target.inventory_id
+            or _cleanup_reminder(inventory, target) != link
+        ):
+            raise MachineError("The Signal reminder changed. Review it again.")
+        (inventory.root / ".asb/signal" / f"{target.machine_id}.json").unlink()
 
 
 def signal_session(record: MachineRecord, *, start: bool) -> DockerGuest | GuestSSH:

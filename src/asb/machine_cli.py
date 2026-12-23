@@ -46,6 +46,7 @@ from asb.machine import (
     MachineNotFound,
     MachineRecord,
     ProvisionError,
+    QualifiedMachineID,
     UncertainAllocationError,
     create_machine,
     delete_machine,
@@ -73,6 +74,12 @@ from asb.machine_recovery import (
 from asb.machine_review import review_deletion, show_machines
 from asb.openclaw import OpenClawStatus, connect_codex, gateway_status, openclaw_session
 from asb.setup_display import setup_display
+from asb.signal_link import (
+    SignalLink,
+    confirm_cleanup,
+    pending_cleanup,
+    saved_link,
+)
 from asb.status_report import model_guidance, model_summary, next_step, show_status
 from asb.task_menu import BackToMenu, Task
 from asb.terminal_ui import (
@@ -863,6 +870,11 @@ _NO_MACHINES = "No machines in this project."
 def _empty_inventory(ctx: typer.Context) -> None:
     typer.echo(_NO_MACHINES)
     typer.echo(f"Create one with: {_command(ctx, 'create')}")
+    try:
+        if pending_cleanup(Inventory.discover(ctx.obj)):
+            typer.echo(f"Review reminders with {_command(ctx, 'signal-cleanup')}")
+    except MachineError as error:
+        typer.echo(f"Cannot check Signal reminders. {error}", err=True)
 
 
 @machine_app.command("ls", cls=HelpCommand)
@@ -1137,7 +1149,22 @@ def _apply_deletion(
     )
     result = "Deleted" if destroyed else "Removed the inventory record for"
     suffix = "" if visual else f" ({deletion.machine_id})"
-    return f"{result} {deletion.name}{suffix}."
+    message = f"{result} {deletion.name}{suffix}."
+    target = QualifiedMachineID(deletion.inventory_id, deletion.machine_id)
+    return message + _signal_reminder(inventory, target, deletion.name)
+
+
+def _signal_reminder(
+    inventory: Inventory, target: QualifiedMachineID, name: str | None = None
+) -> str:
+    try:
+        link = saved_link(inventory.root, target, name)
+    except MachineError as error:
+        return f"\n{error} Check Linked devices on the bot phone."
+    if link is None:
+        return ""
+    command = asb_command("machine", "--project", str(inventory.root), "signal-cleanup")
+    return f"\n{_removal_steps(link)}\nReview reminders with {command}"
 
 
 def _pick_permanent_deletion(inventory: Inventory) -> None:
@@ -1226,6 +1253,7 @@ def delete(
     Run asb rm to review a machine before deleting it.
     With asb rm -y, your choice authorizes deletion.
     In scripts, pass a stable ASB ID with --yes.
+    Check Signal reminders later with asb machine signal-cleanup.
     """
     if selector is None and not plan and not yes:
         return deletion_task(ctx).run()
@@ -1342,6 +1370,12 @@ def _delete(
             typer.echo(
                 f"ASB machine {selector} is already absent from {inventory_path}."
             )
+            if not plan and (inventory_path / "signal").is_dir():
+                target = QualifiedMachineID.parse(selector) or QualifiedMachineID(
+                    inventory.identity(), selector
+                )
+                if reminder := _signal_reminder(inventory, target):
+                    typer.echo(reminder.lstrip())
             return
         result = _review_deletion(
             inventory,
@@ -1728,6 +1762,53 @@ def shell(
             picker = _access_picker(login=False, admin=admin)
             code = _pick_and_connect(ctx, inventory, picker, admin=admin, start=start)
     raise typer.Exit(code)
+
+
+def _removal_steps(link: SignalLink) -> str:
+    phone = "On the bot phone"
+    if link.account_id is None:
+        phone = "Link unconfirmed. On the phone used to scan the code"
+    return (
+        f"{phone}, open Signal → Settings → Linked devices.\n"
+        f"Remove {link.device_name} if it is still listed."
+    )
+
+
+@machine_app.command("signal-cleanup", cls=HelpCommand)
+def signal_cleanup(ctx: typer.Context) -> None:
+    """Review Signal device reminders for deleted machines.
+
+    In a terminal, select a device and confirm after checking the phone.
+    Outside a terminal, list pending reminders without clearing them.
+    """
+
+    with _report_error():
+        inventory = Inventory.discover(ctx.obj)
+        reminders = pending_cleanup(inventory)
+        if not reminders:
+            typer.echo("No pending Signal reminders.")
+            return
+        if supports_interactive_screen():
+            choice = choose_menu(
+                "Select a Signal device to check",
+                [link.device_name for link in reminders],
+                cancel_label="Cancel",
+            )
+            if choice is None:
+                return
+            reminders = [reminders[choice]]
+        for link in reminders:
+            typer.echo(QualifiedMachineID(link.inventory_id, link.machine_id))
+            typer.echo(_removal_steps(link))
+            if _terminal() and typer.confirm(
+                "Confirm the device is absent and clear this local reminder?",
+                default=False,
+            ):
+                confirm_cleanup(inventory, link)
+                typer.echo(
+                    f"You confirmed removal of {link.device_name}. "
+                    "ASB did not verify removal with Signal."
+                )
 
 
 @machine_app.command("signal-link", cls=HelpCommand)
