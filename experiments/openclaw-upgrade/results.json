@@ -1,0 +1,622 @@
+{
+  "date": "2026-12-19",
+  "asb_commit": "e6db5a5a9c7c2b4ab3b4238c73f23778ac2064de",
+  "backend": "Docker Desktop, linux/arm64, Ubuntu 24.04, runit",
+  "node": "24.22.1",
+  "native_commands": {
+    "before-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 2.1,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "started_utc": "2026-12-19T15:08:39.571358+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "default-preview": {
+      "command": "openclaw update --dry-run --json",
+      "exit": 1,
+      "seconds": 4.4,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:08:48.561114+00:00"
+    },
+    "exact-preview": {
+      "command": "openclaw update --tag 2026.12.15 --dry-run --json",
+      "exit": 1,
+      "seconds": 4.6,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:08:52.994306+00:00"
+    },
+    "previewed-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 2.1,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:08:57.576593+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "no-restart-preview": {
+      "command": "openclaw update --tag 2026.12.15 --no-restart --dry-run --json",
+      "exit": 1,
+      "seconds": 7.3,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:09:22.747462+00:00"
+    },
+    "live-apply": {
+      "command": "openclaw update --tag 2026.12.15 --json",
+      "exit": 1,
+      "seconds": 75.6,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:09:30.017823+00:00"
+    },
+    "during-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 4.1,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "activeRun": {
+        "status": "running",
+        "phase": "requested",
+        "reason": null
+      },
+      "lastRun": {
+        "status": "running",
+        "phase": "requested",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:10:23.378522+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "live-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 2.7,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:10:45.626055+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "stopped-preview": {
+      "command": "openclaw update --tag 2026.12.15 --dry-run --json",
+      "exit": 0,
+      "seconds": 6.7,
+      "dryRun": true,
+      "mode": "npm",
+      "installKind": "package",
+      "currentVersion": "2026.11.12",
+      "targetVersion": "2026.12.15",
+      "effectiveChannel": "stable",
+      "downgradeRisk": false,
+      "restart": true,
+      "actions": [
+        "Run global package manager update with spec openclaw@2026.12.15",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        "Restart gateway service and run doctor checks"
+      ],
+      "run": {
+        "status": "skipped",
+        "phase": "finished",
+        "reason": "dry-run"
+      },
+      "started_utc": "2026-12-19T15:11:05.508377+00:00",
+      "notes_count": 0
+    },
+    "stopped-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 2.9,
+      "channel": "stable",
+      "inspection_errors": [
+        "channels",
+        "service command"
+      ],
+      "lastRun": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:11:12.174285+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "stopped-apply": {
+      "command": "openclaw update --tag 2026.12.15 --json",
+      "exit": 0,
+      "seconds": 207.8,
+      "status": "ok",
+      "mode": "npm",
+      "run": {
+        "status": "succeeded",
+        "phase": "finished",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:11:26.923859+00:00",
+      "before": "2026.11.12",
+      "after": "2026.12.15"
+    },
+    "offline-progress-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 5.7,
+      "channel": "stable",
+      "inspection_errors": [
+        "channels",
+        "service command"
+      ],
+      "activeRun": {
+        "status": "running",
+        "phase": "validating",
+        "reason": null
+      },
+      "lastRun": {
+        "status": "running",
+        "phase": "validating",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:12:47.470489+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "after-apply-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 7.7,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "succeeded",
+        "phase": "finished",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:14:58.112961+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "first-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 4.1,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "succeeded",
+        "phase": "finished",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:15:57.599151+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "second-default-preview": {
+      "command": "openclaw update --dry-run --json",
+      "exit": 1,
+      "seconds": 6.4,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:16:07.882175+00:00"
+    },
+    "second-exact-preview": {
+      "command": "openclaw update --tag 2026.12.16 --dry-run --json",
+      "exit": 1,
+      "seconds": 5.5,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:16:14.246876+00:00"
+    },
+    "second-apply": {
+      "command": "openclaw update --tag 2026.12.16 --json",
+      "exit": 0,
+      "seconds": 104.7,
+      "status": "succeeded",
+      "phase": "finished",
+      "reason": null,
+      "started_utc": "2026-12-19T15:16:35.598896+00:00",
+      "before": "2026.12.15",
+      "after": "2026.12.16",
+      "verification": {
+        "booted": true,
+        "runningVersion": "2026.12.16",
+        "serviceRunning": true,
+        "versionMatch": true,
+        "coreReady": true
+      }
+    },
+    "second-progress-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 4.8,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "activeRun": {
+        "status": "running",
+        "phase": "staging",
+        "reason": null
+      },
+      "lastRun": {
+        "status": "running",
+        "phase": "staging",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:17:21.791664+00:00",
+      "latestVersion": "2026.12.16",
+      "available": true
+    },
+    "second-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 6.5,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "succeeded",
+        "phase": "finished",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:18:20.283566+00:00",
+      "latestVersion": null,
+      "available": false,
+      "selectedRelease": "2026.12.16",
+      "trial": "committed"
+    },
+    "current-preview": {
+      "command": "openclaw update --dry-run --json",
+      "exit": 0,
+      "seconds": 6.5,
+      "dryRun": true,
+      "mode": "npm",
+      "installKind": "package",
+      "currentVersion": "2026.12.16",
+      "targetVersion": "2026.12.16",
+      "effectiveChannel": "stable",
+      "downgradeRisk": false,
+      "restart": true,
+      "actions": [
+        "Core 2026.12.16 is already current; check for plugin updates on the serving release",
+        "Restart the running Gateway only if plugins change"
+      ],
+      "run": {
+        "status": "skipped",
+        "phase": "finished",
+        "reason": "dry-run"
+      },
+      "started_utc": "2026-12-19T15:18:55.189929+00:00",
+      "notes_count": 3
+    },
+    "reboot-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 5.5,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "succeeded",
+        "phase": "finished",
+        "reason": null
+      },
+      "started_utc": "2026-12-19T15:19:34.267611+00:00",
+      "latestVersion": null,
+      "available": false,
+      "selectedRelease": "2026.12.16",
+      "trial": "committed"
+    },
+    "newer-preview": {
+      "command": "openclaw update --tag 2026.12.18-beta.2 --dry-run --json",
+      "exit": 1,
+      "seconds": 11.5,
+      "status": "error",
+      "reason": "gateway-stop-unverified",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "gateway-stop-unverified"
+      },
+      "started_utc": "2026-12-19T15:19:49.270106+00:00"
+    },
+    "missing-preview": {
+      "command": "openclaw update --tag 9999.1.1 --dry-run --json",
+      "exit": 1,
+      "seconds": 7.5,
+      "status": "error",
+      "reason": "target-metadata-preflight",
+      "mode": "npm",
+      "run": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "target-metadata-preflight"
+      },
+      "started_utc": "2026-12-19T15:20:00.799501+00:00"
+    },
+    "final-status": {
+      "command": "openclaw update status --json",
+      "exit": 0,
+      "seconds": 5.8,
+      "channel": "stable",
+      "inspection_errors": [
+        "service command"
+      ],
+      "lastRun": {
+        "status": "failed",
+        "phase": "finished",
+        "reason": "target-metadata-preflight"
+      },
+      "started_utc": "2026-12-19T15:20:29.012678+00:00",
+      "latestVersion": null,
+      "available": false,
+      "selectedRelease": "2026.12.16",
+      "trial": "committed"
+    }
+  },
+  "observations": {
+    "before": {
+      "cli": "OpenClaw 2026.11.12 (d8f98b6)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.11.12",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        6350
+      ],
+      "runit_pid": 6350,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": true,
+      "asb": {
+        "installed": true,
+        "version": "2026.11.12",
+        "gateway": "healthy",
+        "detail": "OpenClaw 2026.11.12 \u00b7 agent \u00b7 loopback port 18789 \u00b7 enabled at boot"
+      }
+    },
+    "previewed": {
+      "cli": "OpenClaw 2026.11.12 (d8f98b6)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.11.12",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        6350
+      ],
+      "runit_pid": 6350,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": true,
+      "asb": {
+        "installed": true,
+        "version": "2026.11.12",
+        "gateway": "healthy",
+        "detail": "OpenClaw 2026.11.12 \u00b7 agent \u00b7 loopback port 18789 \u00b7 enabled at boot"
+      }
+    },
+    "live": {
+      "cli": "OpenClaw 2026.11.12 (d8f98b6)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.11.12",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        6350
+      ],
+      "runit_pid": 6350,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": true,
+      "asb": {
+        "installed": true,
+        "version": "2026.11.12",
+        "gateway": "healthy",
+        "detail": "OpenClaw 2026.11.12 \u00b7 agent \u00b7 loopback port 18789 \u00b7 enabled at boot"
+      }
+    },
+    "first": {
+      "cli": "OpenClaw 2026.12.15 (5a832c2)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.12.15",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        10476
+      ],
+      "runit_pid": 10476,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": false,
+      "asb": {
+        "installed": null,
+        "version": null,
+        "gateway": "unknown",
+        "detail": "Cannot verify the installed OpenClaw version."
+      }
+    },
+    "second": {
+      "cli": "OpenClaw 2026.12.16 (012a457)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.12.16",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        11385
+      ],
+      "runit_pid": 11378,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": false,
+      "asb": {
+        "installed": null,
+        "version": null,
+        "gateway": "unknown",
+        "detail": "Cannot verify the installed OpenClaw version."
+      }
+    },
+    "reboot": {
+      "cli": "OpenClaw 2026.12.16 (012a457)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.12.16",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        19
+      ],
+      "runit_pid": 12,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": false,
+      "asb": {
+        "installed": null,
+        "version": null,
+        "gateway": "unknown",
+        "detail": "Cannot verify the installed OpenClaw version."
+      }
+    },
+    "final": {
+      "cli": "OpenClaw 2026.12.16 (012a457)",
+      "marker": "installed 2026.11.12",
+      "gateway": "2026.12.16",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        19
+      ],
+      "runit_pid": 12,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": false,
+      "asb": {
+        "installed": null,
+        "version": null,
+        "gateway": "unknown",
+        "detail": "Cannot verify the installed OpenClaw version."
+      }
+    },
+    "control": {
+      "cli": "OpenClaw 2026.12.16 (012a457)",
+      "marker": "installed 2026.12.16",
+      "gateway": "2026.12.16",
+      "healthy": true,
+      "ready": true,
+      "listener_pids": [
+        19
+      ],
+      "runit_pid": 12,
+      "service_matches_original": true,
+      "workspace_note_present": true,
+      "timezone": "Europe/Berlin",
+      "token_matches_original": true,
+      "config_matches_original": false,
+      "asb": {
+        "installed": true,
+        "version": "2026.12.16",
+        "gateway": "healthy",
+        "detail": "OpenClaw 2026.12.16 \u00b7 agent \u00b7 loopback port 18789 \u00b7 enabled at boot"
+      }
+    }
+  },
+  "before_manual_start": {
+    "runit": "down",
+    "port_18789_listening": false,
+    "cli": "OpenClaw 2026.12.15 (5a832c2)",
+    "restart_skipped_on_stderr": true,
+    "asb": {
+      "installed": null,
+      "version": null,
+      "gateway": "unknown",
+      "detail": "Cannot verify the installed OpenClaw version."
+    }
+  },
+  "after_restoring_original_marker": {
+    "installed": null,
+    "version": null,
+    "gateway": "unknown",
+    "detail": "Cannot verify the installed OpenClaw version."
+  },
+  "experiment_containers_remaining": 0
+}

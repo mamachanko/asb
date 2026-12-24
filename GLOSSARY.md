@@ -82,7 +82,23 @@ The exact release the operator chose for a **Machine**. For a choice like `lates
 
 **Installed OpenClaw version**
 
-The release reported by OpenClaw on a **Machine**. It can differ from the **Requested OpenClaw version**.
+The release reported by the OpenClaw command on a **Machine**. It can differ from the **Requested OpenClaw version**.
+
+**Running OpenClaw version**
+
+The release reported by the gateway serving a **Machine**. It can differ from the **Installed OpenClaw version** while a restart is pending.
+
+**OpenClaw upgrade**
+
+A deliberate move to a newer OpenClaw release on one **Machine**. It is complete when the **Installed OpenClaw version** and **Running OpenClaw version** both match the approved release and **Gateway health** is good.
+
+**OpenClaw update channel**
+
+The saved preference OpenClaw uses to recommend releases on a **Machine**. Choosing an exact release for one upgrade leaves the channel unchanged.
+
+**OpenClaw upgrade preview**
+
+OpenClaw’s dry run for a **Machine**. It can report the target release, expected restarts, warnings or blockers. The preview and the actual **OpenClaw upgrade** can use different checks.
 
 **Interrupted OpenClaw installation**
 
