@@ -1,4 +1,7 @@
-# Machine doctor (planned expansion)
+# Machine Doctor
+
+Draft specification · [Why diagnosis and access are separate](adr/0006-machine-diagnosis.md)
+· [Glossary](../GLOSSARY.md)
 
 Use `asb machine doctor [NAME_OR_ID]` for one diagnosis of a managed machine.
 Today it checks readiness, gateway health and the optional local model.
@@ -12,7 +15,11 @@ the selected machine's view. The dashboard also updates that view on entry,
 when the selection changes and after an action. There is no timer. These
 view updates and ordinary status requests never initiate a diagnosis.
 Show the date and outcome of the last Doctor report separately from live
-status and readiness.
+status and readiness. **Review findings** opens the saved report.
+
+During a refresh or diagnosis, show the selected machine, the current
+operation and elapsed time on slow steps. Identify provider requests,
+SSH connections, package lookups and OpenClaw commands as they run.
 
 ## Running a diagnosis
 
@@ -51,18 +58,21 @@ managed container and its isolation settings. The operator's computer and
 unrelated containers are outside scope. Passing selected checks does not
 establish CIS compliance.
 
-### Choosing and preparing the checks
+### Running the checks
 
-On Hetzner, test OpenSCAP with a pinned release of the ComplianceAsCode
-Ubuntu 24.04 Level 1 Server rules. Verify that the scanner can evaluate
-the selected rules on an ASB guest before adopting the combination.
-On Docker, use the existing inspection of the selected container and
-report each isolation finding separately.
+On Hetzner, use OpenSCAP and the pinned Ubuntu 24.04 Level 1 Server
+profile below. Verify both the release archive and the Ubuntu data stream.
+Cache the compressed rules locally and verify them before reuse.
 
-Provision required tools during new machine setup. Offer an explicit
-preparation step for existing machines. Doctor never installs missing
-tools. It marks the affected checks as unverified and explains how to
-prepare the machine.
+Reuse an installed scanner. If it is absent, automatically download the
+scanner and its dependencies from the guest's configured Ubuntu sources.
+Unpack them in temporary storage and clean up on exit. If the download
+fails, retry with fresh APT indexes in that workspace. Never install
+packages during diagnosis. If the scanner still cannot run, mark the
+benchmark incomplete and retain all other findings.
+
+On Docker, inspect the selected container and report each isolation
+finding separately.
 
 Preserve the upstream result when ASB deliberately differs from a
 recommendation. For example, ASB gives the operator's admin account
@@ -106,8 +116,10 @@ totals.
 ## What the operator can conclude
 
 Lead with urgent findings and next steps in the terminal. Summarize
-passing checks. With `--json`, write one redacted report containing every
-check to stdout. Keep progress and prompts on stderr.
+passing checks. Show every recommendation and its next step. Group Ubuntu
+benchmark rules by assessment and make each result available through
+`--review` or `--details`. With `--json`, write one redacted report containing
+every check to stdout. Keep progress and prompts off stdout in JSON mode.
 
 Report what passed, what needs attention, what could not be verified and
 what does not apply. If any applicable check remains unresolved, mark the
@@ -153,9 +165,10 @@ the machine is deleted. A machine that reuses the name has its own identity
 and cannot inherit the report.
 
 Use `asb machine doctor NAME_OR_ID --last` to read the saved report
-offline, including its original timestamp and outcome. Support `--json`
-for the same report. Reading it never contacts the provider, starts new
-checks or replaces the saved result.
+offline, including its original timestamp and outcome. Return the original exit code.
+Support `--json`, `--review` and `--details` for the same report.
+Reading it never contacts the provider, starts new checks or replaces the
+saved result.
 
 For example, if yesterday's checks passed and SSH times out today, today's
 report shows an incomplete diagnosis. The last readiness check can still
