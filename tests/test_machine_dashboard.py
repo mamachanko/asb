@@ -20,10 +20,10 @@ def test_dashboard_checks_the_filtered_machine_and_holds_results(status_inventor
         start = len(terminal.output)
         terminal.send(b"\r")
         terminal.wait_for(
-            "Filter: stop", "Stopped", "Check readiness", frame=True, from_byte=start
+            "Filter: stop", "Stopped", "Run doctor", frame=True, from_byte=start
         )
         start = len(terminal.output)
-        terminal.click("Check readiness")
+        terminal.click("Run doctor")
         terminal.wait_for(
             "Readiness checks for stopped", "FAIL", "[Enter] Dashboard", from_byte=start
         )

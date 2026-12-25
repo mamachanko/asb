@@ -464,6 +464,7 @@ def _remove_local_state(record: MachineRecord) -> None:
             "machine.tf.json",
         ):
             (directory / name).unlink(missing_ok=True)
+        record.report_path.unlink(missing_ok=True)
         record.path.unlink()
     except OSError as error:
         raise MachineError(

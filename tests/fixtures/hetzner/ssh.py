@@ -10,7 +10,13 @@ import sys
 import time
 from pathlib import Path
 
-from simulated_guest import exec_guest, guest_command, run_tui
+from simulated_guest import (
+    benchmark_response,
+    doctor_response,
+    exec_guest,
+    guest_command,
+    run_tui,
+)
 
 HOST_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHpj4ghnVu6aNHGpnGO2WFo7SCEM2p0kVUVV7ZuuirII"
@@ -176,7 +182,17 @@ else:
         (fixture / "active-ssh").write_text(str(os.getpid()))
         relay(state["gateway_port"])
         sys.exit(0)
-    if "systemctl reboot" in command:
+    if "xccdf eval --profile" in command:
+        assert role == "admin" and "--remediate" not in command
+        assert sys.stdin.buffer.read() == b"pinned test data"
+        record("benchmark")
+        if state.get("scanner_error"):
+            sys.exit(42)
+        print(json.dumps(benchmark_response()))
+    elif (response := doctor_response(command)) is not None:
+        record("diagnostic")
+        print(json.dumps(response))
+    elif "systemctl reboot" in command:
         assert role == "admin"
         allocated = json.loads(record_path.read_text())["hetzner"]
         assert allocated["reboot_pending"] is True

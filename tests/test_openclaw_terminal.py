@@ -1720,7 +1720,7 @@ def test_dashboard_does_not_offer_install_when_gateway_check_fails(ready_hetzner
             "OpenClaw gateway",
             "Unknown",
             "Could not run",
-            "Check again",
+            "Refresh",
             frame=True,
             timeout=3,
         )
@@ -1741,7 +1741,7 @@ def test_dashboard_blocks_recovery_during_an_active_install(
     with (directory / "install.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with asb.dashboard() as terminal:
-            frame = terminal.wait_for("Busy", "Check again", frame=True, timeout=3)
+            frame = terminal.wait_for("Busy", "Refresh", frame=True, timeout=3)
             assert "Resume installation" not in frame
             assert "Install OpenClaw" not in frame
             terminal.send(b"\x1b")
@@ -1855,9 +1855,7 @@ def test_dashboard_and_picker_hide_restore_while_local_install_runs(
         installer.wait_for("Waiting for gateway health")
         project = ("-p", str(docker.root))
         with asb.dashboard(*project) as dashboard:
-            frame = dashboard.wait_for(
-                "Check readiness", "OpenClaw gateway", frame=True
-            )
+            frame = dashboard.wait_for("Run doctor", "OpenClaw gateway", frame=True)
             assert "Busy" in frame and "Restore gateway" not in frame
             dashboard.send(b"\x1b")
             assert dashboard.process.wait(timeout=3) == 0

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 from itertools import count
 from pathlib import Path
@@ -120,6 +121,14 @@ def simulate_lost_destroy_response(command, *args, **kwargs):
 
 
 subprocess.run = simulate_lost_destroy_response
+
+
+if sys.argv[0] == "-m" or Path(sys.argv[0]).name == "asb":
+    from simulated_guest import benchmark_content
+
+    from asb import doctor_benchmark
+
+    doctor_benchmark.load_content = benchmark_content
 
 
 guest = root / "guest.json"

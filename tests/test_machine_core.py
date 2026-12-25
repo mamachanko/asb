@@ -929,8 +929,10 @@ def test_delete_removes_only_exact_owned_container_and_record(inventory, docker,
     plan = machine.plan_deletion(inventory, record.id)
     docker.calls.clear()
 
+    record.report_path.parent.mkdir(exist_ok=True)
+    record.report_path.write_text("{}")
     machine.delete_machine(inventory, plan)
-
+    assert not record.report_path.exists()
     assert record.provider_id not in docker.containers
     assert not record.path.exists()
     effects = deletion_effects(docker)

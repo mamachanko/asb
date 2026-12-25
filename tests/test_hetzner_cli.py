@@ -266,7 +266,7 @@ def test_terminal_status_inspects_sole_stopped_or_incomplete_record(
     ("step", "power", "label", "action"),
     [
         ("allocated", "running", "Resume setup", ["create", "--resume"]),
-        ("baseline", "running", "Check readiness", ["doctor"]),
+        ("baseline", "running", "Run doctor", ["doctor"]),
         ("baseline", "exited", "Resume setup", ["create", "--resume"]),
         ("ready", "exited", "Open agent shell", ["shell", "--start"]),
         ("ready", "created", "Open agent shell", ["shell", "--start"]),
@@ -286,7 +286,7 @@ def test_dashboard_offers_inline_action_and_copyable_docker_recovery(
 
     root = docker.root.rename(docker.root.with_name("agent  :rocket:"))
     with asb.dashboard("--project", str(root), width=80, height=18) as terminal:
-        frame = terminal.wait_for("Saved setup", "Check again", frame=True)
+        frame = terminal.wait_for("Saved setup", "Refresh", frame=True)
         assert label in frame
         assert ("Open agent shell" in frame) == (step != "allocated")
         if step == "baseline" and power == "running":
@@ -1892,7 +1892,7 @@ def test_legacy_reboot_pending_blocks_shell_until_verified(ready_hetzner):
         assert f"doctor {recovery_id(guest.parent)}" in stderr
         assert json.loads(guest.read_text())["commands"] == []
     with asb.dashboard() as terminal:
-        frame = terminal.wait_for("Reboot pending", "Check again", frame=True)
+        frame = terminal.wait_for("Reboot pending", "Refresh", frame=True)
         assert re.search(r"Saved setup +Completed", frame)
         assert "Resume setup" not in frame
         assert "Open agent shell" not in frame
@@ -2011,15 +2011,15 @@ def test_dashboard_shows_unsaved_reboot_after_refresh(ready_hetzner):
     asb, cloud, guest, machine_id = ready_hetzner
     path, _ = _deletion_paths(cloud, machine_id)
     with asb.dashboard() as terminal:
-        terminal.wait_for("Ready for agent shell", "Check again", frame=True)
+        terminal.wait_for("Ready for agent shell", "Refresh", frame=True)
         ready = json.loads(guest.read_text())
         guest.write_text(json.dumps({**ready, "reboot_pending": True}))
         with path.with_suffix(".lock").open("a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             start = len(terminal.output)
-            terminal.click("Check again")
+            terminal.click("Refresh")
             frame = terminal.wait_for(
-                "Reboot pending", "Check again", frame=True, from_byte=start
+                "Reboot pending", "Refresh", frame=True, from_byte=start
             )
             assert "Machine inventory is busy" in frame
             assert "Open agent shell" not in frame
@@ -3366,6 +3366,9 @@ def test_hetzner_delete_by_stable_id_retires_cloud_resources_and_local_state(
 ):
     asb, cloud_file, _, machine_id = ready_hetzner
     record, tofu = _deletion_paths(cloud_file, machine_id)
+    report = cloud_file.parent / ".asb" / "doctor" / f"{machine_id}.json"
+    report.parent.mkdir()
+    report.write_text("{}")
     legacy_label = "misleading-saved-project"
     record.write_text(
         json.dumps({**json.loads(record.read_text()), "context": legacy_label})
@@ -3380,6 +3383,7 @@ def test_hetzner_delete_by_stable_id_retires_cloud_resources_and_local_state(
     assert code == 0, stdout + stderr
     assert f"Deleted sandbox ({machine_id})" in stdout
     assert legacy_label not in stdout + stderr
+    assert not report.exists()
     cloud = json.loads(cloud_file.read_text())
     assert cloud["destroyed"] == [
         ["hcloud_server.machine", "914"],
@@ -3867,10 +3871,10 @@ def test_slow_doctor_clears_the_wait_before_a_failed_check(status_inventory):
     with asb.dashboard(*args, width=152, height=44) as terminal:
         transcript = terminal.wait_for("FAIL", "Pending allocation", "needs setup")
         assert terminal.process.wait(timeout=5) == 1
-        assert f"Checking readiness for {hetzner.name}" in transcript
+        assert f"Doctor · {hetzner.name} · Checking Hetzner server status" in transcript
         before, results = terminal.output.split(b"Readiness checks for", 1)
-        assert b"\x1b[2K" in before.rsplit(b"Checking readiness", 1)[-1]
-        assert b"Checking readiness" not in results
+        assert b"\x1b[2K" in before.rsplit(b"Checking Hetzner server status", 1)[-1]
+        assert b"Checking Hetzner server status" not in results
 
 
 def test_interrupt_during_listing_restores_the_terminal(status_inventory):
@@ -3905,7 +3909,7 @@ def test_doctor_skips_animation_when_unneeded(status_inventory, mode):
         assert terminal.process.returncode == 1
         transcript = terminal.output + (stdout or b"")
         assert b"Readiness checks for" in transcript
-        assert b"Checking readiness" not in transcript
+        assert b"Checking Hetzner server status" not in transcript
         assert b"\x1b" not in transcript
 
 
