@@ -2511,7 +2511,7 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
         terminal.wait_for("Creating Hetzner SSH firewall")
         assert terminal.process.poll() is None
         (tmp_path / "allow-apply").touch()
-        terminal.wait_for("Installing yq 4.52.2.")
+        terminal.wait_for("Installing yq 4.55.1.")
         assert terminal.process.poll() is None
         code, stdout, stderr = asb("create", "--resume", "sandbox")
         assert code == 1, stdout + stderr
@@ -2526,7 +2526,7 @@ def test_setup_shows_safe_progress_and_preserves_access_during_furnishing(
         assert stdout == "agent /home/agent sandbox\n"
 
         (tmp_path / "allow-furnish").touch()
-        terminal.wait_for("yq 4.52.2 installed.", "Agent environment ready")
+        terminal.wait_for("yq 4.55.1 installed.", "Agent environment ready")
         assert terminal.process.wait(timeout=5) == 0
         assert b"guest-private-secret" not in terminal.output
         assert b"fixture-token" not in terminal.output
@@ -2835,8 +2835,8 @@ def test_hetzner_pty_resumes_interrupted_first_contact_and_furnishing(
             "Resume machine setup", "Last verified: SSH host key", frame=True
         )
         terminal.click("sandbox")
-        terminal.wait_for("Updates verified", "Installing yq 4.52.2.")
-        current = terminal.wait_for("Installing yq 4.52.2.", frame=True)
+        terminal.wait_for("Updates verified", "Installing yq 4.55.1.")
+        current = terminal.wait_for("Installing yq 4.55.1.", frame=True)
         assert "Updates verified" not in current
         assert "Ubuntu security updates verified" in current
         terminal.process.send_signal(signal.SIGINT)
@@ -2993,7 +2993,7 @@ def test_purchase_resume_recovers_host_and_agent_across_processes(
     assert "Host ready" in stdout
     assert "Agent environment ready" in stdout
     assert "Reboot pending" not in stdout
-    assert "yq 4.52.2 installed." in stderr
+    assert "yq 4.55.1 installed." in stderr
 
     code, stdout, stderr = asb("create", "--resume", "sandbox")
     assert code == 0, stdout + stderr
