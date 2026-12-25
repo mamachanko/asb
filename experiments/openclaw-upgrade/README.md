@@ -11,6 +11,8 @@
 
 [Recorded observations](results.json) include selected JSON fields, exit codes, wall times and gateway checks. The experiment used one disposable Docker machine and synthetic data. I deliberately tried each stable upgrade after the corresponding preview refused. On a working machine, investigate a refusal before proceeding.
 
+See the [interactive terminal captures](terminal.md) for a later upgrade to 2026.12.20. On Docker the wizard and plain update both refused. Supplying the exact release worked.
+
 ## What worked with the original gateway running?
 
 I created a disposable Ubuntu 24.04 ARM64 container with ASB, installed OpenClaw 2026.11.12 and ran its own updater as `agent`. OpenClaw detected npm and the private Node 24.22.1 prefix. It recommended 2026.12.16 on the default stable channel. I chose 2026.12.15 for the first upgrade so I could also test the newer updater on a subsequent release.

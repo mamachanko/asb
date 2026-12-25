@@ -2,7 +2,13 @@
 
 Research, 2026-12-19
 
-In the [Docker experiment](../experiments/openclaw-upgrade/README.md), OpenClaw upgraded in place twice. Both live previews refused with `gateway-stop-unverified`. The 2026.11.12 updater needed a stop and start through runit. The 2026.12.15 updater handled the live upgrade and restart itself. Both left ASB’s version record stale. The experiment used JSON output. The [proposed terminal handoff](interactive-cli.md#openclaw-upgrades-proposed) still needs an interactive trial. The Hetzner observations below come from source review only.
+In the [Docker experiment](../experiments/openclaw-upgrade/README.md), OpenClaw upgraded in place twice. Both live previews refused with `gateway-stop-unverified`. The 2026.11.12 updater needed a stop and start through runit. The 2026.12.15 updater handled the live upgrade and restart itself. Both left ASB’s version record stale. That experiment used JSON output. The Hetzner observations below come from source review only.
+
+## What does an operator see on Docker?
+
+In the [25 December terminal trial](../experiments/openclaw-upgrade/terminal.md), 2026.12.15 recommended 2026.12.20 on stable. Both `openclaw update` and the wizard with default answers directed the operator to the external supervisor and exited 1. The wizard asked about channel and restart. Cancelling it returned 0.
+
+With the gateway still running, `openclaw update --tag 2026.12.20` started immediately. It printed a run ID, went quiet for about 47 seconds on one machine and 133 seconds on the other, then reported activation, restart and success. The exact target matters for the [proposed command](interactive-cli.md#openclaw-upgrades-proposed). The tests establish this behavior for one installed updater and target on runit. They do not establish it for other releases or systemd.
 
 ASB [pins the installer](https://github.com/mamachanko/asb/blob/e6db5a5a9c7c2b4ab3b4238c73f23778ac2064de/src/asb/_guest_openclaw.py#L21-L29) at [OpenClaw 2026.11.12](https://github.com/openclaw/openclaw/blob/d8f98b6c6bcc6296fef81a2347bf6121138738d6/package.json#L1-L7). [ADR 0002](adr/0002-openclaw-release-selection.md) lets the operator choose the runtime separately and keeps recovery on the installed release. The **installed** updater handles the first step, even when the target has a different update mechanism. This note uses 2026.11.12 as the baseline and compares it with [2026.12.15](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/cli/update.md#L16-L37).
 
