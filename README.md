@@ -36,6 +36,8 @@ Open **Manage machines** or run `./scripts/demo m` to explore four examples.
 | `unfinished` | Resume Docker setup from the dashboard or run `./scripts/demo resume` in a fresh session. |
 | `lab` | Read the Hetzner machine’s gateway logs, restore the gateway at its installed release and check the logs again. |
 
+On `lab`, choose **Run doctor** to see a failed gateway check and a routine update. Press Enter to return to the dashboard, then choose **Review findings** to explore the saved report. The demo uses simulated findings and runs no scanner.
+
 You can also review and confirm deletion. Changes affect only the temporary inventory. Exit and restart the demo to reset all four examples.
 
 The demo ignores your credentials. Codex sign-in, external apps, downloads and network requests are disabled. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.

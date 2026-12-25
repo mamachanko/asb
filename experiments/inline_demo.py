@@ -213,7 +213,7 @@ class Demo:
             record.id, OpenClawStatus(False, None, "absent", "Not installed")
         )
 
-    def visit(self, record):
+    def visit(self, record, *, progress):
         from asb.hetzner_visit import HetznerVisit
 
         runtime = self.gateway(record)
@@ -241,6 +241,26 @@ class Demo:
         return machine.MachineDiagnosis(
             (check, gateway), gateway.passed is not False, openclaw=runtime
         )
+
+    def collect(self, inventory, record, diagnosis, model, progress, archive):
+        from asb.doctor_report import check, save_report
+        from asb.machine_doctor import model_row, readiness_rows
+
+        rows = readiness_rows(record, diagnosis, diagnosis.openclaw)
+        if model:
+            rows.append(model_row(model))
+        if record.setup_complete and self.power(record) == "running":
+            rows.append(
+                check(
+                    "Ubuntu",
+                    "apt.routine",
+                    "Ubuntu updates",
+                    "advice",
+                    "Demo package update available.",
+                    "Review the package before updating.",
+                )
+            )
+        return save_report(record, rows, None)
 
     def install(self, record, state, version, progress, **kwargs):
         for stage in (
@@ -291,6 +311,7 @@ class Demo:
 
         with approved_record(self.inventory, plan) as record:
             verify_impact(plan, self.plan(self.inventory, record))
+            record.report_path.unlink(missing_ok=True)
             record.path.unlink()
             self.gateways.pop(record.id, None)
             self.stopped.discard(record.id)
@@ -350,6 +371,7 @@ class Demo:
             LocalModelStatus("absent", "absent", False)
         )
         machine_cli.doctor_machine = self.diagnose
+        machine_cli.collect = self.collect
 
         openclaw_cli.start_for_install = self.start
         openclaw_cli.openclaw_session = lambda record: record
