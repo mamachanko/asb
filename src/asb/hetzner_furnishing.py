@@ -39,13 +39,13 @@ _ASSETS = {
     ),
     "yq": (
         # renovate: datasource=github-releases depName=mikefarah/yq
-        "4.52.2",
-        "mikefarah/yq/releases/download/v4.52.2/yq_linux_{arch}",
+        "4.55.1",
+        "mikefarah/yq/releases/download/v4.55.1/yq_linux_{arch}",
         "yq",
         ("amd64", "arm64"),
         (
-            "a74bd266990339e0c48a2103534aef692abf99f19390d12c2b0ce6830385c459",
-            "c82856ac30da522f50dcdd4f53065487b5a2927e9b87ff637956900986f1f7c2",
+            "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9",
+            "69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9",
         ),
     ),
     "wt": (
