@@ -90,6 +90,34 @@ Show aliases in help and shell completion. Complete machine names and IDs from l
 
 Only deletion accepts `-y`. For shell access, Codex login, Signal linking, OpenClaw installation, terminal and browser access, gateway logs and local model commands, ask before starting a stopped machine unless the operator supplied `--start`. Inventory and diagnostic commands never start machines. A billable Hetzner purchase always requires fresh confirmation.
 
+## OpenClaw upgrades (proposed)
+
+Run `asb openclaw upgrade [NAME_OR_ID]` (alias `asb oc upgrade`) or choose **Upgrade OpenClaw** in the OpenClaw menu or machine dashboard. Select one managed Docker or Hetzner machine. Opening the dashboard does not trigger a release check.
+
+ASB identifies the machine, checks the installed version and asks OpenClaw for the recommended release on its saved channel. An exact version applies once. If the machine is current, say so and stop. Decline downgrades. If the gateway reports a different version, show both and resolve the discrepancy first. If it cannot answer, warn the operator and allow an upgrade when ASB can verify ownership.
+
+Ask once before handing over the terminal. The [tested updater](../experiments/openclaw-upgrade/terminal.md) started an exact release immediately without asking. A confirmation could look like this.
+
+```text
+The gateway may restart. OpenClaw can go quiet for a few minutes.
+Upgrade sandbox from OpenClaw 2026.12.15 to 2026.12.20? [y/N]
+```
+
+Run `openclaw update --tag <approved-version>` as the machine’s `agent` where supported. Leave the saved channel unchanged. If this updater cannot target that release, explain the limitation. Let OpenClaw display its own progress, prompts, restart messages and errors. Leave backups to the operator.
+
+Use `--dry-run` only when requested. Show OpenClaw’s result and stop. In the [Docker experiment](../experiments/openclaw-upgrade/README.md), a preview refused an upgrade that the native updater could perform. An explicit refusal during the upgrade stops the attempt. Never silently reinstall or interrupt a running gateway to get around a refusal.
+
+After OpenClaw returns, verify the service identity and compare the installed release with the healthy local gateway’s version before updating ASB’s record. If the approved release still needs a start, ASB may start the verified, stopped service once it confirms no restart is underway. If all checks pass, return without a second success screen. If ASB cannot verify or record the result, say what remains unresolved. If the connection drops, inspect the existing attempt before offering a retry. See the [proposed decision](adr/0007-native-openclaw-upgrades.md) and [updater research](openclaw-upgrades.md).
+
+### Programmatic use (proposed)
+
+```sh
+asb oc upgrade sandbox --dry-run --json
+asb oc upgrade sandbox --version 2026.12.15 --apply --json
+```
+
+The two commands are independent. Require a machine, an exact version and `--apply` for unattended changes. Return warnings and the native outcome as structured data. Selecting `--json` alone never authorizes an upgrade.
+
 ## OpenClaw access
 
 Run either command in an interactive terminal on your computer. Both work with Docker and Hetzner machines.
