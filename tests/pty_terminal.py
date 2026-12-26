@@ -143,7 +143,7 @@ class Terminal:
             if frame:
                 transcript = transcript.rsplit(b"\r\x1b[0K", 1)[-1]
             output = _ANSI.sub("", transcript.decode(errors="replace"))
-            complete = not frame or transcript.endswith(b"\n\x1b[K")
+            complete = not frame or transcript.endswith(b"\x1b[0K")
             if complete and all(fragment in output for fragment in expected):
                 return output
             remaining = deadline - time.monotonic()

@@ -322,20 +322,26 @@ def test_arrow_keys_skip_an_unavailable_offer(terminal):
 
 
 def test_mouse_browses_the_full_catalog_and_carries_offer_into_review(terminal):
-    preferred = terminal.wait_for("[Esc] Cancel", "Sold out")
+    preferred = terminal.wait_for("[Esc] Cancel", "Sold out", frame=True)
     assert "cax21" not in preferred
 
     start = len(terminal.output)
     terminal.click("cx23")
-    terminal.wait_for("▸ cx33", "◆ Falkenstein · fsn1", "[Esc] Cancel", from_byte=start)
+    terminal.wait_for(
+        "▸ cx33", "◆ Falkenstein · fsn1", "[Esc] Cancel", from_byte=start, frame=True
+    )
 
     start = len(terminal.output)
     terminal.click("Show all offers")
-    terminal.wait_for("cax21", "Show preferred offers", "[Esc] Cancel", from_byte=start)
+    terminal.wait_for(
+        "cax21", "Show preferred offers", "[Esc] Cancel", from_byte=start, frame=True
+    )
 
     start = len(terminal.output)
     terminal.click("cax21")
-    terminal.wait_for("▸ cax21", "◆ Ashburn · ash", "[Esc] Cancel", from_byte=start)
+    terminal.wait_for(
+        "▸ cax21", "◆ Ashburn · ash", "[Esc] Cancel", from_byte=start, frame=True
+    )
 
     start = len(terminal.output)
     terminal.click("Review")
