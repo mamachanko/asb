@@ -4,9 +4,13 @@ set -eu
 cd "$(dirname "$0")/.."
 
 mode=${1-full}
-if [ "$mode" = integration ]; then shift; fi
+group=
+case "$mode" in
+    unit|integration) shift ;;
+esac
 case "$mode:$#:${1-}" in
-    full:0:|unit:1:unit|smoke:1:smoke|integration:0:) unset HCLOUD_TOKEN ;;
+    full:0:|unit:0:|smoke:1:smoke|integration:0:) unset HCLOUD_TOKEN ;;
+    unit:1:slow|unit:1:rest) unset HCLOUD_TOKEN; group=$1; shift ;;
     integration:1:--hetzner)
         if [ -n "${CI+x}${GITHUB_ACTIONS+x}" ]; then
             echo "Live Hetzner verification is forbidden in CI." >&2
@@ -16,8 +20,24 @@ case "$mode:$#:${1-}" in
             *[![:space:]]*) ;;
             *) echo "Set HCLOUD_TOKEN for live Hetzner verification." >&2; exit 2 ;;
         esac ;;
-    *) echo "Usage: ./scripts/verify [unit|smoke|integration [--hetzner]]" >&2; exit 2 ;;
+    *) echo "Usage: ./scripts/verify [unit [slow|rest]|smoke|integration [--hetzner]]" >&2; exit 2 ;;
 esac
+
+if [ -n "$group" ]; then
+    for path in \
+        tests/test_hetzner_cli.py \
+        tests/test_openclaw_docker.py \
+        tests/test_openclaw_terminal.py \
+        tests/test_openclaw_tui.py
+    do
+        if [ ! -f "$path" ]; then
+            echo "Missing slow test file: $path. Update the list in scripts/verify." >&2
+            exit 1
+        fi
+        if [ "$group" = rest ]; then path="--ignore=$path"; fi
+        set -- "$@" "$path"
+    done
+fi
 
 unset ASB_TEST_DOCKER
 if [ "$mode" = full ] || [ "$mode" = integration ]; then
@@ -33,13 +53,17 @@ if [ "$mode" = integration ]; then
     exec uv run --locked pytest -q -s tests/test_machine_docker.py "$@"
 fi
 
+if [ "$group" = slow ]; then
+    exec uv run --locked pytest "$@"
+fi
+
 if [ "$mode" = smoke ]; then
     set -- --wheel
 else
     uv run --locked python scripts/refresh_guest_pins.py check
     uv run --locked ruff check
     uv run --locked ruff format --check
-    uv run --locked pytest
+    uv run --locked pytest "$@"
     set --
 fi
 
