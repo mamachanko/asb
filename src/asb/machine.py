@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -272,6 +272,10 @@ class MachineRecord:
     @property
     def path(self) -> Path:
         return self.root / ".asb" / "machines" / f"{self.id}.json"
+
+    @property
+    def report_path(self) -> Path:
+        return self.root / ".asb" / "doctor" / f"{self.id}.json"
 
     @property
     def shell_user(self) -> str:
@@ -1081,6 +1085,7 @@ def delete_machine(
             raise MachineError("Container is still present; preserving its record.")
         recheck_deletion_target(inventory, record)
         try:
+            record.report_path.unlink(missing_ok=True)
             record.path.unlink()
         except OSError as exc:
             from asb.machine_recovery import recovery_command
@@ -1482,7 +1487,11 @@ def _record_checks(record: MachineRecord, checks: list[ReadinessCheck]) -> None:
 
 
 def doctor_machine(
-    inventory: Inventory, selector: str | MachineRecord, *, stable_id_only: bool = False
+    inventory: Inventory,
+    selector: str | MachineRecord,
+    *,
+    stable_id_only: bool = False,
+    progress=nullcontext,
 ) -> MachineDiagnosis:
     if isinstance(selector, MachineRecord):
         initial = inventory.recheck(selector)
@@ -1491,19 +1500,21 @@ def doctor_machine(
     if initial.backend == "hetzner":
         from asb.hetzner_visit import diagnose_hetzner
 
-        return diagnose_hetzner(initial)
+        return diagnose_hetzner(initial, progress=progress)
     with _machine_lock(initial, "doctor"):
         record = (
             inventory.recheck(selector)
             if isinstance(selector, MachineRecord)
             else inventory.resolve(initial.qualified_id)
         )
-        state, checks = _readiness(record)
+        with progress("Checking Docker container readiness…"):
+            state, checks = _readiness(record)
         _record_checks(record, checks)
         if record.readiness == "ready":
             from asb.openclaw import gateway_status
 
-            runtime = gateway_status(record, "running")
+            with progress("Checking OpenClaw gateway…"):
+                runtime = gateway_status(record, "running")
             gateway = runtime.check()
             return MachineDiagnosis(
                 (*checks, gateway),

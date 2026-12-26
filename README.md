@@ -36,6 +36,8 @@ Open **Manage machines** or run `./scripts/demo m` to explore four examples.
 | `unfinished` | Resume Docker setup from the dashboard or run `./scripts/demo resume` in a fresh session. |
 | `lab` | Read the Hetzner machine’s gateway logs, restore the gateway at its installed release and check the logs again. |
 
+On `lab`, choose **Run doctor** to see a failed gateway check and a routine update. Press Enter to return to the dashboard, then choose **Review findings** to explore the saved report. The demo uses simulated findings and runs no scanner.
+
 You can also review and confirm deletion. Changes affect only the temporary inventory. Exit and restart the demo to reset all four examples.
 
 The demo ignores your credentials. Codex sign-in, external apps, downloads and network requests are disabled. The displayed `asb` shortcuts are examples. Running them in your own shell operates on real machines.
@@ -63,7 +65,15 @@ The Docker guide previews the engine, inventory, and Ubuntu baseline before it c
 
 Use the name shown by create, or the stable ID shown by `machine ls --ids`. Bare `shell` uses the sole eligible machine or offers a picker in a terminal. For a stopped machine, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the machine running. Files inside the container survive a stop and are removed with the container.
 
-`ls` shows live provider state and the last recorded readiness result. Run `doctor` to check a Docker machine again.
+`ls` shows live provider state and the last recorded readiness result. [Machine doctor](docs/machine-doctor-cli.md) checks readiness, security, hardening, available updates and OpenClaw when installed. It keeps the latest redacted diagnosis in the local inventory. It never repairs the machine.
+
+```sh
+asb machine doctor sandbox
+asb machine doctor sandbox --last --review
+asb machine doctor sandbox --last --json
+```
+
+On Hetzner, Doctor automatically fetches and unpacks a temporary copy of OpenSCAP when the scanner is missing. It removes the temporary files after the scan. Failed checks and incomplete diagnoses exit with `1`. Advice alone exits with `0`. Use **Review findings** on the dashboard to reopen the saved report.
 
 ## Create a Hetzner Cloud machine
 
@@ -272,9 +282,9 @@ inside the selected container. Its access is scoped to the container.
 
 Run `asb machine` or `asb m` in a terminal. Type to filter by name, backend, Docker context or location. Select a machine with ↑ or ↓ and use Tab and Enter to run an action. With `ASB_MOUSE=1`, you can also click a row or action. Esc clears the filter first, then closes the dashboard. In a text-only terminal, choose a machine and action by number. Enter `0` to go back.
 
-For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Check readiness** to run diagnostics, **Sign in to Codex** or **Link Signal** on a furnished machine.
+For example, select an unfinished machine and choose **Resume setup**. When the dashboard shows the machine is ready, open an agent or admin shell. Exiting returns you to the same machine and filter. Choose **Status** to inspect the machine, **Run doctor** to run diagnostics, **Sign in to Codex** or **Link Signal** on a furnished machine.
 
-Status, readiness reports and requested gateway logs stay in terminal scrollback. Press Enter to return to the same machine and filter, or Esc to exit to the shell even when you started from Home. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
+Status, Doctor reports and requested gateway logs stay in terminal scrollback. Press Enter to return to the same machine and filter, or Esc to exit to the shell even when you started from Home. Direct commands such as `asb machine shell NAME_OR_ID` still exit to your prompt.
 
 ASB rechecks the selected machine before acting. Starting a stopped machine needs separate consent. **Review deletion** always opens the ordinary review with Cancel selected. After deletion ASB refreshes the list, clears a filter with no remaining matches and exits when the inventory is empty.
 
@@ -282,9 +292,9 @@ The dashboard checks OpenClaw only on the selected machine. Choose **Open termin
 
 Choose **Install OpenClaw** when it’s absent. For an interrupted installation, **Resume installation** retries the requested version and **Change release** lets you correct it. If there’s no saved release, ASB asks you to choose one. **Restore gateway** repairs an unhealthy gateway while keeping its installed version, configuration and credentials. Use **View gateway logs** to read recent entries. Press Enter after a result to refresh health on the same machine.
 
-On a stopped machine, **Start and inspect** asks before starting. Cancelling later leaves the machine running. Reading logs also asks before starting a stopped machine. If the gateway check fails, resolve the reported problem and choose **Check again** before installing or recovering.
+On a stopped machine, **Start and inspect** asks before starting. Cancelling later leaves the machine running. Reading logs also asks before starting a stopped machine. If the gateway check fails, resolve the reported problem and choose **Refresh** before installing or recovering.
 
-For Hetzner, the dashboard shows live provider power, SSH and guest checks, recorded setup progress and the last successful guest check. Use **Check again** or uppercase **R** to refresh. Dashboard and direct shells use the saved host key.
+For Hetzner, the dashboard shows live provider power, SSH and guest checks, recorded setup progress and the last successful guest check. Use **Refresh** or uppercase **R** to refresh. Dashboard and direct shells use the saved host key.
 
 When SSH is unreachable, the dashboard keeps the last successful check and shows any unfinished guest checks as unknown. Use **Retry SSH** to check connectivity and guest health again. If it still times out, check your network path or inspect the VPS in the Hetzner Console. When access returns, **Open agent shell** becomes available again.
 
@@ -312,11 +322,11 @@ After switching providers, use `asb machine status sandbox` to see whether the s
 
 Status and doctor check the owned listener, the service health endpoint and the loaded model. They never start the machine or send a prompt. Installation checks the gateway route with a short inference request. Only an actual conversation exercises the agent’s workspace and tools.
 
-After machine and gateway checks pass, `asb machine doctor sandbox` skips an absent, unselected model and passes a healthy installation. It exits with `1` for a selected model that is missing or broken, or if it cannot verify model state. An incomplete or broken installation that the default agent no longer selects produces a warning and exit `0`. Use the printed command to repair it or remove an unused installation. The model check never changes saved setup or the last machine readiness result.
+After machine and gateway checks pass, `asb machine doctor sandbox` skips an absent, unselected model and passes a healthy installation. It exits with `1` for a selected model that is missing or broken, or if it cannot verify model state. An incomplete or broken installation that the default agent no longer selects produces a warning and allows exit `0` when the remaining checks succeed. Use the printed command to repair it or remove an unused installation. The model check never changes saved setup or the last machine readiness result.
 
 A running server can still be waiting for its first SSH connection. After setup observes the guest, status can show the last observed first-boot progress, an SSH interruption, or a saved setup failure. The terminal shows the last successful guest check separately when it differs from the last readiness check.
 
-If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Check again** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
+If ASB recorded a pending reboot on a previously completed machine, run `asb machine doctor NAME_OR_ID` or choose **Refresh** on the dashboard. These checks never restart a running machine. If the guest still requires a reboot, restart it when safe from Hetzner Console and repeat the check. ASB offers the shell again once it verifies the host and agent environment. A saved `setup_step` of `ready` can therefore show pending reboot details and `unknown` readiness.
 
 ### Resume machine setup
 
@@ -326,7 +336,7 @@ Use `asb machine -p PATH create -r -v` for verbose output in a specific project.
 
 In scripts, supply a target with `asb machine create --resume NAME_OR_ID` or `asb resume NAME_OR_ID`. Explicit targets also let you recheck completed setups. Use the command shown by status to resume an incomplete machine. The suggested command includes the original inventory path and both stable IDs. If ASB cannot verify ownership or the SSH identity, follow the diagnostic for the original project or key.
 
-For Docker, `baseline` means the software is installed and needs a fresh readiness check, even if an older check passed. Run `asb machine doctor NAME_OR_ID` on a running container to finish setup. On the dashboard, **Check readiness** runs that check. For a stopped container or an earlier checkpoint, choose **Resume setup** to continue on the same machine. Choose **Status** for a copyable recovery command.
+For Docker, `baseline` means the software is installed and needs a fresh readiness check, even if an older check passed. Run `asb machine doctor NAME_OR_ID` on a running container to finish setup. On the dashboard, **Run doctor** runs that check. For a stopped container or an earlier checkpoint, choose **Resume setup** to continue on the same machine. Choose **Status** for a copyable recovery command.
 
 For Hetzner, `baseline` means host access is verified and agent furnishing is pending. The agent shell is available from the verified host unless a reboot needs verification. Resume setup to finish furnishing or verify a reboot during initial setup. After setup, the dashboard and `doctor` record the result of host and agent checks. An SSH timeout leaves the last recorded result in place.
 

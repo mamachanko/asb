@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import sys
 from collections.abc import Callable, Iterator
@@ -25,6 +26,8 @@ from asb.create_runtime import (
     prompt_value,
 )
 from asb.deletion_approval import DeletionImpactChanged, recheck_deletion_target
+from asb.doctor_report import last_report
+from asb.doctor_ui import explore, summary
 from asb.hetzner import PublicNetwork
 from asb.hetzner_cli import HetznerChoices, create_hetzner, offer_label, show_allocation
 from asb.hetzner_delete import HetznerDeletionPlan
@@ -42,11 +45,13 @@ from asb.machine import (
     DeletionPlan,
     DockerTarget,
     Inventory,
+    MachineBusy,
     MachineError,
     MachineNotFound,
     MachineRecord,
     ProvisionError,
     QualifiedMachineID,
+    SelectionChanged,
     UncertainAllocationError,
     create_machine,
     delete_machine,
@@ -64,6 +69,7 @@ from asb.machine import (
     validate_name,
 )
 from asb.machine_assessment import assess
+from asb.machine_doctor import collect
 from asb.machine_picker import MachineChoice, MachinePicker
 from asb.machine_recovery import (
     asb_command,
@@ -2000,13 +2006,51 @@ def _access(
 
 
 @machine_app.command(cls=HelpCommand)
-def doctor(ctx: typer.Context, selector: Selector = None) -> None:
-    """Check machine readiness, the gateway and the optional local model."""
+def doctor(
+    ctx: typer.Context,
+    selector: Selector = None,
+    *,
+    last: Annotated[
+        bool, typer.Option("--last", help="Read the latest diagnosis offline.")
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", "-j", help="Print the full redacted report.")
+    ] = False,
+    details: Annotated[
+        bool, typer.Option("--details", "-d", help="Print all evidence.")
+    ] = False,
+    review: Annotated[
+        bool, typer.Option("--review", help="Browse checks interactively.")
+    ] = False,
+    prepare: Annotated[
+        bool,
+        typer.Option("--prepare", hidden=True),
+    ] = False,
+    archive: Annotated[
+        Path | None,
+        typer.Option(
+            "--archive",
+            exists=True,
+            dir_okay=False,
+            help="Use a local pinned benchmark ZIP.",
+        ),
+    ] = None,
+) -> None:
+    """Check readiness, security, updates, OpenClaw and the local model."""
+    if sum((as_json, review, details)) > 1 or (last and (prepare or archive)):
+        raise typer.BadParameter(
+            "Choose one output mode. Scanner options require a new diagnosis."
+        )
     with _report_error():
         inventory = Inventory.discover(ctx.obj)
-        guided = selector is None and _terminal()
+        guided = selector is None and (
+            _terminal() or (as_json and sys.stdin.isatty() and sys.stderr.isatty())
+        )
         if guided:
-            record = _choose_diagnostic(ctx, inventory, "doctor")
+            with redirect_stdout(sys.stderr) if as_json else nullcontext():
+                record = _choose_diagnostic(
+                    ctx, inventory, "doctor", json_output=as_json
+                )
             if record is None:
                 return
         elif selector is None:
@@ -2016,30 +2060,92 @@ def doctor(ctx: typer.Context, selector: Selector = None) -> None:
                 raise MachineError(f"{_NO_MACHINES} Create one with: {command}")
             record = _script_target(ctx, "doctor", records, inventory=inventory)
         else:
-            record, guided = resolve_target(inventory, selector, "Check readiness")
-        _check_readiness(inventory, record, guided=guided)
+            record, guided = (
+                (inventory.resolve(selector), False)
+                if as_json or last
+                else resolve_target(inventory, selector, "Run doctor")
+            )
+        _run_doctor(
+            inventory,
+            record,
+            guided=guided,
+            last=last,
+            as_json=as_json,
+            details=details,
+            review=review,
+            archive=archive,
+        )
 
 
-def _check_readiness(
-    inventory: Inventory, record: MachineRecord, *, guided: bool
-) -> None:
-    with waiting(f"Checking readiness for {record.name}…"):
-        diagnosis = doctor_machine(
-            inventory, record if guided else record.qualified_id, stable_id_only=True
+def _run_doctor(
+    inventory,
+    record,
+    *,
+    guided,
+    last=False,
+    as_json=False,
+    details=False,
+    review=False,
+    archive=None,
+):
+    def progress(label):
+        return (
+            nullcontext() if as_json else waiting(f"Doctor · {record.name} · {label}")
         )
-    if record.backend == "hetzner" and (
-        "setup" in diagnosis.recovery or "reboot" in diagnosis.recovery
-    ):
-        record = (
-            inventory.recheck(record)
-            if guided
-            else inventory.resolve(record.qualified_id)
+
+    diagnosis = model = None
+    if last:
+        report = last_report(inventory.recheck(record))
+        if not report:
+            raise MachineError(f"No diagnosis yet for {record.name}. Run doctor first.")
+    else:
+        try:
+            diagnosis = doctor_machine(
+                inventory,
+                record if guided else record.qualified_id,
+                stable_id_only=True,
+                progress=progress,
+            )
+        except (SelectionChanged, MachineBusy):
+            raise
+        except MachineError:
+            diagnosis = None
+        record = inventory.recheck(record)
+        if diagnosis and diagnosis.openclaw is not None:
+            with progress("Checking local model…"):
+                model = model_status(record, diagnosis.openclaw)
+        try:
+            report = collect(inventory, record, diagnosis, model, progress, archive)
+        except MachineBusy:
+            typer.echo(f"Recheck with: {recovery_command(record, 'doctor')}", err=True)
+            raise
+    if as_json:
+        typer.echo(json.dumps(report, ensure_ascii=False))
+    else:
+        console = Console(
+            highlight=False, color_system=None if "NO_COLOR" in os.environ else "auto"
         )
+        if review and not explore(console, report, last):
+            details = True
+        summary(console, report, last, details)
+        if diagnosis:
+            _readiness_summary(record, diagnosis, model, report)
+    if report["exit_code"]:
+        raise typer.Exit(1)
+
+
+def _readiness_summary(record, diagnosis, model, report):
     typer.echo(f"Readiness checks for {record.name}")
+    passed = []
     for check in diagnosis.checks:
+        if check.passed and check.name != "Hetzner":
+            passed.append(f"PASS  {check.name}")
+            continue
         result = "SKIP" if check.passed is None else "PASS" if check.passed else "FAIL"
         detail = f" · {check.detail}" if check.detail else ""
         typer.echo(f"  {result}  {check.name}{detail}")
+    if passed:
+        typer.echo("  " + "  ·  ".join(passed))
     if not diagnosis.passed:
         if "identity" in diagnosis.recovery:
             typer.echo(SSH_IDENTITY_RECOVERY, err=True)
@@ -2067,15 +2173,16 @@ def _check_readiness(
             command = recovery_command(record, "install", "--resume")
             typer.echo(f"Recover OpenClaw with: {command}", err=True)
         raise typer.Exit(1)
-    if diagnosis.openclaw is not None:
-        with waiting("Checking local model…"):
-            model = model_status(record, diagnosis.openclaw)
+    if model is not None:
         typer.echo(f"  {model.outcome}  Local model · {model_summary(model)}")
         if guidance := model_guidance(record, model):
             typer.echo(guidance, err=True)
         if model.outcome == "FAIL":
             raise typer.Exit(1)
-    typer.echo(f"{record.name} is ready.")
+    if report["exit_code"]:
+        typer.echo(f"{record.name} is ready for agent access. See the findings above.")
+    else:
+        typer.echo(f"{record.name} is ready.")
 
 
 def _shell_result(code: int, *, admin: bool = False) -> str:
@@ -2139,7 +2246,16 @@ def _dashboard_action(
             ambiguous=inventory.display_selector(record) != record.name,
         )
     if action == "doctor":
-        _check_readiness(inventory, record, guided=True)
+        _run_doctor(inventory, record, guided=True)
+    if action == "review":
+        report = last_report(record)
+        if not report:
+            raise MachineError("No saved diagnosis.")
+        console = Console(highlight=False)
+        if explore(console, report):
+            return "Reviewed saved diagnosis."
+        summary(console, report, True, True)
+        return None
     if action == "resume":
         state = observe_machine(record)
         start = state in ("exited", "created") or (

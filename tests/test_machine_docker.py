@@ -46,6 +46,13 @@ def run(
     print(f"[exit {result.returncode}]")
     print(result.stdout, end="")
     print(result.stderr, end="", file=sys.stderr)
+    if expected is None:
+        assert result.returncode in (0, 1)
+        assert (
+            "Needs attention" in result.stdout or "Incomplete" in result.stdout
+        ) == bool(result.returncode)
+        assert "Machine doctor" in result.stdout
+        return result
     assert result.returncode == expected, (
         f"{shlex.join(command)} returned {result.returncode}, expected {expected}\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
@@ -271,7 +278,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         assert after_shell["Config"]["User"] == before["Config"]["User"]
         assert after_shell["HostConfig"] == before["HostConfig"]
         assert after_shell["Mounts"] == before["Mounts"]
-        checked = asb("machine", "doctor").stdout
+        checked = asb("machine", "doctor", timeout=240, expected=None).stdout
         assert "Operator shell" in checked
         assert "sandbox is ready" in checked
 
@@ -825,7 +832,10 @@ def test_installed_openclaw(disposable_machine, installed_asb):
     assert status()["installed"] is False
     cli("openclaw", "install", "--resume", name, expected=1)
     assert status()["installed"] is False
-    assert "SKIP  OpenClaw gateway" in cli("machine", "doctor", name).stdout
+    assert (
+        "SKIP  OpenClaw gateway"
+        in cli("machine", "doctor", name, expected=None, timeout=900).stdout
+    )
     installed = cli(
         "openclaw", "install", name, "--version", OPENCLAW_TEST_VERSION, timeout=1500
     )
@@ -834,7 +844,10 @@ def test_installed_openclaw(disposable_machine, installed_asb):
     assert gateway["version"] == OPENCLAW_TEST_VERSION
     assert gateway["gateway"] == "healthy"
     assert "Healthy" in cli("machine", "status", name).stdout
-    assert "PASS  OpenClaw gateway" in cli("machine", "doctor", name).stdout
+    assert (
+        "PASS  OpenClaw gateway"
+        in cli("machine", "doctor", name, expected=None, timeout=900).stdout
+    )
     assert cli("openclaw", "logs", name).stdout.strip()
     follow_logs()
     check_control_ui(installed_asb, project, name)
@@ -894,7 +907,7 @@ printf '%s\\n' '{"gateway":{"mode":"invalid-asb-test"}}' > .openclaw/openclaw.js
                 pytest.fail("Missing gateway configuration error in supervisor output")
             time.sleep(2)
         assert status()["gateway"] == "unhealthy"
-        diagnosis = cli("machine", "doctor", name, expected=1)
+        diagnosis = cli("machine", "doctor", name, expected=1, timeout=900)
         assert "FAIL  OpenClaw gateway" in diagnosis.stdout
         [path] = (project / ".asb/machines").glob("*.json")
         record = json.loads(path.read_text())
@@ -1012,7 +1025,7 @@ curl --noproxy '*' -fsS --max-time 30 http://127.0.0.1:8081/v1/models
             else "systemctl --user stop asb-local-model.service"
         )
         assert not shell("ss -H -ltn 'sport = :8081'")
-        failed = cli("machine", "doctor", name, expected=1)
+        failed = cli("machine", "doctor", name, expected=1, timeout=900)
         assert "PASS  OpenClaw gateway" in failed.stdout
         assert "FAIL  Local model" in failed.stdout
         assert f"local-model install {target}" in failed.stderr
