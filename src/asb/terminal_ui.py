@@ -15,6 +15,7 @@ from rich.text import Text
 
 from asb.theme import INFO, INK, MUTED
 
+_FRAME_END = "\x1b[0K"
 _CHOICE = "  \u203a  "
 
 
@@ -364,8 +365,7 @@ def draw_frame(console: Console, lines: list[Text], size: os.terminal_size) -> N
         block.rows = rendered.count("\n")
         if size.lines == 1:
             rendered = rendered.removesuffix("\n")
-    # Rows end with ESC[K. The explicit 0 marks the end of the frame for PTY tests.
     sys.stdout.write(
-        erase + "\r\x1b[0K" + rendered.replace("\n", "\x1b[K\n") + "\x1b[0K"
+        erase + "\r\x1b[0K" + rendered.replace("\n", "\x1b[K\n") + _FRAME_END
     )
     sys.stdout.flush()
