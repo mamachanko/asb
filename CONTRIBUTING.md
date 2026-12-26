@@ -13,7 +13,9 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `.
 
 These commands ignore `HCLOUD_TOKEN`. They never provision cloud servers.
 
-Full CI runs unit checks on both Python versions and integration tests once on a Docker host. CI always checks the PR title and commit subjects.
+CI runs two jobs in parallel for each Python version. `./scripts/verify unit slow` runs the files listed in [scripts/verify](scripts/verify), which account for about half the test time. `./scripts/verify unit rest` runs all other tests, including new files, and the remaining unit checks.
+
+Full CI runs integration tests once on a Docker host. CI always checks the PR title and commit subjects.
 
 When you edit a PR description or title, CI can reuse a successful full run for the same PR commit and identical files. After a matching merge, CI runs `./scripts/verify smoke` on `main`. If you change the target branch or GitHub cannot confirm a match, CI runs the full suite.
 
