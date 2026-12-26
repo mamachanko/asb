@@ -9,6 +9,11 @@ from rich.cells import cell_len, chop_cells
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
+def _latest_frame(transcript):
+    frame = transcript.rsplit(b"\r\x1b[0K", 1)[-1]
+    return re.sub(rb"\r{2,}\n", b"\r\n", frame)
+
+
 def _logical_lines(lines, wrapped):
     result = []
     for index, line in enumerate(lines):
@@ -110,7 +115,7 @@ class Terminal:
         return lines, wrapped, top
 
     def click(self, label):
-        frame = self.output.rsplit(b"\r\x1b[0K", 1)[-1].decode()
+        frame = _latest_frame(self.output).decode()
         rows = _ANSI.sub("", frame).splitlines()
         # Simulate a terminal with preceding shell output above the picker.
         top = max(1, os.get_terminal_size(self.master).lines - len(rows))
@@ -141,7 +146,7 @@ class Terminal:
             assert b"\x1b[2J" not in self.output
             transcript = self.output[from_byte:]
             if frame:
-                transcript = transcript.rsplit(b"\r\x1b[0K", 1)[-1]
+                transcript = _latest_frame(transcript)
             output = _ANSI.sub("", transcript.decode(errors="replace"))
             complete = not frame or transcript.endswith(b"\x1b[0K")
             if complete and all(fragment in output for fragment in expected):
