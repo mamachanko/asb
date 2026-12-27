@@ -5,15 +5,25 @@ import json
 import shlex
 import subprocess
 from collections.abc import Callable
-from importlib.resources import files
 
+from asb.guest_tools import (
+    CODING_TOOLS,
+    ReleaseAsset,
+    coding_tool_checks,
+    furnishing_resource,
+    tool_install_script,
+)
 from asb.hetzner_first_boot import AdminSSH
 from asb.hetzner_guest import GuestSSHError
-from asb.machine import HETZNER_BASELINE, ReadinessCheck, SetupProgress
+from asb.machine import (
+    HETZNER_BASELINE,
+    HETZNER_SIGNAL_BASELINE,
+    ReadinessCheck,
+    SetupProgress,
+)
 from asb.setup_output import package_progress, scrub_setup_detail
 
 _NAME = "Agent environment"
-ReleaseAsset = tuple[str, str, str, tuple[str, str], tuple[str, str]]
 _ASSETS = {
     "nvim": (
         # renovate: datasource=github-releases depName=neovim/neovim
@@ -109,10 +119,6 @@ done
 """
 
 
-def _resource(name: str) -> str:
-    return files("asb").joinpath("furnishing", name).read_text(encoding="utf-8")
-
-
 def _admin_command() -> str:
     # The transient service keeps APT running after SSH disconnects. The APT daily
     # lock serializes reconnects and scheduled updates before checking package state.
@@ -142,22 +148,12 @@ def _admin_command() -> str:
 
 
 def _agent_command(assets: dict[str, ReleaseAsset]) -> str:
-    lines = [_resource("install.sh"), 'case "$(uname -m)" in']
-    for index, machine in enumerate(("x86_64", "aarch64")):
-        lines.append(f"{machine})")
-        for tool, (version, template, entrypoint, arches, digests) in assets.items():
-            url = template.format(arch=arches[index])
-            if not url.startswith("https://"):
-                url = "https://github.com/" + url
-            arguments = [tool, version, url, digests[index], entrypoint]
-            lines.append(shlex.join(["install_tool", *arguments]))
-        lines.append(";;")
-    lines.extend(['*) echo "Unsupported guest architecture." >&2; exit 1 ;;', "esac"])
+    lines = [furnishing_resource("install.sh"), tool_install_script(assets)]
     for source, target in _CONFIG.items():
         lines.append(f"write_config \"$HOME/{target}\" <<'ASB_CONFIG_EOF'")
-        lines.extend([_resource(source).rstrip("\n"), "ASB_CONFIG_EOF"])
-    plugins = json.loads(_resource("nvim/plugins.json"))
-    lock = json.loads(_resource("nvim/lazy-lock.json"))
+        lines.extend([furnishing_resource(source).rstrip("\n"), "ASB_CONFIG_EOF"])
+    plugins = json.loads(furnishing_resource("nvim/plugins.json"))
+    lock = json.loads(furnishing_resource("nvim/lazy-lock.json"))
     for name, plugin in plugins.items():
         lines.append(
             shlex.join(
@@ -183,16 +179,23 @@ def _detail(result: subprocess.CompletedProcess[str]) -> str:
 
 def observe_agent(run: AdminSSH, *, baseline: str) -> ReadinessCheck:
     """Check the current environment through a fresh interactive Bash login."""
-    lock_digest = hashlib.sha256(_resource("nvim/lazy-lock.json").encode()).hexdigest()
+    lock = furnishing_resource("nvim/lazy-lock.json")
+    lock_digest = hashlib.sha256(lock.encode()).hexdigest()
     signal_cli_version = (
-        _SIGNAL_CLI_ASSET[0].partition("+")[0] if baseline == HETZNER_BASELINE else ""
+        _SIGNAL_CLI_ASSET[0].partition("+")[0]
+        if baseline in (HETZNER_SIGNAL_BASELINE, HETZNER_BASELINE)
+        else ""
     )
+    verify = furnishing_resource("verify.sh")
+    if baseline == HETZNER_BASELINE:
+        for name, check in coding_tool_checks():
+            verify += f"{check} || fail '{name} pin differs.'\n"
     command = shlex.join(
         [
             "/bin/bash",
             "--login",
             "-ic",
-            _resource("verify.sh"),
+            verify,
             "asb",
             lock_digest,
             signal_cli_version,
@@ -208,7 +211,7 @@ def _agent_progress_messages(assets: dict[str, ReleaseAsset]) -> set[str]:
     tools = {f"{tool} {pin[0]}" for tool, pin in assets.items()}
     messages = {f"Installing {tool}." for tool in tools}
     messages.update(f"{tool} installed." for tool in tools)
-    plugins = json.loads(_resource("nvim/plugins.json"))
+    plugins = json.loads(furnishing_resource("nvim/plugins.json"))
     messages.update(f"Restoring locked plugin {name}." for name in plugins)
     return messages
 
@@ -234,11 +237,11 @@ def furnish_agent(
     if current.passed is not False:
         return current
 
-    assets = (
-        _ASSETS | {"signal-cli": _SIGNAL_CLI_ASSET}
-        if baseline == HETZNER_BASELINE
-        else _ASSETS
-    )
+    assets = _ASSETS
+    if baseline in (HETZNER_SIGNAL_BASELINE, HETZNER_BASELINE):
+        assets = assets | {"signal-cli": _SIGNAL_CLI_ASSET}
+    if baseline == HETZNER_BASELINE:
+        assets = assets | CODING_TOOLS
     messages = _agent_progress_messages(assets) if progress is not None else set()
 
     def report(line: str) -> None:

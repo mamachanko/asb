@@ -59,7 +59,9 @@ At **Machine name**, press Enter to accept the highlighted suggestion. Type or p
 
 Before setup starts, press **Esc** to go back one prompt. ASB skips choices supplied by flags and exits at the first prompt. It remembers your confirmed name and backend during this session. Choose **Cancel** or press **Ctrl+C** to leave the guide. Text terminals show the available shortcuts at each step. At the name prompt, type `:back` or `:cancel` so you can still name a machine `back` or `cancel`.
 
-The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, and Vim. When you enter a new machine, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries.
+The Docker guide previews the engine, inventory, and Ubuntu baseline before it changes Docker state. Confirm to install package updates, Codex, Claude Code, T3 Code, and Vim. When you enter a new machine, the non-root shell runs as `agent` and starts in `/home/agent`. The first setup needs access to the Ubuntu and npm package registries, Anthropic's Claude Code release downloads, and GitHub Releases.
+
+On new Docker and Hetzner machines, the agent can run `claude` and `t3` from its shell. ASB checks their pinned versions during setup. Sign in to providers and start services when you need them. Readiness and resume use each machine's recorded baseline.
 
 Use the name shown by create, or the stable ID shown by `machine ls --ids`. Bare `shell` uses the sole eligible machine or offers a picker in a terminal. For a stopped machine, confirm before starting it or pass `--start` explicitly. Exiting the shell leaves the machine running. Files inside the container survive a stop and are removed with the container.
 

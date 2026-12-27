@@ -917,6 +917,8 @@ def test_corrected_paste_is_used_in_review_inventory_and_hetzner_hostname(
         terminal.wait_for(
             "Review machine",
             name,
+            "Claude Code",
+            "T3 Code",
             "▸ Create machine",
             "[Enter] Select",
             frame=True,
@@ -1664,17 +1666,23 @@ def test_hetzner_agent_defaults_and_explicit_key_precedence(
         assert queries.read_text().splitlines() == [str(ambient)]
 
 
-@pytest.mark.parametrize("requires_signal_cli", [True, False])
-def test_hetzner_signal_cli_follows_the_recorded_baseline(
-    ready_hetzner, requires_signal_cli
+@pytest.mark.parametrize(
+    ("baseline", "requires_signal_cli", "requires_coding_tools"),
+    [
+        (machine.HETZNER_BASELINE, True, True),
+        (machine.HETZNER_SIGNAL_BASELINE, True, False),
+        (machine.SHARED_AGENT_BASELINE, False, False),
+    ],
+)
+def test_hetzner_tool_checks_and_resume_follow_the_recorded_baseline(
+    ready_hetzner, baseline, requires_signal_cli, requires_coding_tools
 ):
     asb, cloud_file, guest, machine_id = ready_hetzner
     path, _ = _deletion_paths(cloud_file, machine_id)
     record = json.loads(path.read_text())
     assert record["baseline"] == machine.HETZNER_BASELINE
-    if not requires_signal_cli:
-        record["baseline"] = machine.BASELINE
-        path.write_text(json.dumps(record))
+    record["baseline"] = baseline
+    path.write_text(json.dumps(record))
 
     state = json.loads(guest.read_text())
     guest.write_text(json.dumps({**state, "commands": [], "signal_cli_ready": False}))
@@ -1684,12 +1692,23 @@ def test_hetzner_signal_cli_follows_the_recorded_baseline(
     assert asb("shell", "sandbox", input="exit\n")[0] == 0
 
     state = json.loads(guest.read_text())
-    guest.write_text(json.dumps({**state, "agent_ready": False}))
+    guest.write_text(
+        json.dumps({**state, "signal_cli_ready": True, "coding_tools_ready": False})
+    )
+    code, stdout, stderr = asb("doctor", "sandbox")
+    assert code == int(requires_coding_tools), stdout + stderr
+    assert ("T3 Code pin differs." in stdout) is requires_coding_tools
+
+    state = json.loads(guest.read_text())
+    guest.write_text(
+        json.dumps({**state, "agent_ready": False, "signal_cli_ready": False})
+    )
     code, stdout, stderr = asb("create", "--resume", machine_id)
     assert code == 0, stdout + stderr
     state = json.loads(guest.read_text())
     assert "agent-install" in state["commands"]
     assert state["signal_cli_ready"] is requires_signal_cli
+    assert state["coding_tools_ready"] is requires_coding_tools
     assert json.loads(path.read_text())["baseline"] == record["baseline"]
 
 

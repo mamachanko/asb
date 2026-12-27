@@ -20,7 +20,7 @@ export ASB_BIN="$UV_PROJECT_ENVIRONMENT/bin/asb"
 
 Each `asb` command starts and exits on its own. The project starts empty. `machine create` initializes its inventory after confirmation and installs the sandbox baseline. Wait for `sandbox is ready.` before using a provisioned sandbox.
 
-Use a fresh run directory for each session. On a shared Docker engine, the inventory and container labels identify each run's machines. For Docker journeys, use a Linux engine where you may create and remove disposable containers. Setup needs access to the Ubuntu and npm registries.
+Use a fresh run directory for each session. On a shared Docker engine, the inventory and container labels identify each run's machines. For Docker journeys, use a Linux engine where you may create and remove disposable containers. Setup needs access to the Ubuntu and npm registries, Anthropic's Claude Code release downloads, and GitHub Releases.
 
 ## Doctor
 

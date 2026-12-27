@@ -19,10 +19,16 @@ def test_agent_install_failure_has_an_independent_result_and_can_resume():
         assert user == "agent"
         if "install_tool" in command:
             assert "codex-package-aarch64-unknown-linux-musl" in command
+            for arch in ("x64", "arm64"):
+                assert f"/2.1.352/linux-{arch}/claude" in command
+                assert f"/t3-0.1.18-linux-{arch}.tar.gz" in command
             if sum("install_tool" in command for _, command in calls) == 1:
                 return subprocess.CompletedProcess(
                     command, 1, "", "Codex checksum mismatch"
                 )
+            if output is not None:
+                output("Installing claude 2.1.352.")
+                output("t3 0.1.18 installed.")
             return subprocess.CompletedProcess(command, 0, "", "")
         ready = sum("install_tool" in command for _, command in calls) >= 2
         return subprocess.CompletedProcess(command, int(not ready), "", "Codex missing")
@@ -42,6 +48,10 @@ def test_agent_install_failure_has_an_independent_result_and_can_resume():
     ]
     assert verified.name == "Agent environment"
     assert verified.passed is True
+    assert progress.output.call_args_list == [
+        call("Installing claude 2.1.352."),
+        call("t3 0.1.18 installed."),
+    ]
     assert calls[-1][0] == "agent"
     assert "--login" in calls[-1][1]
     assert observe_agent(run, baseline=HETZNER_BASELINE).passed is True

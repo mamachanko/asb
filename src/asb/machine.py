@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import uuid
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from asb.command_stream import stream_command
+from asb.guest_tools import CODING_TOOLS, coding_tool_checks, tool_install_script
 from asb.machine_assessment import assess, docker_state_issue
 from asb.setup_output import scrub_setup_detail, ssh_identity_conflict
 
@@ -23,11 +25,16 @@ IMAGE = "ubuntu@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf3145141
 HETZNER_IMAGE = "ubuntu-24.04"
 CODEX_VERSION = "0.172.0"
 LEGACY_BASELINE = "ubuntu24-operator-v1"
-BASELINE = "ubuntu24-agent-v2"
-HETZNER_BASELINE = "ubuntu24-hetzner-agent-v1"
+SHARED_AGENT_BASELINE = "ubuntu24-agent-v2"
+BASELINE = "ubuntu24-agent-v3"
+HETZNER_SIGNAL_BASELINE = "ubuntu24-hetzner-agent-v1"
+HETZNER_BASELINE = "ubuntu24-hetzner-agent-v2"
+_DOCKER_BASELINES = (LEGACY_BASELINE, SHARED_AGENT_BASELINE, BASELINE)
 _BASELINE_USERS = {
     LEGACY_BASELINE: "operator",
+    SHARED_AGENT_BASELINE: "agent",
     BASELINE: "agent",
+    HETZNER_SIGNAL_BASELINE: "agent",
     HETZNER_BASELINE: "agent",
 }
 DEFAULT_SHELL_USER = _BASELINE_USERS[BASELINE]
@@ -650,7 +657,7 @@ def _valid_provider_record(record: MachineRecord) -> bool:
     if record.backend == "docker":
         return (
             record.hetzner is None
-            and record.baseline in (LEGACY_BASELINE, BASELINE)
+            and record.baseline in _DOCKER_BASELINES
             and record.image == IMAGE
             and all(
                 isinstance(item, str) and item
@@ -1180,8 +1187,26 @@ chown {user}:{group} {record.shell_home}
     codex_setup = f"""set -eu
 npm install --global @openai/codex@{record.codex_version}
 test "$(codex --version)" = 'codex-cli {record.codex_version}'
-touch /var/lib/asb/{record.baseline}
 """
+    marker = f"touch /var/lib/asb/{record.baseline}"
+    native_steps = []
+    if record.baseline == BASELINE:
+        native_setup = "\n".join(
+            [
+                "bin=/usr/local/bin",
+                "opt=/opt/asb/tools",
+                tool_install_script(CODING_TOOLS),
+                marker,
+            ]
+        )
+        native_steps.append(
+            (
+                "Installing Claude Code and T3 Code",
+                shlex.join(["/bin/bash", "-c", native_setup]),
+            )
+        )
+    else:
+        codex_setup += marker
 
     return (
         (
@@ -1206,6 +1231,7 @@ touch /var/lib/asb/{record.baseline}
             (
                 ("Setting up the agent account", user_setup),
                 ("Installing and verifying Codex", codex_setup),
+                *native_steps,
             ),
         ),
     )
@@ -1287,7 +1313,7 @@ def _provision(
 ) -> None:
     step(_CHECK_CONTAINER)
     if (
-        record.baseline not in (LEGACY_BASELINE, BASELINE)
+        record.baseline not in _DOCKER_BASELINES
         or record.image != IMAGE
         or record.codex_version != CODEX_VERSION
     ):
@@ -1383,7 +1409,13 @@ def _readiness(record: MachineRecord) -> tuple[str | None, list[ReadinessCheck]]
     if not record.provisioned:
         setup_checks = [
             ReadinessCheck(_SETUP_STAGES[record.step], False, record.setup_detail),
-            ReadinessCheck("Operator shell, Codex, Vim", None, "waiting for setup"),
+            ReadinessCheck(
+                "Operator shell, Codex, Vim, Claude Code, T3 Code"
+                if record.baseline == BASELINE
+                else "Operator shell, Codex, Vim",
+                None,
+                "waiting for setup",
+            ),
         ]
     if info is None:
         return "pending", setup_checks
@@ -1446,6 +1478,10 @@ def _readiness(record: MachineRecord) -> tuple[str | None, list[ReadinessCheck]]
         ),
         ("Vim", shell_user, "vim --version >/dev/null"),
     ]
+    if record.baseline == BASELINE:
+        commands.extend(
+            (name, shell_user, command) for name, command in coding_tool_checks()
+        )
     for name, user, command in commands:
         home = "/root" if user == "0" else shell_home
         workdir = "/" if user == "0" else shell_home

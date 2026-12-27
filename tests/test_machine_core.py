@@ -122,6 +122,7 @@ def test_create_records_verified_baseline_and_pins_every_operation(inventory, do
     persisted = json.loads(record.path.read_text())
     assert persisted["provider_id"] == record.provider_id
     assert persisted["image"] == machine.IMAGE
+    assert persisted["baseline"] == machine.BASELINE
     assert all(check["passed"] for check in persisted["checks"])
     allocation = docker.allocations()[0]
     assert f"{machine.INVENTORY_LABEL}={record.inventory_id}" in allocation
@@ -158,11 +159,15 @@ def test_allocation_failure_keeps_intent_and_recovers_same_renamed_resource(
 
 
 @pytest.mark.parametrize(
-    ("baseline", "login"),
-    [(machine.BASELINE, "agent"), (machine.LEGACY_BASELINE, "operator")],
+    ("baseline", "login", "coding_tools"),
+    [
+        (machine.BASELINE, "agent", True),
+        (machine.SHARED_AGENT_BASELINE, "agent", False),
+        (machine.LEGACY_BASELINE, "operator", False),
+    ],
 )
 def test_setup_failure_is_running_incomplete_and_resumes_same_resource(
-    inventory, docker, baseline, login
+    inventory, docker, baseline, login, coding_tools
 ):
     docker.fail_exec = "apt-get upgrade"
     with pytest.raises(machine.ProvisionError) as failure:
@@ -181,6 +186,33 @@ def test_setup_failure_is_running_incomplete_and_resumes_same_resource(
     assert resumed.step == "ready"
     assert resumed.shell_user == login
     assert resumed.shell_home == f"/home/{login}"
+    assert len(docker.allocations()) == 1
+    checks = {check["name"] for check in resumed.checks}
+    for tool, name in (("claude", "Claude Code"), ("t3", "T3 Code")):
+        assert (
+            any(
+                c[3] == "exec" and f"install_tool {tool} " in c[-1]
+                for c in docker.calls
+            )
+            is coding_tools
+        )
+        assert (name in checks) is coding_tools
+
+
+def test_native_tool_install_failure_resumes_before_readiness(inventory, docker):
+    docker.fail_exec = "install_tool t3 0.1.18"
+    with pytest.raises(
+        machine.ProvisionError, match="Installing Claude Code and T3 Code"
+    ) as failure:
+        machine.create_machine(inventory, "sandbox", TARGET)
+    record = failure.value.record
+    assert record.step == "packages"
+    assert record.checked_at is None
+
+    docker.fail_exec = None
+    resumed = machine.resume_machine(inventory, record.id)
+    assert resumed.step == "ready"
+    assert resumed.provider_id == record.provider_id
     assert len(docker.allocations()) == 1
 
 
@@ -209,9 +241,9 @@ def test_doctor_reports_saved_setup_failure_without_guest_exec(
     assert next(c for c in checks if c.name == setup_check) == machine.ReadinessCheck(
         setup_check, False, "docker failed: E: Ubuntu repository connection timed out"
     )
-    assert checks[-1] == machine.ReadinessCheck(
-        "Operator shell, Codex, Vim", None, "waiting for setup"
-    )
+    assert checks[-1].passed is None
+    assert "Claude Code, T3 Code" in checks[-1].name
+    assert checks[-1].detail == "waiting for setup"
     assert not any(c[3] == "exec" for c in docker.calls)
     assert not any(c[3:5] == ["container", "start"] for c in docker.calls)
     saved = inventory.resolve(record.id)
@@ -219,7 +251,7 @@ def test_doctor_reports_saved_setup_failure_without_guest_exec(
     assert saved.step == step
     assert saved.readiness == "failed"
     assert all(type(c["passed"]) is bool for c in saved.checks)
-    assert not any(c["name"] == "Operator shell, Codex, Vim" for c in saved.checks)
+    assert not any(c["name"] == checks[-1].name for c in saved.checks)
 
 
 def test_doctor_uses_root_workdir_for_markers_and_checks_live_guest(inventory, docker):
@@ -232,7 +264,11 @@ def test_doctor_uses_root_workdir_for_markers_and_checks_live_guest(inventory, d
     assert next(c for c in checks if c.name == "packages").passed is False
     assert next(c for c in checks if c.name == "baseline").passed is True
     guest_calls = [c for c in docker.calls if c[3] == "exec"]
-    assert len(guest_calls) == 5
+    assert len(guest_calls) == 7
+    for tool, version in (("claude", "2.1.352 (Claude Code)"), ("t3", "t3 v0.1.18")):
+        assert any(
+            f"{tool} --version" in c[-1] and version in c[-1] for c in guest_calls
+        )
     for call in guest_calls[:2]:
         assert call[call.index("--user") + 1] == "0"
         assert call[call.index("--env") + 1] == "HOME=/root"

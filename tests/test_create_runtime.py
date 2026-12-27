@@ -250,7 +250,7 @@ def test_docker_finish_keeps_choices_and_verified_steps_once(
     with create("--backend", "docker") as terminal:
         terminal.wait_for("Machine name", frame=True)
         terminal.send(b"example\r")
-        terminal.wait_for("Review Docker machine", frame=True)
+        terminal.wait_for("Review Docker machine", "Claude Code", "T3 Code", frame=True)
         terminal.send(b"\r")
         terminal.wait_for("example is ready", "[Esc] Finish", frame=True)
         if interrupt:
@@ -266,6 +266,7 @@ def test_docker_finish_keeps_choices_and_verified_steps_once(
             "\u203a  Name      example",
             "✓  Creating the Ubuntu container",
             "✓  Installing and verifying Codex",
+            "✓  Installing Claude Code and T3 Code",
             "✓  Checking machine readiness",
             "example is ready.",
         ):
