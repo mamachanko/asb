@@ -243,6 +243,9 @@ else:
         if shlex.split(command)[-1] and not state.get("signal_cli_ready", True):
             print("signal-cli pin differs.", file=sys.stderr)
             sys.exit(1)
+        if "t3 --version" in command and not state.get("coding_tools_ready", True):
+            print("T3 Code pin differs.", file=sys.stderr)
+            sys.exit(1)
     elif "asb-agent-dependencies-" in command:
         assert role == "admin"
         if state.get("reboot_after_dependencies"):
@@ -267,6 +270,8 @@ else:
         state["agent_ready"] = True
         if "install_tool signal-cli " in command:
             state["signal_cli_ready"] = True
+        if "install_tool claude " in command and "install_tool t3 " in command:
+            state["coding_tools_ready"] = True
         state_file.write_text(json.dumps(state))
         print("yq 4.52.2 installed.")
     elif command.endswith("signal-cli --version"):

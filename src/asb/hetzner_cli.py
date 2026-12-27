@@ -71,6 +71,7 @@ from asb.theme import (
 
 _REVIEW_QUIET_SECONDS = 1.0
 _BILLING_NOTICE = "Hetzner bills the project that issued HCLOUD_TOKEN."
+_CODING_TOOLS = "Codex · Claude Code · T3 Code"
 
 
 def _location(offer: Offer | HetznerAllocation) -> str:
@@ -290,6 +291,7 @@ def _review(
         f" · {offer.disk_gb} GB disk",
     )
     table.add_row("Image", f"Ubuntu 24.04 LTS ({HETZNER_IMAGE})")
+    table.add_row("Coding tools", _CODING_TOOLS)
     if key is not None:
         table.add_row("SSH login key", _key_source(key, explicit))
         table.add_row("SSH key fingerprint", key.fingerprint)
@@ -503,6 +505,9 @@ def _review_frame(
             ]
         )
         return lines[: max(1, height - 1)], [], False
+    if spare:
+        groups[0].append(Text(_CODING_TOOLS, MUTED))
+        spare -= 1
     # Give a compact choice list priority over decorative blank rows.
     spare -= 1
     for index, group in enumerate(groups):

@@ -167,6 +167,7 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
         )
         assert "Refreshing Ubuntu package lists" in created.stderr.splitlines()
         assert "Installing and verifying Codex" in created.stderr.splitlines()
+        assert "Installing Claude Code and T3 Code" in created.stderr.splitlines()
         assert "\x1b" not in created.stderr
         assert "sandbox is ready" in created.stdout
         assert "agent in /home/agent" in created.stdout
@@ -242,12 +243,16 @@ def test_installed_machine_workflow(installed_asb: Path, tmp_path: Path) -> None
                 '. /etc/os-release; test "$ID" = ubuntu\n'
                 "command -v codex\n"
                 "command -v vim\n"
+                "claude --version\n"
+                "NO_COLOR=1 t3 --version\n"
                 "! test -t 0\n"
                 'printf "%s\\n" asb-retained > "$HOME/asb-probe-marker"\n'
                 "exit\n"
             ),
         )
         assert "agent" in baseline.stdout.splitlines()
+        assert "2.1.352 (Claude Code)" in baseline.stdout.splitlines()
+        assert "t3 v0.1.18" in baseline.stdout.splitlines()
         elevated = asb(
             "machine",
             "--project",

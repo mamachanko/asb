@@ -37,6 +37,7 @@ from asb.hetzner_setup import last_verified_hetzner_step
 from asb.hetzner_visit import SSH_RECOVERY, verify_hetzner_login
 from asb.local_model import model_status
 from asb.machine import (
+    BASELINE,
     DEFAULT_SHELL_HOME,
     DEFAULT_SHELL_USER,
     DeletionPlan,
@@ -267,7 +268,12 @@ def _report_error() -> Iterator[None]:
 def _ready(record: MachineRecord) -> None:
     typer.echo(f"{record.name} is ready.")
     typer.echo(f"  Machine     {record.name} · Docker · {record.context}")
-    typer.echo("  Baseline    Ubuntu 24.04 · packages updated · Codex and Vim verified")
+    tools = (
+        "Codex, Claude Code, T3 Code, and Vim"
+        if record.baseline == BASELINE
+        else "Codex and Vim"
+    )
+    typer.echo(f"  Baseline    Ubuntu 24.04 · packages updated · {tools} verified")
     typer.echo(
         f"  Access      {record.shell_user} in {record.shell_home}"
         " · non-root shell verified"
@@ -310,7 +316,7 @@ def _confirm_docker(
     detail = (
         f"  Machine     {name}",
         f"  Runs on     Docker · {target.context} · {target.endpoint}",
-        "  Baseline    Ubuntu 24.04 · Codex · Vim",
+        "  Baseline    Ubuntu 24.04 · Codex · Claude Code · T3 Code · Vim",
         f"  Access      {DEFAULT_SHELL_USER} in {DEFAULT_SHELL_HOME}"
         " · non-root shell · no published ports",
         "  Files       Machine files survive a stop and are removed on deletion.",

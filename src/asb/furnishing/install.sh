@@ -1,5 +1,4 @@
 set -Eeuo pipefail
-umask 022
 if [[ $(id -un) != agent || $HOME != /home/agent ]]; then
     echo "Expected the agent account and home." >&2
     exit 1
@@ -9,66 +8,6 @@ export PATH="$HOME/.local/bin:$PATH"
 export GIT_TERMINAL_PROMPT=0
 bin="$HOME/.local/bin"
 opt="$HOME/.local/opt/asb"
-mkdir -p "$bin" "$opt"
-exec 9>"$opt/.lock"
-flock -w 30 9 || { echo "Agent environment installation is already running." >&2; exit 1; }
-scratch=$(mktemp -d "$opt/.install.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
-phase="Agent environment"
-trap 'printf "%s failed (exit %s).\n" "$phase" "$?" >&2' ERR
-
-link_tool() {
-    local tool=$1 target=$2
-    if [[ -e "$bin/$tool" || -L "$bin/$tool" ]]; then
-        local current
-        current=$(readlink "$bin/$tool" || :)
-        case "$current" in
-            "$opt/"*|/usr/bin/fdfind) ;;
-            *) echo "Existing $bin/$tool is outside ASB management." >&2; return 1 ;;
-        esac
-    fi
-    ln -sfnT "$target" "$bin/$tool"
-}
-
-install_tool() {
-    local tool=$1 version=$2 url=$3 digest=$4 entrypoint=$5
-    local destination="$opt/$tool-$version"
-    phase="Install $tool $version"
-    printf 'Installing %s %s.\n' "$tool" "$version"
-    if [[ ! -x "$destination/$entrypoint" ]]; then
-        local asset="$scratch/release" stage="$scratch/$tool"
-        mkdir "$stage"
-        curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 \
-            --max-time 180 --proto '=https' --proto-redir '=https' "$url" -o "$asset"
-        echo "$digest  $asset" | sha256sum --check --status || {
-            echo "$tool release checksum mismatch." >&2
-            return 1
-        }
-        case "$url" in
-            */nvim-*.tar.gz|*/worktrunk-*.tar.xz)
-                tar -xf "$asset" --strip-components=1 -C "$stage" ;;
-            */codex-package-*.tar.gz)
-                tar -xzf "$asset" -C "$stage" ;;
-            */tree-sitter-*.gz|*/signal-cli*_ubuntu2004_*.gz)
-                gzip -dc "$asset" >"$stage/$entrypoint"
-                chmod 0755 "$stage/$entrypoint" ;;
-            */yq_*)
-                install -m 0755 "$asset" "$stage/$entrypoint" ;;
-        esac
-        test -x "$stage/$entrypoint"
-        if [[ -e "$destination" ]]; then
-            echo "Incomplete release already exists at $destination." >&2
-            return 1
-        fi
-        mv -T "$stage" "$destination"
-        rm "$asset"
-    fi
-    link_tool "$tool" "$destination/$entrypoint"
-    if [[ "$tool" == wt ]]; then
-        link_tool git-wt "$destination/git-wt"
-    fi
-    printf '%s %s installed.\n' "$tool" "$version"
-}
 
 write_config() {
     local target=$1 staged
