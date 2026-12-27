@@ -48,6 +48,18 @@ Whether a **Machine** is running, stopped or changing state, as reported by its 
 
 The most recent recorded assessment of whether a **Machine** was ready for agent use. Its result can outlive a change in **Power state**. Setup stays complete even if a later readiness check fails or a pending reboot temporarily blocks shell access.
 
+**Machine diagnosis**
+
+An assessment of a **Machine**’s readiness, security, hardening and available updates. It includes OpenClaw’s security and configuration when installed. A **Machine** can be ready for use and still have outstanding findings.
+
+**Incomplete diagnosis**
+
+A **Machine diagnosis** in which one or more applicable checks could not reach a conclusion. A confirmed absence of OpenClaw makes its checks inapplicable, while uncertainty about its presence leaves the diagnosis incomplete.
+
+**Last Doctor report**
+
+The most recent **Machine diagnosis** recorded for a **Machine** in the **Local inventory**, including any findings and gaps. An **Incomplete diagnosis** replaces the previous report even when the **Last readiness check** stays unchanged.
+
 **Agent environment**
 
 The tools and shell configuration that ASB provides to the agent account on a Hetzner **Machine**.
