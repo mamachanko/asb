@@ -612,14 +612,18 @@ def test_shell_completes_recorded_selectors(
 
 
 def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
-    monkeypatch: pytest.MonkeyPatch, shell_inventory: list[machine.MachineRecord]
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    shell_inventory: list[machine.MachineRecord],
 ) -> None:
     record = shell_inventory[0]
     record.step = "allocated"
     shell_inventory[:] = [record]
+    record.root = tmp_path
+    monkeypatch.setattr("asb.machine_doctor._inspect", lambda *_: None)
     checked = []
 
-    def check(_inventory, selector, *, stable_id_only):
+    def check(_inventory, selector, *, stable_id_only, progress):
         checked.append(selector)
         return machine.MachineDiagnosis(
             checks=(
@@ -642,7 +646,7 @@ def test_doctor_diagnoses_only_sandbox_with_incomplete_setup(
     assert "FAIL  Package setup · Mirror timed out" in result.stdout
     assert "SKIP  Operator shell, Codex, Vim" in result.stdout
     assert (
-        f"machine --project /opt/demo create --resume {record.inventory_id}:{record.id}"
+        f"machine --project {tmp_path} create --resume {record.qualified_id}"
         in result.stderr
     )
 

@@ -3,7 +3,7 @@ import shlex
 
 import pytest
 from rich.text import Text
-from simulated_guest import model_memory
+from simulated_guest import benchmark_content, benchmark_response, model_memory
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -38,7 +38,14 @@ def verified_machine(tmp_path, monkeypatch):
     from io import BytesIO
     from urllib import request
 
+    from asb import doctor_benchmark
     from asb.machine import HETZNER_IMAGE, HetznerAllocation, Inventory, MachineRecord
+
+    def scan(ssh, data, rules):
+        return doctor_benchmark.parse_scan(json.dumps(benchmark_response()), rules)
+
+    monkeypatch.setattr(doctor_benchmark, "load_content", benchmark_content)
+    monkeypatch.setattr(doctor_benchmark, "evaluate", scan)
 
     public_key = (
         "ssh-ed25519 "
@@ -232,9 +239,13 @@ def test_gateway_install_failure_preserves_host_status_and_retry_recovers(
 def simulated_agent(tmp_path, monkeypatch, openclaw_guest):
     import subprocess
 
+    from simulated_guest import doctor_response
+
     from asb.hetzner_guest import GuestSSH
 
     def guest(ssh, user, command, *, timeout=30, output=None):
+        if (response := doctor_response(command)) is not None:
+            return subprocess.CompletedProcess(command, 0, json.dumps(response), "")
         if "$(hostname)" in command or command.startswith("/bin/bash --login"):
             return subprocess.CompletedProcess(command, 0, "", "")
         if command.endswith("observe /var/lib/asb/first-boot"):

@@ -137,7 +137,7 @@ def test_demo_creates_an_isolated_machine_and_uses_a_simulated_shell(tmp_path):
         tty.send(b"\r")
         tty.wait_for("▸ Create a machine", frame=True)
         tty.send(DOWN * 2 + b"\r")
-        tty.wait_for("paper-plane", "Check again", frame=True)
+        tty.wait_for("paper-plane", "Refresh", frame=True)
         tty.send(ESC)
         tty.wait_for("▸ Manage machines", frame=True)
         tty.send(ESC)
@@ -156,7 +156,7 @@ def test_demo_resumes_unfinished_setup(tmp_path):
         tty.send(b"\r")
         tty.wait_for("▸ Resume machine setup", frame=True)
         tty.send(DOWN + b"\r")
-        tty.wait_for("Check again", "unfinished", frame=True)
+        tty.wait_for("Refresh", "unfinished", frame=True)
         tty.send(b"unfinished")
         tty.wait_for("Filter: unfinished", "Install OpenClaw", frame=True)
         tty.send(ESC)
@@ -185,6 +185,28 @@ def test_dashboard_offers_shell_after_resuming_and_retains_both_results(tmp_path
         history = tty.scrollback()
         assert history.count("unfinished is ready.") == 1
         assert history.count("Disconnected from agent shell.") == 1
+
+
+def test_demo_runs_and_reviews_doctor_offline(tmp_path):
+    with demo(tmp_path, "m") as tty:
+        tty.wait_for("4 machines", "Run doctor", frame=True)
+        tty.send(b"lab")
+        tty.wait_for("Filter: lab", "Run doctor", frame=True)
+        tty.send(b"\t" * 8)
+        tty.wait_for("▸ Run doctor", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Demo package update available", "[Enter] Dashboard")
+        tty.send(b"\r")
+        tty.wait_for("Review findings", "Needs attention", frame=True)
+        tty.send(b"\t" * 9)
+        tty.wait_for("▸ Review findings", frame=True)
+        tty.send(b"\r")
+        tty.wait_for("Review by topic", "Saved", frame=True)
+        tty.send(ESC)
+        tty.wait_for("Reviewed saved diagnosis", frame=True)
+        tty.send(ESC)
+        tty.wait_for("4 machines", frame=True)
+        tty.send(ESC)
 
 
 def test_demo_installs_openclaw(tmp_path):

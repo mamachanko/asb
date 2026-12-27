@@ -1,5 +1,6 @@
 """Revisit an owned Hetzner machine through its verified guest identity."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
@@ -122,7 +123,9 @@ def _save_visit(
         return current.last_hetzner_success_at
 
 
-def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
+def observe_hetzner_visit(
+    record: MachineRecord, *, progress=nullcontext
+) -> HetznerVisit:
     """Observe the selected provider resource and guest without changing setup."""
     allocation = record.hetzner
     assert allocation is not None
@@ -136,8 +139,9 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         record.last_hetzner_success_at,
     )
     try:
-        token = cloud_token()
-        server = get_owned_server(record, token)
+        with progress("Checking Hetzner server status…"):
+            token = cloud_token()
+            server = get_owned_server(record, token)
     except MachineError as error:
         return replace(visit, provider=ReadinessCheck("Hetzner", None, str(error)))
     if server is None:
@@ -163,7 +167,8 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         return visit
 
     try:
-        ssh = owned_guest_session(record, server, token)
+        with progress("Verifying SSH identity…"):
+            ssh = owned_guest_session(record, server, token)
     except MachineError as error:
         return replace(
             visit,
@@ -172,14 +177,16 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         )
 
     try:
-        verify_agent_login(ssh, record.name)
+        with progress("Connecting over SSH as agent…"):
+            verify_agent_login(ssh, record.name)
         visit = replace(
             visit,
             ssh=ReadinessCheck(
                 _SSH, True, f"Verified agent at /home/agent on {record.name}"
             ),
         )
-        host, reboot_pending = observe_host(record, ssh)
+        with progress("Checking host and reboot status…"):
+            host, reboot_pending = observe_host(record, ssh)
         visit = replace(visit, host=host)
         if reboot_pending and not record.reboot_pending:
             try:
@@ -187,8 +194,12 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
             except MachineError as error:
                 allocation.reboot_pending = True
                 visit = replace(visit, save_error=str(error))
-        visit = replace(visit, agent=observe_agent(ssh.run, baseline=record.baseline))
-        runtime = probe_gateway(ssh, record)
+        with progress("Checking agent tools over SSH…"):
+            visit = replace(
+                visit, agent=observe_agent(ssh.run, baseline=record.baseline)
+            )
+        with progress("Checking OpenClaw gateway…"):
+            runtime = probe_gateway(ssh, record)
     except GuestSSHError as error:
         identity_conflict = isinstance(error, GuestSSHIdentityError)
         detail = str(error) if identity_conflict else f"Unreachable · {error}"
@@ -223,8 +234,10 @@ def observe_hetzner_visit(record: MachineRecord) -> HetznerVisit:
         return replace(visit, save_error=str(error))
 
 
-def diagnose_hetzner(record: MachineRecord) -> MachineDiagnosis:
-    visit = observe_hetzner_visit(record)
+def diagnose_hetzner(
+    record: MachineRecord, *, progress=nullcontext
+) -> MachineDiagnosis:
+    visit = observe_hetzner_visit(record, progress=progress)
     checks = visit.checks
     if visit.save_error:
         checks += (ReadinessCheck("Save readiness", False, visit.save_error),)

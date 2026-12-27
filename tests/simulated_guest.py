@@ -5,6 +5,22 @@ import shlex
 import sys
 from pathlib import Path
 
+BENCHMARK_RULE = "xccdf_org.ssgproject.content_rule_test"
+
+
+def benchmark_content(archive):
+    assert archive is None
+    return b"pinned test data", {BENCHMARK_RULE: ("Sample check", "1.1", None)}
+
+
+def benchmark_response():
+    return dict(
+        scanner="1.3.9",
+        start="2026-01-02T03:04:05",
+        end="2026-01-02T03:04:06",
+        checks={BENCHMARK_RULE: "pass"},
+    )
+
 
 def model_memory(home, *, ram_limit=None, swap_limit=None):
     (home / "proc/self").mkdir(parents=True)
@@ -48,3 +64,49 @@ def run_tui():
 if __name__ == "__main__":
     command = shlex.split(sys.argv[1])
     exec_guest(Path.home(), *command[command.index("-c") + 1 :])
+
+
+def doctor_response(command):
+    if "Read-only Ubuntu probes" in command:
+        if " updates agent" in command:
+            return dict(security=[], routine=[], total=12)
+        if " config agent" in command:
+            return dict(local=True, token=True)
+        if " runtime agent" in command:
+            return dict(cli="v24.24.0", gateway="v24.24.0", private=True)
+        return dict(
+            ubuntu={"ID": "ubuntu", "VERSION_ID": "24.04"},
+            accounts=True,
+            permissions=True,
+            listeners=[],
+            automatic=True,
+            reboot=False,
+            scanner=False,
+            ssh=dict.fromkeys(
+                [
+                    "allowusers",
+                    "permitrootlogin",
+                    "passwordauthentication",
+                    "kbdinteractiveauthentication",
+                    "allowagentforwarding",
+                    "authenticationmethods",
+                    "pubkeyauthentication",
+                    "hostbasedauthentication",
+                    "permitemptypasswords",
+                    "ignorerhosts",
+                    "permituserenvironment",
+                ],
+                True,
+            ),
+        )
+    if command.endswith("security audit --json"):
+        return dict(summary=dict(critical=0, warn=0, info=0), findings=[])
+    if command.endswith("doctor --lint --json"):
+        return dict(ok=True, findings=[])
+    if command.endswith("update status --json"):
+        return dict(
+            channel=dict(value="stable"),
+            availability=dict(available=False),
+            update=dict(registry=dict(latestVersion="2026.11.12")),
+        )
+    return None

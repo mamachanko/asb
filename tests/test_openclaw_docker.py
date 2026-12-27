@@ -3,7 +3,7 @@ import shlex
 import subprocess
 
 import pytest
-from simulated_guest import model_memory
+from simulated_guest import doctor_response, model_memory
 from typer.testing import CliRunner
 
 from asb.cli import app
@@ -56,6 +56,8 @@ def container(tmp_path, monkeypatch, openclaw_guest):
             out = record.provider_id
         elif args[3] == "exec":
             assert info["State"]["Status"] == "running"
+            if (data := doctor_response(" ".join(args[-3:]))) is not None:
+                return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
             if not gateway and args[-1].startswith("/usr/bin/python3 -c "):
                 assert args[5] == "agent"
                 return openclaw_guest(args[-1], output)

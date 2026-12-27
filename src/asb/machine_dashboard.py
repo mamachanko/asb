@@ -1,6 +1,7 @@
 """Browse a local inventory and run actions on the selected machine."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -8,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
+from asb.doctor_report import last_report
 from asb.hetzner_guest import SSH_IDENTITY_RECOVERY
 from asb.hetzner_map import location_chart, location_name
 from asb.hetzner_visit import SSH_RECOVERY, HetznerVisit, observe_hetzner_visit
@@ -53,6 +55,7 @@ from asb.theme import (
     heading,
     hints,
 )
+from asb.waiting import waiting
 
 
 @dataclass(frozen=True)
@@ -159,6 +162,7 @@ class _Dashboard:
         self.notice = ""
         self.too_small = False
         self.hits: list[_Hit] = []
+        self.report = None
 
     @property
     def record(self) -> MachineRecord:
@@ -237,9 +241,10 @@ class _Dashboard:
         if not self.records:
             return ()
         actions = (
-            ("check", "Retry SSH" if self._ssh_unreachable else "Check again"),
+            ("check", "Retry SSH" if self._ssh_unreachable else "Refresh"),
             ("status", "Status"),
-            ("doctor", "Check readiness"),
+            ("doctor", "Run doctor"),
+            *([("review", "Review findings")] if self.report else []),
             *self._gateway_actions(),
             ("delete", "Review deletion"),
             ("close", "Close"),
@@ -287,17 +292,25 @@ class _Dashboard:
             )
         return actions
 
-    def _refresh(self) -> None:
+    def _refresh(self, progress=nullcontext) -> None:
         self.view = None
+        self.report = None
+        try:
+            self.report = last_report(self.record)
+        except MachineError as error:
+            self.notice = str(error)
         try:
             self.inventory.recheck(self.record, require_unchanged=True)
             if self.record.backend == "hetzner":
-                self.view = observe_hetzner_visit(self.record)
+                self.view = observe_hetzner_visit(self.record, progress=progress)
             else:
-                state = observe_machine(self.record)
+                with progress("Checking Docker container status…"):
+                    state = observe_machine(self.record)
                 if state == "missing" and self.record.step == "intent":
                     state = "pending"
                 detail = {"pending": "Pending", "exited": "Stopped"}.get(state)
+                with progress("Checking OpenClaw gateway…"):
+                    runtime = gateway_status(self.record, state)
                 self.view = _DockerVisit(
                     state,
                     ReadinessCheck(
@@ -309,7 +322,7 @@ class _Dashboard:
                     self.record.checked_at
                     if assess(self.record).readiness == "ready"
                     else None,
-                    gateway_status(self.record, state),
+                    runtime,
                 )
             self.availability = gateway_availability(
                 self.record, self.view.power, self.openclaw
@@ -340,8 +353,21 @@ class _Dashboard:
 
     def _readiness_rows(self, width: int, height: int) -> list[Text]:
         view = self.view
+        last = Text("  Last doctor             ", MUTED)
+        if self.report:
+            date = (
+                datetime.fromisoformat(self.report["checked_at"])
+                .astimezone()
+                .strftime("%d %b %Y")
+            )
+            last.append(
+                f"{date} · {self.report['outcome']}",
+                WARN if self.report["exit_code"] else GOOD,
+            )
+        else:
+            last.append("No diagnosis yet", INK)
         if view is None:
-            return []
+            return [last]
         rows = []
         if isinstance(view, HetznerVisit):
             if self.record.reboot_pending:
@@ -385,6 +411,7 @@ class _Dashboard:
                 ),
             )
         )
+        rows.append(last)
         if allocation and show_map:
             panel_width = min(33, width // 3)
             for row, panel in zip(
@@ -415,7 +442,7 @@ class _Dashboard:
             buttons.append(_Hit(first, row.cell_len, len(rows), action))
         if len(rows) <= limit:
             return rows, buttons
-        first = max(0, buttons[self.focus].row - limit)
+        first = max(0, buttons[min(self.focus, len(buttons) - 1)].row - limit)
         return rows[first : first + limit], [
             _Hit(hit.left, hit.right, hit.row - first, hit.target)
             for hit in buttons
@@ -564,11 +591,18 @@ class _Dashboard:
             while True:
                 size = output_size()
                 if refresh:
-                    notice, self.notice = self.notice, f"Checking {self.record.name}…"
-                    self.view = None
-                    draw_frame(console, self.frame(*size), size)
-                    self.notice = notice
-                    self._refresh()
+                    preview = [
+                        heading("Machines"),
+                        Text(
+                            f"  Refreshing {self.record.name} · {self.record.backend}",
+                            INFO,
+                        ),
+                        hints(("Ctrl+C", "Exit")),
+                    ]
+                    draw_frame(console, preview[: max(1, size.lines - 2)], size)
+                    self._refresh(progress=waiting)
+                    size = output_size()
+                    self.focus = min(self.focus, len(self._actions()) - 1)
                     refresh = False
                 draw_frame(console, self.frame(*size), size)
                 action = self._handle(read_frame_event(fd, size, text=True))
@@ -615,7 +649,10 @@ def show_dashboard(
                 notice = "Cancelled." if not exit.exit_code else None
             if notice is None and not return_to_menu("Dashboard"):
                 raise ExitMenu
+            previous_focus = dashboard.focus
             dashboard.reload()
+            if action == "review":
+                dashboard.focus = previous_focus
             dashboard.notice = notice or ""
             if (
                 notice

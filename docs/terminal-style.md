@@ -62,6 +62,12 @@ Show the installed release once. Label an unverified installation target as requ
 
 Give one useful next step when needed. Resolve machine access and setup problems before suggesting work on the gateway. Keep the current launcher and print the full recovery command on one copyable line. Include the absolute local inventory directory with `--project` and identify the selected machine by `INVENTORY_ID:MACHINE_ID`. A healthy report can end without a suggestion.
 
+## Machine doctor
+
+Show the machine, location and diagnosis time. Lead with urgent actions and gaps in coverage. Keep the readiness result separate. Show every recommendation with its next step. Group Ubuntu benchmark rules by assessment and retain each original result in the [full review](machine-doctor-cli.md). Use orange for attention, mint for verified facts and a visible focus marker with or without color.
+
+Keep direct results in scrollback. Use the shared inline picker for an explicit review. Let the operator move from topic to check to evidence, filter by assessment and search by words or rule ID. Closing a saved review on the dashboard restores the selected machine and action.
+
 ## Guided and explicit installation
 
 When an operator leaves the machine or release choice open in a terminal, keep selection, installation and the result in one guided flow. Skip choices that are already settled. When both are supplied, show progress inline and leave a brief result in scrollback. Keep required start authorisation separate from release selection.
