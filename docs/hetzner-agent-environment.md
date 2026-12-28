@@ -20,7 +20,7 @@ The Bash aliases, direnv and Worktrunk hooks, and tmux defaults are maintained i
 | [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.26.9) | 0.26.9 |
 | [Mike Farah's yq](https://github.com/mikefarah/yq/releases/tag/v4.52.2) | 4.52.2 |
 | [Worktrunk](https://github.com/max-sixty/worktrunk/releases/tag/v0.83.0) | 0.83.0 |
-| [Codex standalone](https://github.com/openai/codex/releases/tag/rust-v0.172.0) | 0.172.0 |
+| [Codex standalone](https://github.com/openai/codex/releases/tag/rust-v0.180.0) | 0.180.0 |
 | [Claude Code native](https://downloads.claude.ai/claude-code-releases/2.1.352/manifest.json) | 2.1.352 |
 | [T3 Code CLI](https://github.com/pingdotgg/t3code/releases/tag/v0.1.18) | 0.1.18 |
 | [signal-cli native community build](https://github.com/AsamK/signal-cli/wiki/Binary-distributions#standalone-signal-cli-binaries-for-aarch64arm64-x86_64amd64-devices) | 0.14.11+2 |
