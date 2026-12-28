@@ -16,7 +16,7 @@ gh --version >/dev/null || fail 'GitHub CLI is missing.'
 delta --version >/dev/null || fail 'delta is missing.'
 tree-sitter --version | grep -Fq 'tree-sitter 0.26.9' || fail 'Tree-sitter pin differs.'
 cc --version >/dev/null || fail 'C compiler is missing.'
-codex --version | grep -Fxq 'codex-cli 0.172.0' || fail 'Codex pin differs.'
+codex --version | grep -Fxq 'codex-cli 0.180.0' || fail 'Codex pin differs.'
 if [[ -n "$2" ]]; then
     signal_cli_version=$(signal-cli --version) || fail 'signal-cli could not start.'
     test "${signal_cli_version%% (*}" = "signal-cli $2" || fail 'signal-cli pin differs.'
