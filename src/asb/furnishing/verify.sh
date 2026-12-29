@@ -38,7 +38,7 @@ printf 'int main(void) { return 0; }\n' | cc -x c - -o "$scratch/compiler" \
     && "$scratch/compiler" || fail 'C compiler could not build and run a test program.'
 
 test "$(alias vim)" = "alias vim='nvim'" || fail 'vim alias is missing.'
-nvim --version | sed -n '1p' | grep -Fxq 'NVIM v0.12.6' || fail 'Neovim pin differs.'
+nvim --version | sed -n '1p' | grep -Fxq 'NVIM v0.13.0' || fail 'Neovim pin differs.'
 editor=$(git var GIT_EDITOR) || fail 'Git editor is missing.'
 test "$editor" = nvim || fail 'Git editor differs from nvim.'
 test "$(git config --get interactive.diffFilter)" = 'delta --color-only' \
